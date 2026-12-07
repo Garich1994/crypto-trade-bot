@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TradingView widgets — локальный PoC (Phase 06)</title>
+<!-- CSP задаётся заголовком сервера (serve.py). Здесь нет собственного JavaScript: только официальные скрипты
+     встраивания TradingView. Страница работает в песочнице (iframe sandbox без allow-same-origin) — у неё нет
+     доступа к cookies, localStorage и DOM основного приложения. Данные виджетов НЕ извлекаются и НЕ используются
+     для бэктеста, Paper Trading, Safety Engine или агентов. -->
+<style>
+  body { margin: 0; font: 13px system-ui, sans-serif; background: #0e1117; color: #c9d1d9; }
+  h2 { font-size: 13px; font-weight: 600; margin: 14px 12px 6px; color: #8b949e; }
+  .w { margin: 0 12px 12px; border: 1px solid #30363d; border-radius: 6px; overflow: hidden; }
+  .note { margin: 8px 12px; color: #8b949e; }
+</style>
+</head>
+<body>
+<p class="note">Графики и котировки предоставлены TradingView (виджеты с брендингом TradingView, без изменений).
+  Это не данные CryptoPilot и не основание для сделок.</p>
+
+<h2>Ticker Tape</h2>
+<div class="w"><div class="tradingview-widget-container"><div class="tradingview-widget-container__widget"></div>
+<script type="text/javascript" src="https://s3.tradingview.com/external-embedding/embed-widget-ticker-tape.js" async>
+{"symbols":[{"proName":"COINBASE:BTCUSD","title":"BTC/USD"},{"proName":"COINBASE:ETHUSD","title":"ETH/USD"},{"proName":"KRAKEN:SOLUSD","title":"SOL/USD"}],"showSymbolLogo":true,"colorTheme":"dark","isTransparent":false,"displayMode":"adaptive","locale":"ru"}
+</script></div></div>
+
+<h2>Advanced Chart</h2>
+<div class="w" style="height:520px"><div class="tradingview-widget-container" style="height:100%"><div class="tradingview-widget-container__widget" style="height:calc(100% - 32px)"></div>
+<script type="text/javascript" src="https://s3.tradingview.com/external-embedding/embed-widget-advanced-chart.js" async>
+{"autosize":true,"symbol":"COINBASE:BTCUSD","interval":"240","timezone":"Etc/UTC","theme":"dark","style":"1","locale":"ru","allow_symbol_change":true,"calendar":false,"support_host":"https://www.tradingview.com"}
+</script></div></div>
+
+<h2>Symbol Overview</h2>
+<div class="w" style="height:380px"><div class="tradingview-widget-container" style="height:100%"><div class="tradingview-widget-container__widget"></div>
+<script type="text/javascript" src="https://s3.tradingview.com/external-embedding/embed-widget-symbol-overview.js" async>
+{"symbols":[["COINBASE:BTCUSD|1D"],["COINBASE:ETHUSD|1D"]],"chartOnly":false,"width":"100%","height":"100%","locale":"ru","colorTheme":"dark","autosize":true}
+</script></div></div>
+
+<h2>Market Overview (crypto)</h2>
+<div class="w" style="height:460px"><div class="tradingview-widget-container" style="height:100%"><div class="tradingview-widget-container__widget"></div>
+<script type="text/javascript" src="https://s3.tradingview.com/external-embedding/embed-widget-market-overview.js" async>
+{"colorTheme":"dark","dateRange":"1M","showChart":true,"locale":"ru","width":"100%","height":"100%","isTransparent":false,"showSymbolLogo":true,"tabs":[{"title":"Crypto","symbols":[{"s":"COINBASE:BTCUSD"},{"s":"COINBASE:ETHUSD"},{"s":"KRAKEN:SOLUSD"},{"s":"BITSTAMP:XRPUSD"}]}]}
+</script></div></div>
+
+<h2>Crypto Market Screener</h2>
+<div class="w" style="height:520px"><div class="tradingview-widget-container" style="height:100%"><div class="tradingview-widget-container__widget"></div>
+<script type="text/javascript" src="https://s3.tradingview.com/external-embedding/embed-widget-screener.js" async>
+{"width":"100%","height":"100%","defaultColumn":"overview","screener_type":"crypto_mkt","displayCurrency":"USD","colorTheme":"dark","locale":"ru"}
+</script></div></div>
+
+<h2>Crypto Heatmap</h2>
+<div class="w" style="height:520px"><div class="tradingview-widget-container" style="height:100%"><div class="tradingview-widget-container__widget"></div>
+<script type="text/javascript" src="https://s3.tradingview.com/external-embedding/embed-widget-crypto-coins-heatmap.js" async>
+{"dataSource":"Crypto","blockSize":"market_cap_calc","blockColor":"change","locale":"ru","symbolUrl":"","colorTheme":"dark","hasTopBar":false,"isDataSetEnabled":false,"isZoomEnabled":true,"hasSymbolTooltip":true,"width":"100%","height":"100%"}
+</script></div></div>
+</body>
+</html>
