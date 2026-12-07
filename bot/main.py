@@ -18,7 +18,7 @@ for _stream in (sys.stdout, sys.stderr):
 
 from aiogram import Bot, Dispatcher
 
-from agents.alerts_agent import run_check
+from agents.alerts_agent import confirm_delivery, record_delivery_failure, run_check
 from agents.autopush_agent import run_push_cycle
 from agents.broker_agent import reset_killswitch_if_env
 from agents.coordinator_agent import (
@@ -35,6 +35,7 @@ from bot.formatting import (
     format_push,
 )
 from bot.handlers import router
+from core import health, maintenance
 from core.config import require_bot_token
 from miniapp import start_miniapp
 
@@ -44,6 +45,33 @@ _ALERTS_INTERVAL = 120
 _BRIEF_INTERVAL = 900
 #: Период проверки подписок на автопуш наблюдений, секунды.
 _PUSH_INTERVAL = 900
+#: Период фонового обслуживания (копия БД, ограничение роста журналов), секунды.
+_MAINTENANCE_INTERVAL = 1800
+#: Период пульса приёма сообщений Telegram, секунды.
+_POLLING_BEAT_INTERVAL = 30
+
+
+def _is_permanent_send_error(exc: Exception) -> bool:
+    """Повтор бессмысленен: пользователь заблокировал бота / чат не найден / аккаунт удалён."""
+    name = type(exc).__name__
+    if name in ("TelegramForbiddenError", "TelegramNotFound", "TelegramUnauthorizedError"):
+        return True
+    text = str(exc).lower()
+    return any(m in text for m in ("bot was blocked", "user is deactivated", "chat not found"))
+
+
+async def _deliver_alert(bot: Bot, event: dict) -> None:
+    """Отправить уведомление; подписка помечается доставленной только после успеха."""
+    try:
+        await bot.send_message(event["user_id"], format_alert_fired(event))
+    except Exception as exc:  # noqa: BLE001
+        status = record_delivery_failure(
+            event["alert_id"], f"{type(exc).__name__}: {exc}",
+            permanent=_is_permanent_send_error(exc))
+        logging.warning("Уведомление подписки №%s не доставлено (%s), статус: %s",
+                        event["alert_id"], type(exc).__name__, status)
+        return
+    confirm_delivery(event["alert_id"])
 
 
 async def _alerts_loop(bot: Bot) -> None:
@@ -53,14 +81,9 @@ async def _alerts_loop(bot: Bot) -> None:
     """
     while True:
         try:
-            # 1) Пользовательские подписки.
+            # 1) Пользовательские подписки: «fired» только после подтверждённой отправки.
             for event in await run_check():
-                try:
-                    await bot.send_message(
-                        event["user_id"], format_alert_fired(event)
-                    )
-                except Exception:
-                    logging.exception("Не удалось отправить уведомление подписки")
+                await _deliver_alert(bot, event)
             # 2) Исполнение лимитных ордеров (paper) по касанию цены.
             for event in await run_limit_check():
                 try:
@@ -79,6 +102,7 @@ async def _alerts_loop(bot: Bot) -> None:
                     logging.exception("Не удалось отправить уведомление paper")
         except Exception:
             logging.exception("Ошибка в цикле Сторожа")
+        health.beat("alerts")
         await asyncio.sleep(_ALERTS_INTERVAL)
 
 
@@ -98,6 +122,7 @@ async def _brief_loop(bot: Bot) -> None:
                         logging.exception("Не удалось отправить автодайджест")
         except Exception:
             logging.exception("Ошибка в цикле автодайджеста")
+        health.beat("brief")
         await asyncio.sleep(_BRIEF_INTERVAL)
 
 
@@ -112,7 +137,31 @@ async def _push_loop(bot: Bot) -> None:
                     logging.exception("Не удалось отправить автопуш")
         except Exception:
             logging.exception("Ошибка в цикле автопуша")
+        health.beat("push")
         await asyncio.sleep(_PUSH_INTERVAL)
+
+
+async def _maintenance_loop() -> None:
+    """Ежедневная копия БД + ограничение роста журналов. Сбой не роняет бота."""
+    while True:
+        try:
+            res = await asyncio.to_thread(maintenance.run_once)
+            bk = res.get("backup", {})
+            if bk.get("ran"):
+                logging.info("Резервная копия создана и проверена: %s", bk.get("file"))
+            elif bk.get("error"):
+                logging.error("Резервная копия НЕ создана: %s", bk["error"])
+        except Exception:
+            logging.exception("Ошибка в цикле обслуживания")
+        health.beat("maintenance")
+        await asyncio.sleep(_MAINTENANCE_INTERVAL)
+
+
+async def _polling_beat(polling_task: "asyncio.Task") -> None:
+    """Пульс «приём сообщений жив» — только пока задача polling не завершилась."""
+    while not polling_task.done():
+        health.beat("polling")
+        await asyncio.sleep(_POLLING_BEAT_INTERVAL)
 
 
 async def main() -> None:
@@ -137,6 +186,7 @@ async def main() -> None:
     alerts_task = asyncio.create_task(_alerts_loop(bot))  # Сторож
     brief_task = asyncio.create_task(_brief_loop(bot))    # Автодайджест
     push_task = asyncio.create_task(_push_loop(bot))      # Автопуш наблюдений
+    maint_task = asyncio.create_task(_maintenance_loop())  # Копии БД, ограничение журналов
 
     miniapp_runner = None
     try:
@@ -145,12 +195,16 @@ async def main() -> None:
     except Exception:
         logging.exception("Не удалось запустить дашборд (бот продолжит работу)")
 
+    polling_task = asyncio.create_task(dp.start_polling(bot))
+    beat_task = asyncio.create_task(_polling_beat(polling_task))
     try:
-        await dp.start_polling(bot)
+        await polling_task
     finally:
+        beat_task.cancel()
         alerts_task.cancel()
         brief_task.cancel()
         push_task.cancel()
+        maint_task.cancel()
         if miniapp_runner is not None:
             await miniapp_runner.cleanup()
         await bot.session.close()

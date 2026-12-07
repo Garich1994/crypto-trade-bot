@@ -83,3 +83,31 @@ def recent(limit: int = 100, action_prefix: str | None = None) -> list[dict]:
             rows = con.execute("SELECT * FROM audit_log ORDER BY id DESC LIMIT ?",
                                (int(limit),)).fetchall()
     return [dict(r) for r in rows]
+
+
+#: Сколько дней хранить события аудита и максимум строк (ограничение роста журнала).
+DEFAULT_RETENTION_DAYS = 180
+DEFAULT_MAX_ROWS = 200_000
+
+
+def prune(retention_days: float = DEFAULT_RETENTION_DAYS, max_rows: int = DEFAULT_MAX_ROWS,
+          now: datetime | None = None) -> dict:
+    """Ограничить рост журнала: удалить старше `retention_days` и всё сверх `max_rows`.
+
+    Сначала удаляются самые старые записи. Копии базы (`core/backup.py`) содержат журнал
+    за срок их хранения. Возвращает {'deleted_old', 'deleted_over_cap', 'rows'}.
+    """
+    from datetime import timedelta
+    now = now or datetime.now(timezone.utc)
+    cutoff = (now - timedelta(days=retention_days)).isoformat()
+    with CORE_DB.connect() as con:
+        con.executescript(_SCHEMA)
+        old = con.execute("DELETE FROM audit_log WHERE ts < ?", (cutoff,)).rowcount
+        total = con.execute("SELECT COUNT(*) FROM audit_log").fetchone()[0]
+        over = 0
+        if total > max_rows:
+            over = con.execute(
+                "DELETE FROM audit_log WHERE id IN (SELECT id FROM audit_log "
+                "ORDER BY id ASC LIMIT ?)", (total - max_rows,)).rowcount
+        rows = con.execute("SELECT COUNT(*) FROM audit_log").fetchone()[0]
+    return {"deleted_old": old, "deleted_over_cap": over, "rows": rows}

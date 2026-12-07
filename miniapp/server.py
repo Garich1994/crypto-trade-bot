@@ -15,6 +15,8 @@ from pathlib import Path
 from aiohttp import web
 
 from core import auth as core_auth
+from core import health as core_health
+from core import maintenance as core_maintenance
 from core import roles
 from core.audit import audit, recent as audit_recent
 from core.config import require_bot_token
@@ -198,8 +200,29 @@ async def api_config(request: web.Request) -> web.Response:
 
 
 async def healthz(request: web.Request) -> web.Response:
-    """Проверка живости для хостинга/мониторинга."""
-    return _resp({"ok": True})
+    """Живость для Docker/мониторинга: процесс отвечает, база читается, приём сообщений
+    Telegram не «завис» (если бот уже ставил пульс). Без секретов и персональных данных."""
+    healthy, detail = await asyncio.to_thread(core_health.liveness)
+    return _resp({"ok": healthy, "version": APP_VERSION, **detail},
+                 status=200 if healthy else 503)
+
+
+async def api_csp_report(request: web.Request) -> web.Response:
+    """Отчёты браузера о нарушениях CSP: одна короткая строка в лог (видно, если политика
+    что-то блокирует у реальных пользователей, в т.ч. Telegram Login Widget)."""
+    if (request.content_length or 0) > 16384:
+        return web.Response(status=413)
+    try:
+        raw = (await request.content.read(8192))
+        data = json.loads(raw.decode("utf-8", "replace") or "{}")
+        rep = data.get("csp-report", data) if isinstance(data, dict) else {}
+        logger.warning("CSP: %s заблокировал %s (стр. %s)",
+                       str(rep.get("effective-directive") or rep.get("violated-directive"))[:60],
+                       str(rep.get("blocked-uri") or rep.get("blockedURL"))[:120],
+                       str(rep.get("document-uri") or "")[:80].split("?")[0])
+    except Exception:  # noqa: BLE001
+        pass
+    return web.Response(status=204)
 
 
 async def api_market(request: web.Request) -> web.Response:  # noqa: D401
@@ -604,6 +627,21 @@ async def api_admin_limits(request: web.Request) -> web.Response:
                   "owner_configured": roles.owner_configured()})
 
 
+async def api_admin_health(request: web.Request) -> web.Response:
+    """Состояние обслуживания: пульс задач, копии БД, доставка алертов, лимиты."""
+    require_perm(request, "safety.read")
+    from agents.alerts_agent import delivery_stats
+    data = {
+        "version": APP_VERSION,
+        "heartbeats_age_sec": await asyncio.to_thread(core_health.ages),
+        "backups": await asyncio.to_thread(core_maintenance.status),
+        "alerts_delivery": await asyncio.to_thread(delivery_stats),
+        "limits_configured": safety.limits_status().get("configured"),
+        "owner_configured": roles.owner_configured(),
+    }
+    return _resp({"ok": True, "health": data})
+
+
 async def api_admin_audit(request: web.Request) -> web.Response:
     require_perm(request, "audit.read")
     limit = v_int(request.query.get("limit"), "limit", 1, 500, 100)
@@ -620,6 +658,7 @@ async def api_admin_rejections(request: web.Request) -> web.Response:
 def create_app() -> web.Application:
     # Тело запроса — не больше 64 КБ (билеты и вход — маленькие JSON).
     app = web.Application(middlewares=[security_middleware], client_max_size=64 * 1024)
+    app["csp_widget"] = lambda: bool(BOT_USERNAME)  # eval для Login Widget — только если он включён
     app.router.add_get("/", index)
     app.router.add_get("/healthz", healthz)
     app.router.add_get("/api/config", api_config)
@@ -653,6 +692,8 @@ def create_app() -> web.Application:
     app.router.add_get("/api/me/alerts", api_me_alerts)
     app.router.add_get("/api/me/rejections", api_me_rejections)
     # Владелец/админ (основа без админ-панели).
+    app.router.add_post("/api/csp-report", api_csp_report)
+    app.router.add_get("/api/admin/health", api_admin_health)
     app.router.add_get("/api/admin/limits", api_admin_limits)
     app.router.add_get("/api/admin/audit", api_admin_audit)
     app.router.add_get("/api/admin/rejections", api_admin_rejections)

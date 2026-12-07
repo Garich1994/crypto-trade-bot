@@ -1,0 +1,17 @@
+# Охраняемый режим для СТАРОЙ версии (аварийный откат на уязвимый коммит).
+# Закрывает публично все личные и брокерские маршруты, изменяющие запросы и админ-эндпоинты.
+# Рынок, сканер и графики (только чтение) остаются доступны.
+{$DOMAIN} {
+	encode zstd gzip
+	@personal path /api/paper* /api/journal* /api/alerts* /api/broker* /api/me* /api/auth* /api/admin*
+	@writes method POST PUT PATCH DELETE
+	handle @personal {
+		respond `{"ok":false,"error":"Раздел временно недоступен (технические работы)."}` 503
+	}
+	handle @writes {
+		respond `{"ok":false,"error":"Временно недоступно (технические работы)."}` 503
+	}
+	handle {
+		reverse_proxy bot:8080
+	}
+}

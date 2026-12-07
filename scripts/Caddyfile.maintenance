@@ -1,0 +1,12 @@
+# Режим обслуживания: сайт и API недоступны, отдаётся только страница «технические работы».
+# Подключается через scripts/deploy.sh (override-файл compose), основной Caddyfile не меняется.
+{$DOMAIN} {
+	header {
+		Cache-Control "no-store"
+		Content-Type "text/html; charset=utf-8"
+		X-Content-Type-Options "nosniff"
+	}
+	respond `<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Технические работы</title><body style="font-family:system-ui,sans-serif;background:#0b0d10;color:#e8eaed;display:flex;min-height:100vh;align-items:center;justify-content:center;margin:0"><div style="max-width:420px;padding:24px;text-align:center"><h1 style="font-size:20px">Технические работы</h1><p style="color:#9aa0a6">Платформа временно недоступна. Мы обновляем систему безопасности. Данные сохранены.</p></div></body></html>` 503 {
+		close
+	}
+}

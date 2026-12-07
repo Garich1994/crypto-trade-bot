@@ -24,6 +24,66 @@ logger = logging.getLogger(__name__)
 
 SESSION_COOKIE = "cp_session"
 CSRF_HEADER = "X-CP-Request"
+#: Браузер шлёт отчёты CSP без наших заголовков — этот путь освобождён от проверки CSRF
+#: (ничего не изменяет, только пишет строку в лог; ограничен rate limit и размером).
+CSP_REPORT_PATH = "/api/csp-report"
+
+
+# ------------------------------------------------------------------ Content Security Policy
+
+def csp_mode() -> str:
+    """enforce (по умолчанию) | report-only (только отчёты, без блокировки) | off."""
+    m = os.environ.get("CSP_MODE", "enforce").strip().lower()
+    return m if m in ("enforce", "report-only", "off") else "enforce"
+
+
+def build_csp(widget: bool) -> str:
+    """Политика для страницы. Источники — только те, что реально использует index.html:
+    скрипт Telegram WebApp (telegram.org), локальный график (/vendor), потоки котировок
+    Binance (WebSocket) и, если включён вход через сайт, Telegram Login Widget.
+
+    'unsafe-inline' нужен, пока страница использует обработчики onclick="…" и встроенный
+    скрипт (дизайн на этом этапе не менялся). Widget Telegram вычисляет строку data-onauth
+    через eval, поэтому 'unsafe-eval' добавляется ТОЛЬКО если задан BOT_USERNAME.
+    Реальная защита здесь — connect-src (данные нельзя отправить на чужой сервер),
+    frame-ancestors (защита от встраивания), base-uri/object-src/form-action.
+    """
+    script = ["'self'", "'unsafe-inline'", "https://telegram.org"]
+    if widget:
+        script.append("'unsafe-eval'")
+    d = [
+        "default-src 'self'",
+        "script-src " + " ".join(script),
+        "style-src 'self' 'unsafe-inline'",
+        "img-src 'self' data: blob:",
+        "font-src 'self' data:",
+        "connect-src 'self' wss://data-stream.binance.vision wss://stream.binance.com:9443",
+        "frame-src " + ("https://oauth.telegram.org https://telegram.org" if widget else "'none'"),
+        "frame-ancestors 'self' https://web.telegram.org https://*.telegram.org",
+        "base-uri 'none'",
+        "object-src 'none'",
+        "form-action 'self'",
+        f"report-uri {CSP_REPORT_PATH}",
+    ]
+    return "; ".join(d)
+
+
+def apply_security_headers(request: web.Request, resp: web.StreamResponse) -> None:
+    """Общие заголовки; CSP — только для HTML-страницы."""
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    resp.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    if request.path.startswith("/api/"):
+        resp.headers.setdefault("Cache-Control", "no-store")
+    if is_https(request):
+        resp.headers.setdefault("Strict-Transport-Security", "max-age=15552000")
+    mode = csp_mode()
+    # FileResponse узнаёт content-type лишь при отправке, поэтому смотрим на путь страницы.
+    if mode != "off" and request.path in ("/", "/index.html"):
+        widget_fn = request.app.get("csp_widget")
+        policy = build_csp(bool(widget_fn() if callable(widget_fn) else False))
+        name = "Content-Security-Policy" + ("-Report-Only" if mode == "report-only" else "")
+        resp.headers[name] = policy
 
 
 # ------------------------------------------------------------------ ошибки/ответы
@@ -261,7 +321,7 @@ async def security_middleware(request: web.Request, handler):
                                  status=429, headers={"Retry-After": str(math.ceil(retry))})
 
     # 3. CSRF: изменяющие запросы — только со своим заголовком и своего Origin.
-    if request.method in ("POST", "PUT", "PATCH", "DELETE"):
+    if request.method in ("POST", "PUT", "PATCH", "DELETE") and request.path != CSP_REPORT_PATH:
         origin = request.headers.get("Origin")
         if request.headers.get(CSRF_HEADER) != "1":
             return json_resp({"ok": False, "error": "Запрос отклонён (CSRF).", "code": "csrf"},
@@ -288,10 +348,7 @@ async def security_middleware(request: web.Request, handler):
     except Exception as exc:  # noqa: BLE001
         resp = internal_error(exc, request.path)
 
-    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
-    resp.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
-    if request.path.startswith("/api/"):
-        resp.headers.setdefault("Cache-Control", "no-store")
+    apply_security_headers(request, resp)
     return resp
 
 
