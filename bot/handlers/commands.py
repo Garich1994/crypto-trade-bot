@@ -61,7 +61,7 @@ from agents.journal_agent import (
     open_trades,
     stats,
 )
-from agents.data_agent import get_ticker_24h
+from agents.data_agent import get_reference_price, get_ticker_24h
 from agents.news_agent import get_crypto_news
 from agents.paper_agent import (
     PaperError,
@@ -715,8 +715,7 @@ async def cmd_paperclose(message: Message, command: CommandObject) -> None:
         return
 
     try:
-        ticker = await get_ticker_24h(pos["symbol"])
-        price = float(ticker["lastPrice"])
+        price = await get_reference_price(pos["symbol"])   # нет разрешённой котировки → не закрываем
         result = close_position(_user_id(message), position_id, price)
     except (PaperError, DataAgentError) as exc:
         await message.answer(f"Не получилось: {exc}")

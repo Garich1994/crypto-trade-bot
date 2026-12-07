@@ -15,6 +15,7 @@ from typing import Any, Sequence
 
 import aiohttp
 
+from core import data_policy
 from core.config import HTTP_TIMEOUT
 
 # Хосты спотовых рыночных данных (пробуются по порядку).
@@ -49,6 +50,27 @@ class DataAgentError(Exception):
     """Понятная наружу ошибка сбора данных (без трейсбека для пользователя)."""
 
 
+class DataPolicyError(DataAgentError):
+    """Использование данных запрещено Source Policy (`core/data_policy.py`). Текст — для пользователя."""
+
+    def __init__(self, exc: data_policy.DataPolicyDenied):
+        super().__init__(str(exc))
+        self.purpose = exc.purpose
+
+
+def _policy_hosts(hosts: Sequence[str], market: str) -> tuple:
+    """Проверка Source Policy ДО кэша и сети: вид использования (контекст) + разрешённые хосты/рынок."""
+    try:
+        data_policy.check("binance", market=market)
+    except data_policy.DataPolicyDenied as exc:
+        raise DataPolicyError(exc) from None
+    ok = data_policy.allowed_hosts("binance", hosts, market=market)
+    if not ok:
+        raise DataPolicyError(data_policy.DataPolicyDenied("binance", data_policy.current_purpose(),
+                                                           f"нет разрешённых хостов для {market}"))
+    return ok
+
+
 def _cache_key(path: str, params: dict[str, Any]) -> tuple:
     return (path, tuple(sorted(params.items())))
 
@@ -59,13 +81,16 @@ def _extract_msg(body: Any) -> str:
     return ""
 
 
-async def _request(hosts: Sequence[str], path: str, params: dict[str, Any]) -> Any:
+async def _request(hosts: Sequence[str], path: str, params: dict[str, Any], market: str = "spot") -> Any:
     """GET с кэшем (TTL 60с), таймаутом, одним повтором и перебором хостов.
 
+    - Source Policy проверяется первой: запрещённое использование → DataPolicyError, без кэша и сети;
+      перебираются только разрешённые политикой хосты.
     - 200 -> данные кэшируются и возвращаются.
     - 400 -> немедленно DataAgentError (напр. неизвестный тикер), без перебора.
     - иной статус (451/403/429/5xx) или сетевая ошибка -> пробуем следующий хост.
     """
+    hosts = _policy_hosts(hosts, market)
     key = _cache_key(path, params)
     now = time.monotonic()
 
@@ -214,6 +239,7 @@ async def get_klines_range(
         raise DataAgentError(f"Нет шага времени для интервала {interval}.")
     symbol = symbol.upper()
     total = max(1, int(total))
+    _policy_hosts(SPOT_HOSTS, "spot")   # запрет политики — честная ошибка, а не «пустой набор свечей»
 
     # Якорь — последний ДОСТУПНЫЙ бар пары, а не стенные часы: для пар с
     # замороженной/прекращённой историей окна по «сейчас» были бы пустыми.
@@ -270,6 +296,13 @@ async def get_ticker_24h(symbol: str) -> dict:
     return data
 
 
+async def get_reference_price(symbol: str) -> float:
+    """Эталонная цена для Paper Trading / Safety Engine (вид использования «reference»)."""
+    with data_policy.purpose("reference"):
+        ticker = await get_ticker_24h(symbol)
+    return float(ticker["lastPrice"])
+
+
 async def get_agg_trades(symbol: str, limit: int = 1000) -> list[dict]:
     """Агрегированные сделки (aggTrades) по паре — публично, без ключей.
 
@@ -299,7 +332,7 @@ async def get_funding_rate(symbol: str) -> float | None:
     """
     params = {"symbol": symbol.upper()}
     try:
-        data = await _request(FUTURES_HOSTS, "/fapi/v1/premiumIndex", params)
+        data = await _request(FUTURES_HOSTS, "/fapi/v1/premiumIndex", params, market="linear")
     except DataAgentError:
         return None
     if not isinstance(data, dict) or "lastFundingRate" not in data:

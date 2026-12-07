@@ -166,6 +166,24 @@ class UptimeProbeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(by["private /api/paper/1"]["status"], "ok")
         self.assertEqual(by["private /api/journal/1"]["status"], "ok")
         self.assertEqual(by["CSP"]["status"], "ok")
+        # Боевая Source Policy: показ рыночных данных отключён — это ожидаемое состояние, а не сбой.
+        self.assertEqual(by["scan"]["status"], "ok")
+        self.assertIn("Source Policy", by["scan"]["detail"])
+
+    async def test_probe_fails_on_missing_data_when_display_allowed(self):
+        import asyncio
+        from core import data_policy
+        fresh_env()
+        with data_policy.override(data_policy.permissive_for_tests()):
+            srv = TestServer(server.create_app())
+            await srv.start_server()
+            try:
+                mod = self._load()
+                r = await asyncio.get_running_loop().run_in_executor(
+                    None, mod.run, f"http://127.0.0.1:{srv.port}", None)
+            finally:
+                await srv.close()
+        by = {c["name"]: c for c in r["checks"]}
         self.assertEqual(by["scan"]["status"], "fail")           # данных нет — честный провал, не «ок»
         self.assertFalse(r["ok"])
 
