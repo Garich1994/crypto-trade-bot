@@ -382,8 +382,9 @@ async function J(u,opt){
   try{ const resp=await fetch(u,opt); const r=await resp.json();
     if(resp.status===401&&u.startsWith('/api/me')){ setAuth(null,null); }
     if(resp.status===429&&r) r.error=r.error||'Слишком много запросов — подождите.';
+    if(r&&typeof r==='object') Object.defineProperty(r,'_status',{value:resp.status});   // код ответа (451, 429…)
     if(WS_OK!=='live')setConn('ok'); return r;
-  }catch(e){ setConn('bad'); return {ok:false,error:String(e)};} }
+  }catch(e){ setConn('bad'); return {ok:false,error:String(e),_net:true};} }
 async function authInit(){
   // 1) Внутри Telegram: подписанная initData → серверная проверка → сессия.
   if(TG&&TG.initData){ const d=await J('/api/auth/webapp',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({init_data:TG.initData})});
@@ -490,6 +491,7 @@ function patBadge(f){ if(f.structure) return '<span class="badge pat">'+esc(f.st
   if(f.patterns&&f.patterns.length) return '<span class="badge">'+esc(f.patterns[0])+'</span>'; return '<span class="muted">—</span>'; }
 function renderScanList(){
   const el=document.getElementById('sc-list');
+  if(SCAN_BLOCKED){ STATE.findings=[]; scanMessage('policy_disabled'); return; }   // фильтр/сортировка не возвращают старые данные
   let list=STATE.findings.filter(f=>scanPred(f,STATE.scanFilter));
   const {key,dir}=STATE.scanSort;
   list.sort((a,b)=>{let av=a[key],bv=b[key]; if(key==='symbol')return av<bv?-dir:av>bv?dir:0; return ((av||0)-(bv||0))*dir;});
@@ -519,19 +521,51 @@ function renderScanList(){
   el.innerHTML=h+'</tbody></table>';
   patchLiveCells();
 }
-/* Скан: при прогреве/ошибке — повтор через 10 с; иначе обновление раз в 5 мин
-   (как серверный пересчёт). Метка «обновлено N мин назад» тикает сама. */
-let SCAN_TIMER=null, SCAN_UPDATED=null;
+/* Скан. Состояния ответа различаются (Phase 05.1):
+   policy_disabled — показ рыночных данных выключен Source Policy (451): сообщение без повторов (отказ постоянный,
+                     повторные запросы бессмысленны; новый запрос — только при следующем открытии вкладки);
+   rate_limited    — 429: повтор через 60 с;
+   network_error   — нет связи: повтор с нарастающей паузой 30 с → 5 мин;
+   warming         — первый проход ещё считается: повтор через 10 с;
+   stale           — результаты старше 15 мин: показываются с пометкой, повтор через 60 с;
+   unavailable     — прочие ошибки: нарастающая пауза 30 с → 5 мин.
+   Успешный скан обновляется раз в 5 мин (как серверный пересчёт). Метка «обновлено N мин назад» тикает сама. */
+let SCAN_TIMER=null, SCAN_UPDATED=null, SCAN_FAILS=0, SCAN_BLOCKED=false;
+const SCAN_STALE_MS=15*60000;
+const SCAN_MSG={
+  policy_disabled:'Рыночные данные временно недоступны. Подбирается разрешённый источник котировок.',
+  rate_limited:'Слишком много запросов к сервису — повтор через минуту.',
+  network_error:'Нет связи с сервером — повторим автоматически.',
+  warming:'Сканирование вселенной USDT-пар… первый проход считается (до ~3 мин).',
+  unavailable:'Скан временно недоступен — повторим автоматически.'};
+function scanState(d){
+  if(d&&(d.policy_disabled||d._status===451)) return 'policy_disabled';
+  if(d&&d._status===429) return 'rate_limited';
+  if(d&&d._net) return 'network_error';
+  if(d&&d.warming) return 'warming';
+  if(d&&d.ok&&d.findings) return (d.updated_at&&Date.now()-new Date(d.updated_at)>SCAN_STALE_MS)?'stale':'ok';
+  return 'unavailable';
+}
+function scanBackoff(){ SCAN_FAILS++; return Math.min(300000, 30000*Math.pow(2, SCAN_FAILS-1)); }
 function scheduleScan(ms){ clearTimeout(SCAN_TIMER); SCAN_TIMER=setTimeout(()=>{ if(document.getElementById('s-scanner').classList.contains('active')) loadScan(); else scheduleScan(ms); },ms); }
 setInterval(()=>{ if(SCAN_UPDATED){ const e=document.getElementById('sc-upd'); if(e) e.textContent=agoMin(SCAN_UPDATED); } },30000);
+function scanMessage(st){ const el=document.getElementById('sc-list');
+  if(!(STATE.findings&&STATE.findings.length)||st==='policy_disabled'){
+    el.innerHTML='<div class="muted" style="padding:20px" data-scan-state="'+st+'">'+esc(SCAN_MSG[st])+'</div>';
+    document.getElementById('sc-count').textContent=st==='warming'?'…':'—'; } }
 async function loadScan(){
   startTickerWS(); loadNewsStrip(); loadMarketIndex();
   const d=await J('/api/scan');
-  const el=document.getElementById('sc-list');
-  if(d.warming){ if(!(STATE.findings&&STATE.findings.length)){ el.innerHTML='<div class="muted" style="padding:20px">Сканирование вселенной USDT-пар… первый проход считается (до ~3 мин).</div>'; document.getElementById('sc-count').textContent='…'; } scheduleScan(10000); return; }
-  if(d.ok&&d.findings){ STATE.findings=d.findings; SCAN_UPDATED=d.updated_at; document.getElementById('sc-count').textContent=d.findings.length;
-    document.getElementById('sc-upd').textContent=agoMin(d.updated_at); renderScanList(); scheduleScan(300000); }
-  else { if(!(STATE.findings&&STATE.findings.length)) el.innerHTML='<div class="muted" style="padding:20px">Скан недоступен — повтор через 10 с.</div>'; scheduleScan(10000); }
+  const st=scanState(d);
+  if(st==='policy_disabled'){ clearTimeout(SCAN_TIMER); SCAN_BLOCKED=true; STATE.findings=[]; SCAN_UPDATED=null;
+    for(const k in WS_LAST) delete WS_LAST[k];
+    document.getElementById('sc-upd').textContent=''; scanMessage(st); return; }   // без повторов
+  if(st==='ok'||st==='stale'){ SCAN_FAILS=0; SCAN_BLOCKED=false; STATE.findings=d.findings; SCAN_UPDATED=d.updated_at;
+    document.getElementById('sc-count').textContent=d.findings.length;
+    document.getElementById('sc-upd').textContent=agoMin(d.updated_at)+(st==='stale'?' · данные устарели':'');
+    renderScanList(); scheduleScan(st==='ok'?300000:60000); return; }
+  scanMessage(st);
+  scheduleScan(st==='warming'?10000:st==='rate_limited'?60000:scanBackoff());
 }
 async function loadNewsStrip(){
   const el=document.getElementById('news-strip'); const d=await J('/api/news?limit=10');
