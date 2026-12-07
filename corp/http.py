@@ -61,7 +61,9 @@ class Fetcher:
         return datetime.fromtimestamp(self.clock(), tz=timezone.utc).strftime("%Y-%m-%d")
 
     def used_today(self, source: str) -> int:
-        r = self._con.execute("SELECT n FROM http_quota WHERE source=? AND day=?", (source, self._day())).fetchone()
+        with self._lock:                       # одно соединение на все потоки — только под блокировкой
+            r = self._con.execute("SELECT n FROM http_quota WHERE source=? AND day=?",
+                                  (source, self._day())).fetchone()
         return int(r[0]) if r else 0
 
     def _take(self, src: sources.OfficialSource) -> None:

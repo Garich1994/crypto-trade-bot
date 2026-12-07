@@ -171,6 +171,41 @@ async def api_events_stream(request: web.Request) -> web.StreamResponse:
     return resp
 
 
+UNAVAILABLE = [
+    {"feature": "Котировки криптоактивов и выводы о BTC", "why": "нет источника, разрешённого для показа и эталона "
+     "(Source Policy, решение владельца «вариант В»); отчёты прямо пишут, что реакция активов не анализировалась"},
+    {"feature": "Новости", "why": "CoinDesk и Cointelegraph отключены: нужны письменные разрешения изданий"},
+    {"feature": "SEC", "why": "SEC требует контакт отправителя в User-Agent — ждём служебный контакт владельца"},
+    {"feature": "ECB, CFTC, ESMA", "why": "ECB API недоступен (503); у CFTC и ESMA нет подтверждённых лент"},
+    {"feature": "LLM-сотрудники", "why": "платные модели запрещены ($0); локальная модель — только на ПК владельца"},
+    {"feature": "Планировщик в фоне", "why": "включается только флагом CORP_SCHEDULER_ENABLED=1 после разрешения"},
+    {"feature": "Директор, исследователь стратегий, бэктест, on-chain", "why": "роли запланированы, не реализованы "
+     "в контуре корпорации — показаны как вакансии"},
+    {"feature": "Торговля", "why": "у агентов нет торговых прав; реальная и тестовая биржевая торговля выключены"},
+]
+
+
+def _staff(rt) -> dict:
+    allr = rt.registry.all()
+    by = {}
+    for a in allr:
+        st = a["operational_status"] if a["operational_status"] != "active" else ("active" if a["enabled"]
+                                                                                    else "disabled")
+        by[st] = by.get(st, 0) + 1
+    return {"registered": len(allr), "by_status": by,
+            "not_working": [{"agent_id": a["agent_id"], "display_name": a["display_name"],
+                             "status": a["operational_status"] if a["operational_status"] != "active" else "disabled"}
+                            for a in allr if a["operational_status"] != "active" or not a["enabled"]]}
+
+
+def _storage(rt) -> dict:
+    d = getattr(rt, "data_dir", None)
+    if not d or not os.path.isdir(d):
+        return {"measured": False}
+    files = {f: os.path.getsize(os.path.join(d, f)) for f in sorted(os.listdir(d)) if f.endswith(".db")}
+    return {"measured": True, "files_bytes": files, "total_mb": round(sum(files.values()) / 2 ** 20, 2)}
+
+
 def _resources() -> dict:
     out = {"measured": False}
     try:
@@ -200,7 +235,12 @@ async def api_overview(request: web.Request) -> web.Response:
                 "costs": {"usd": 0.0, "llm_tokens": 0, "paid_services": 0,
                           "note": "платных API и моделей нет; затраты — только CPU существующего сервера"},
                 "http_requests_today": {s: rt.fetcher.used_today(s) for s in ("bls", "nyfed", "eurostat",
-                                                                               "fed_board")}}
+                                                                               "fed_board")},
+                "http_limits": {k: sources.SOURCES[k].limits.get("requests_per_day") for k in ("bls", "nyfed",
+                                                                                              "eurostat", "fed_board")},
+                "staff": _staff(rt), "errors": rt.orch.recent_errors(20), "handoffs": rt.orch.handoffs.recent(30),
+                "reports": rt.orch.latest_reports(8), "storage": _storage(rt),
+                "unavailable_features": UNAVAILABLE}
     return json_resp({"ok": True, **(await asyncio.to_thread(build))})
 
 

@@ -146,6 +146,15 @@ class Handoffs:
             r = self._con.execute("SELECT status FROM handoffs WHERE result_id=?", (result_id,)).fetchone()
         return r[0] if r else None
 
+    def recent(self, limit: int = 30) -> dict:
+        """Для владельца: последние передачи (без тела результата) и счётчики по статусам."""
+        with self._lock:
+            rows = [dict(r) for r in self._con.execute(
+                "SELECT result_id, workflow_id, source_agent, target_agent, status, attempts, last_sent_ms, received_ms, "
+                "acked_ms, result_hash FROM handoffs ORDER BY last_sent_ms DESC LIMIT ?", (int(limit),))]
+            counts = {r[0]: r[1] for r in self._con.execute("SELECT status, COUNT(*) FROM handoffs GROUP BY status")}
+        return {"items": rows, "counts": counts}
+
     def redeliver(self) -> dict:
         """Неподтверждённые передачи старше ack_timeout: повтор уведомления или «потеряна» после max_attempts."""
         now = self._ms()

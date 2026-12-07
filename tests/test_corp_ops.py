@@ -169,6 +169,60 @@ class Robustness(unittest.TestCase):
             wfs = [e["wf_seq"] for e in ev]                  # нумерация внутри workflow продолжилась после перезапуска
             self.assertEqual(wfs, list(range(1, len(wfs) + 1)))
 
+    def test_parallel_reads_share_connections_safely(self):
+        """API читает реестр/журнал/квоты из пула потоков одновременно; соединения SQLite общие — нужен lock."""
+        import threading
+        rt, net, clock = rt_mem()
+        run(rt)
+        errors = []
+
+        def reader():
+            try:
+                for _ in range(150):
+                    rt.registry.all()
+                    rt.fetcher.used_today("bls")
+                    rt.journal.query(Viewer(None, is_owner=True), limit=50)
+                    rt.orch.workflows(is_owner=True)
+            except Exception as exc:  # noqa: BLE001
+                errors.append(repr(exc))
+
+        def toggler():
+            try:
+                for i in range(150):
+                    rt.registry.set_enabled("data_center.eurostat_collector", bool(i % 2), actor_id=1, ts="t")
+            except Exception as exc:  # noqa: BLE001
+                errors.append(repr(exc))
+
+        ts = [threading.Thread(target=reader) for _ in range(6)] + [threading.Thread(target=toggler)]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join()
+        self.assertEqual(errors, [])
+
+    def test_every_sqlite_call_is_locked(self):
+        """Статическая проверка: вне __init__ обращения к общему соединению — только под lock, в _tx() или с con из _tx()."""
+        import ast
+        import pathlib
+        bad = []
+        for p in sorted(pathlib.Path(__file__).resolve().parents[1].joinpath("corp").glob("*.py")):
+            tree = ast.parse(p.read_text(encoding="utf-8"))
+            guarded = set()
+            for n in ast.walk(tree):
+                if isinstance(n, ast.FunctionDef) and (n.name in ("__init__", "_tx", "_bump")
+                                                       or "con" in [a.arg for a in n.args.args]):  # con — из _tx()
+                    guarded.update(id(m) for m in ast.walk(n))
+                if isinstance(n, ast.With) and any(("lock" in ast.unparse(i.context_expr).lower()
+                                                    or "_tx(" in ast.unparse(i.context_expr)
+                                                    or "_new" in ast.unparse(i.context_expr)) for i in n.items):
+                    guarded.update(id(m) for m in ast.walk(n))
+            for n in ast.walk(tree):
+                if (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                        and n.func.attr in ("execute", "executescript", "executemany")
+                        and "con" in ast.unparse(n.func.value) and id(n) not in guarded):
+                    bad.append(f"{p.name}:{n.lineno}")
+        self.assertEqual(bad, [])
+
     def test_all_sources_down_terminates_bounded(self):
         rt, net, clock = rt_mem(net=FakeNet(fail={"https://": [503] * 1000}))
         t0 = time.monotonic()

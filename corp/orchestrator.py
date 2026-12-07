@@ -566,6 +566,34 @@ class Orchestrator:
             counts = {r[0]: r[1] for r in self._con.execute("SELECT status, COUNT(*) FROM tasks GROUP BY status")}
         return {"tasks": rows, "counts": counts if is_owner else None}
 
+    def recent_errors(self, limit: int = 20) -> list[dict]:
+        with self._lock:
+            rows = [dict(r) for r in self._con.execute(
+                "SELECT t.task_id, t.workflow_id, t.name, t.agent_id, t.status, t.attempts, t.error, t.finished_ms, w.kind "
+                "FROM tasks t JOIN workflows w USING(workflow_id) WHERE t.status IN ('failed','timed_out') "
+                "OR (t.error IS NOT NULL AND t.status != 'succeeded') ORDER BY COALESCE(t.finished_ms, t.created_ms) DESC "
+                "LIMIT ?", (int(limit),))]
+        for r in rows:
+            try:
+                r["error"] = json.loads(r["error"]) if r["error"] else None
+            except (TypeError, ValueError):
+                pass
+        return rows
+
+    def latest_reports(self, limit: int = 8) -> list[dict]:
+        """Результаты исследований: последние успешные workflow и первые строки их отчёта."""
+        out = []
+        with self._lock:
+            wfs = [dict(r) for r in self._con.execute(
+                "SELECT workflow_id, kind, owner_user_id, finished_ms FROM workflows WHERE status='succeeded' "
+                "ORDER BY finished_ms DESC LIMIT ?", (int(limit),))]
+        for w in wfs:
+            rep = self.result(w["workflow_id"], "owner_report") or self.result(w["workflow_id"], "calendar_report")
+            text = (rep or {}).get("text") or ""
+            out.append({**w, "headline": text.splitlines()[:2], "verdict": ((rep or {}).get("sections") or {})
+                        .get("summary", {}).get("validation_verdict")})
+        return out
+
     def workflows(self, *, owner_user_id: int | None = None, is_owner: bool = False, limit: int = 50) -> list[dict]:
         sql = "SELECT workflow_id, kind, owner_user_id, status, created_ms, finished_ms FROM workflows"
         args: list = []

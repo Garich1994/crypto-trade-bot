@@ -185,7 +185,8 @@ class AgentRegistry:
         s = self.get(agent_id)
         if s.operational_status in ("planned", "unavailable"):
             return False
-        r = self._con.execute("SELECT enabled FROM agent_registry WHERE agent_id=?", (agent_id,)).fetchone()
+        with self._lock:                       # одно соединение на все потоки — только под блокировкой
+            r = self._con.execute("SELECT enabled FROM agent_registry WHERE agent_id=?", (agent_id,)).fetchone()
         return bool(r and r["enabled"])
 
     def runnable(self, agent_id: str) -> bool:
