@@ -284,19 +284,36 @@ def position_risk(side: str, entry: float, qty: float, stop: float | None,
     return abs(entry - stop) * qty + notional * fee_rate + stop * qty * fee_rate
 
 
-async def _default_fetcher(symbol: str) -> tuple[float, float]:
-    from agents.data_agent import get_ticker_24h
+async def _mde_fetcher(symbol: str, max_age: float | None = None) -> tuple[float, float]:
+    """Котировка из Market Data Engine: только эталонный источник исполнения (Binance spot), без резерва,
+    свежее max_age и с проверкой качества (Phase 03). Раньше бралась 24ч-статистика из кэша до 60 с, а
+    «возрастом» считался closeTime окна статистики — он почти всегда «сейчас», даже если кэш старше."""
+    from agents.data_agent.client import _gate
     from core import data_policy
+    from market_data import engine
     with data_policy.purpose("reference"):      # эталонная цена — отдельный вид использования Source Policy
-        t = await get_ticker_24h(symbol)
-    return float(t["lastPrice"]), float(t.get("closeTime") or 0) / 1000.0
+        _gate("spot")                           # обе политики (production-решение владельца и MDE) — до сети
+    return await engine().safety_quote(symbol, max_age=float(max_age or 60))
+
+
+#: Точка подмены источника котировок (тесты подменяют функцией fetcher(symbol) → (цена, ts)).
+_default_fetcher = _mde_fetcher
 
 
 async def _market_price(symbol: str, lim: Limits, fetcher) -> float:
-    from agents.data_agent import DataAgentError, DataPolicyError
+    from agents.data_agent import DataAgentError
+    from market_data.errors import DataStale
+    from market_data.source_policy import PolicyDenied
     try:
-        price, ts = await (fetcher or _default_fetcher)(symbol)
-    except DataPolicyError as exc:
+        f = fetcher or _default_fetcher
+        if f is _mde_fetcher:
+            price, ts = await f(symbol, lim.max_data_age_sec)
+        else:
+            price, ts = await f(symbol)
+    except DataStale as exc:
+        raise Rejected(DATA_STALE, f"котировка не прошла проверку свежести: {exc}"[:200],
+                       {"error": type(exc).__name__})
+    except PolicyDenied as exc:                 # включая DataPolicyError фасада
         raise Rejected(DATA_UNAVAILABLE, "нет разрешённой эталонной котировки (Source Policy) — новые "
                        "виртуальные операции недоступны", {"error": "SOURCE_POLICY"}) from exc
     except (DataAgentError, asyncio.TimeoutError, OSError) as exc:

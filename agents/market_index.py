@@ -3,7 +3,7 @@
 Это режим рынка, а не прогноз. Формула прозрачна:
 - Широта (0–40): доля пар с ценой выше EMA50 × 40
 - Импульс (0–30): clamp((средний RSI(14) − 20) / 60 × 30, 0, 30)
-- Объём (0–30): clamp((средний объём 24ч / средний за 20 дней − 0.5) / 1.5 × 30, 0, 30)
+- Объём (0–30): clamp((объём последних закрытых суток / средний за 20 предыдущих − 0.5) / 1.5 × 30, 0, 30)
 Итог = сумма (0–100). Данные — дневные свечи Binance, без выдуманных чисел.
 """
 from __future__ import annotations
@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 import pandas as pd
 
 from agents.data_agent import DataAgentError, get_all_tickers_24h, get_klines
+from agents.data_agent.client import drop_unclosed
 from agents.ta_agent import indicators as ind
 
 DEFAULT_TOP_N = 30
@@ -88,8 +89,11 @@ def compute(metrics: list[dict]) -> dict:
 async def _pair_metrics(symbol: str) -> dict:
     raw = await get_klines(symbol, "1d", limit=60)
     close = pd.to_numeric(pd.Series([c[4] for c in raw]), errors="coerce")
-    volume = pd.to_numeric(pd.Series([c[5] for c in raw]), errors="coerce")
-    if close.dropna().shape[0] < 20:
+    # Объём — только по ЗАКРЫТЫМ дневным свечам: текущая (незакрытая) свеча содержит лишь часть суток,
+    # и сравнение её объёма со средним за 20 полных дней систематически занижало компонент «Объём».
+    closed = drop_unclosed(raw, "1d")
+    volume = pd.to_numeric(pd.Series([c[5] for c in closed]), errors="coerce")
+    if close.dropna().shape[0] < 20 or volume.dropna().shape[0] < 21:
         raise DataAgentError("Недостаточно дневных свечей.")
     return {
         "price": float(close.iloc[-1]),

@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import unittest
 from pathlib import Path
@@ -23,15 +24,63 @@ from agents.paper_agent import paper
 from agents.safety_agent import engine as se
 from core import data_policy
 from tests.test_http import A, TICKET, HttpBase, bearer
+from market_data.adapters.binance import LINEAR_HOSTS, SPOT_HOSTS, BinanceAdapter
+from market_data.engine import MarketDataEngine, set_engine
+from market_data.events import EventBus
+from market_data.transport import SourceTransport
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-class _NoNetwork:
-    """Любая попытка открыть HTTP-сессию — ошибка теста."""
+class _Resp:
+    def __init__(self, body):
+        self.status, self.body, self.headers = 200, body, {}
 
-    def __init__(self, *a, **kw):
-        raise AssertionError("сетевой запрос при запрещённом использовании данных")
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *a):
+        return False
+
+    async def json(self, content_type=None):
+        return self.body
+
+    async def text(self):
+        return str(self.body)
+
+
+class _Session:
+    """Сессия транспорта MDE: записывает каждый запрос (URL) вместо сети."""
+
+    def __init__(self, body=None):
+        self.calls, self.body = [], body if body is not None else {"lastPrice": "80000"}
+
+    def get(self, url, params=None):
+        self.calls.append(url)
+        return _Resp(self.body)
+
+    async def close(self):
+        pass
+
+
+@contextlib.contextmanager
+def _recording_engine(body=None):
+    """Market Data Engine с реальными хостами Binance, но без сети: все запросы записываются."""
+    sess = _Session(body)
+    spot = SourceTransport("binance.spot", SPOT_HOSTS, capacity=1000, rate=1000, session_factory=lambda: sess)
+    lin = SourceTransport("binance.linear", LINEAR_HOSTS, capacity=1000, rate=1000, session_factory=lambda: sess)
+    set_engine(MarketDataEngine({"binance": BinanceAdapter(spot=spot, linear=lin)}, bus=EventBus()))
+    try:
+        yield sess
+    finally:
+        set_engine(None)
+
+
+@contextlib.contextmanager
+def _no_network(test: unittest.TestCase):
+    with _recording_engine() as sess:
+        yield sess
+    test.assertEqual(sess.calls, [], "сетевой запрос при запрещённом использовании данных")
 
 
 class PolicyUnitTests(unittest.TestCase):
@@ -101,71 +150,36 @@ class PolicyUnitTests(unittest.TestCase):
 
 
 class ClientGateTests(unittest.IsolatedAsyncioTestCase):
-    def setUp(self):
-        client._cache.clear()
-
-    def tearDown(self):
-        client._cache.clear()
-
     async def test_display_denied_before_cache_and_network(self):
-        key = client._cache_key("/api/v3/ticker/24hr", {"symbol": "BTCUSDT"})
-        client._cache[key] = (10 ** 12, {"lastPrice": "80000"})
-        with mock.patch.object(client.aiohttp, "ClientSession", _NoNetwork):
+        with _recording_engine() as sess:
             with self.assertRaises(DataPolicyError) as cm:
                 await get_ticker_24h("BTCUSDT")          # по умолчанию — показ
             self.assertEqual(cm.exception.purpose, "display")
-            # диагностика оператора разрешена и может читать кэш (без сети)
+            self.assertEqual(sess.calls, [])
+            # диагностика оператора разрешена (только публичное зеркало)
             with data_policy.purpose("diagnostic"):
                 self.assertEqual((await get_ticker_24h("BTCUSDT"))["lastPrice"], "80000")
+            self.assertEqual(len(sess.calls), 1)
+            self.assertTrue(sess.calls[0].startswith("https://data-api.binance.vision/"), sess.calls)
 
     async def test_reference_price_denied(self):
-        key = client._cache_key("/api/v3/ticker/24hr", {"symbol": "BTCUSDT"})
-        client._cache[key] = (10 ** 12, {"lastPrice": "80000"})   # даже свежий кэш не используется
-        with mock.patch.object(client.aiohttp, "ClientSession", _NoNetwork):
+        with _no_network(self):
             with self.assertRaises(DataPolicyError) as cm:
                 await get_reference_price("BTCUSDT")
         self.assertEqual(cm.exception.purpose, "reference")
         self.assertEqual(str(cm.exception), data_policy.REFERENCE_MESSAGE)
 
     async def test_futures_never_requested(self):
-        with mock.patch.object(client.aiohttp, "ClientSession", _NoNetwork):
+        with _no_network(self):
             with data_policy.purpose("research"):
                 self.assertIsNone(await get_funding_rate("BTCUSDT"))
 
     async def test_research_uses_only_public_mirror(self):
-        seen = []
-
-        class _Resp:
-            status = 200
-
-            async def json(self, content_type=None):
-                return {"lastPrice": "1"}
-
-            async def __aenter__(self):
-                return self
-
-            async def __aexit__(self, *a):
-                return False
-
-        class _Session:
-            def __init__(self, *a, **kw):
-                pass
-
-            async def __aenter__(self):
-                return self
-
-            async def __aexit__(self, *a):
-                return False
-
-            def get(self, url, params=None):
-                seen.append(url)
-                return _Resp()
-
-        with mock.patch.object(client.aiohttp, "ClientSession", _Session):
+        with _recording_engine({"lastPrice": "1"}) as sess:
             with data_policy.purpose("research"):
                 await get_ticker_24h("ETHUSDT")
-        self.assertEqual(len(seen), 1)
-        self.assertTrue(seen[0].startswith("https://data-api.binance.vision/"), seen)
+        self.assertEqual(len(sess.calls), 1)
+        self.assertTrue(sess.calls[0].startswith("https://data-api.binance.vision/"), sess.calls)
 
 
 class RealPolicyHttpTests(HttpBase):
@@ -174,10 +188,9 @@ class RealPolicyHttpTests(HttpBase):
     async def asyncSetUp(self):
         await super().asyncSetUp()
         se._default_fetcher = self._orig_fetcher     # реальный путь получения эталонной цены
-        client._cache.clear()
 
     async def test_market_endpoints_return_451(self):
-        with mock.patch.object(client.aiohttp, "ClientSession", _NoNetwork):
+        with _no_network(self):
             for path in ("/api/scan", "/api/klines?symbol=BTCUSDT&tf=1h", "/api/market_index", "/api/ta?symbol=BTCUSDT",
                          "/api/brief", "/api/best", "/api/whales?symbol=BTCUSDT", "/api/market?symbol=BTCUSDT",
                          "/api/risk?symbol=BTCUSDT&side=long", "/api/timemachine?symbol=BTCUSDT"):
@@ -212,7 +225,7 @@ class RealPolicyHttpTests(HttpBase):
 
     async def test_new_paper_position_rejected_without_reference(self):
         ta = await self.login(A)
-        with mock.patch.object(client.aiohttp, "ClientSession", _NoNetwork):
+        with _no_network(self):
             r = await self.client.post("/api/me/paper/open", json=TICKET, headers=bearer(ta, write=True))
         body = await r.json()
         self.assertEqual(r.status, 409, body)
@@ -226,13 +239,12 @@ class ExistingPositionsTests(unittest.IsolatedAsyncioTestCase):
 
     def setUp(self):
         fresh_env()
-        client._cache.clear()
 
     async def test_auto_close_and_limits_do_nothing(self):
         # стоп «задет» по любой мыслимой цене: если бы цена подставлялась, позиция закрылась бы
         pos = paper.open_position(A, "BTCUSDT", "long", 0.01, 80000.0, 79999.0, 80001.0)
         order = paper.add_limit_order(A, "ETHUSDT", "buy", 0.1, 10 ** 9)
-        with mock.patch.object(client.aiohttp, "ClientSession", _NoNetwork):
+        with _no_network(self):
             self.assertEqual(await paper.run_paper_check(), [])
             self.assertEqual(await paper.run_limit_check(), [])
         open_ids = [p["id"] for p in paper.open_positions(A)]

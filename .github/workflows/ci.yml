@@ -28,10 +28,15 @@ jobs:
       - name: Install
         run: pip install -r requirements.txt
       - name: Compile
-        run: python -m compileall -q agents bot core miniapp tests
+        run: python -m compileall -q agents bot core miniapp market_data tests
       - name: Unit + HTTP tests
         run: python -m unittest discover -s tests -t . -v
+      # Явные if/exit: под `bash -e` команда с `!` НЕ останавливает шаг (так bash трактует инверсию),
+      # поэтому прежняя форма `! git grep …` в первой строке ничего не проверяла.
+      # Ищется именно настройка (строка начинается с BROKER_MODE=live), а не упоминания в проверках и текстах.
       - name: No secrets / no live in repo
         run: |
-          ! git grep -nE "BROKER_MODE=live" -- ':!*.md' ':!.github/*' ':!selftest.py' ':!agents/*' ':!bot/*' ':!.env.example'
-          ! git ls-files | grep -E '(^|/)\.env$|\.db$'
+          if git grep -nE "^[[:space:]]*(export[[:space:]]+)?BROKER_MODE=live" -- ':!*.md' ':!.github/*' ':!.env.example' ':!tests/*'; then
+            echo "::error::в репозитории есть настройка BROKER_MODE=live"; exit 1; fi
+          if git ls-files | grep -E '(^|/)\.env$|\.db$'; then
+            echo "::error::в репозитории файл .env или база .db"; exit 1; fi

@@ -19,6 +19,7 @@ from agents.data_agent import (
     get_klines_history,
     get_klines_range,
 )
+from agents.data_agent.client import drop_unclosed
 
 #: Макс. число свечей удержания позиции до закрытия по рынку.
 MAX_CANDLES_IN_TRADE = 100
@@ -176,7 +177,8 @@ async def backtest(
         raise BacktestError("Стоп не может совпадать со входом.")
 
     limit = max(1, min(int(max_candles), DEFAULT_MAX_CANDLES))
-    raw = await get_klines_history(symbol, timeframe, limit)
+    # Только закрытые свечи: незакрытая текущая свеча ещё меняется и не используется в историческом тесте.
+    raw = drop_unclosed(await get_klines_history(symbol, timeframe, limit + 1), timeframe)[-limit:]
 
     # (high, low, close) в хронологическом порядке.
     candles: list[tuple[float, float, float]] = []
@@ -381,7 +383,7 @@ async def monte_carlo(
         raise BacktestError("Стоп не может совпадать со входом.")
 
     total = min(max(days, 1) * _BARS_PER_DAY, 18_000)
-    raw = await get_klines_range(symbol, "5m", total)
+    raw = drop_unclosed(await get_klines_range(symbol, "5m", total), "5m")
     if len(raw) < _MC_MIN_BARS:
         raise BacktestError(
             "Слишком мало 5-минутных баров в истории пары для честной симуляции."

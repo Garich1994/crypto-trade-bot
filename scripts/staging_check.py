@@ -1,0 +1,248 @@
+"""Проверки Phase 03 в staging-контейнере (Phase 07.2). Запускается ВНУТРИ staging-контейнера:
+
+    docker compose -p cpstaging exec -T app python - < scripts/staging_check.py
+
+Работает только при CP_STAGING=1 — на production не запускается. Ходит на http://127.0.0.1:8080 и читает
+КОПИЮ базы. Записи в копию: сессии входа, одна отклонённая попытка открыть позицию, аудит. Идентификаторы
+пользователей и токены не печатаются (только счётчики и короткие хэши).
+
+Проверки:
+ 1. Существующие позиции и балансы реальных пользователей (из копии) отдаются API без изменений.
+ 2. Изоляция: чужие данные — 403, без входа — 401.
+ 3. Нет разрешённой котировки → новая позиция отклоняется (409 DATA_UNAVAILABLE), баланс и позиции не меняются,
+    отказ записан Safety Engine.
+ 4. Рыночные эндпоинты → 451 policy_disabled без чисел-цен в ответе (нет выдуманных данных).
+ 5. MDE: какие адаптеры созданы и почему пропущены; разрешённые хосты Binance — только публичное зеркало;
+    USDT-M (fapi) и api.binance.com не разрешены; прокси не настроен (нет обхода региональных ограничений).
+ 6. Telegram: в staging нет polling-процесса (PID 1 — staging_app), пульса polling нет.
+ 7. Режим брокера paper, killswitch не изменился, реальная торговля выключена.
+"""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import os
+import sqlite3
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+BASE = "http://127.0.0.1:8080"
+W = {"X-CP-Request": "1"}
+_results: list[tuple[str, str, str]] = []
+PRICE_KEYS = {"price", "close", "open", "high", "low", "last", "last_price", "mark", "bid", "ask", "vwap"}
+
+
+def report(status: str, name: str, detail: str = "") -> None:
+    _results.append((status, name, detail))
+    print({"OK": "[OK]  ", "WARN": "[WARN]", "FAIL": "[FAIL]"}[status] + f" {name}" + (f" — {detail}" if detail else ""),
+          flush=True)
+
+
+def http(method: str, path: str, *, headers=None, body=None, timeout: float = 20):
+    data = None if body is None else json.dumps(body).encode()
+    h = dict(headers or {})
+    if body is not None:
+        h.setdefault("Content-Type", "application/json")
+    req = urllib.request.Request(BASE + path, data=data, method=method, headers=h)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            raw, st = r.read(), r.status
+    except urllib.error.HTTPError as e:
+        raw, st = e.read(), e.code
+    try:
+        return st, json.loads(raw.decode() or "null")
+    except ValueError:
+        return st, raw.decode(errors="replace")[:200]
+
+
+def sign(token: str, uid: int) -> str:
+    fields = {"auth_date": str(int(time.time())), "query_id": "AAstaging",
+              "user": json.dumps({"id": uid, "first_name": "Staging"}, separators=(",", ":"))}
+    dcs = "\n".join(f"{k}={v}" for k, v in sorted(fields.items()))
+    secret = hmac.new(b"WebAppData", token.encode(), hashlib.sha256).digest()
+    fields["hash"] = hmac.new(secret, dcs.encode(), hashlib.sha256).hexdigest()
+    return urllib.parse.urlencode(fields)
+
+
+def tag(uid: int) -> str:
+    return "u_" + hashlib.sha256(str(uid).encode()).hexdigest()[:8]
+
+
+def login(uid: int) -> dict:
+    from core.config import require_bot_token
+    st, d = http("POST", "/api/auth/webapp", headers=W, body={"init_data": sign(require_bot_token(), uid)})
+    if st != 200 or not isinstance(d, dict) or not d.get("token"):
+        raise RuntimeError(f"вход {tag(uid)}: статус {st}")
+    return {"Authorization": f"Bearer {d['token']}"}
+
+
+def db_state(con, uid: int) -> dict:
+    bal = con.execute("SELECT balance_usdt FROM paper_balance WHERE user_id=?", (uid,)).fetchone()
+    pos = con.execute("SELECT id, symbol, side, entry_price, qty FROM paper_positions WHERE user_id=? AND "
+                      "status='open' ORDER BY id", (uid,)).fetchall()
+    return {"balance": None if bal is None else round(bal[0], 6),
+            "positions": [(r[0], r[1], r[2], round(r[3], 8), round(r[4], 10)) for r in pos]}
+
+
+def rejections(con, uid: int) -> int:
+    try:
+        return con.execute("SELECT COUNT(*) FROM safety_rejections WHERE user_id=?", (uid,)).fetchone()[0]
+    except sqlite3.OperationalError:  # таблицы ещё нет — отказов не было
+        return 0
+
+
+def numbers_under_price_keys(obj, path="") -> list[str]:
+    out = []
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if k.lower() in PRICE_KEYS and isinstance(v, (int, float)) and not isinstance(v, bool):
+                out.append(f"{path}.{k}")
+            out += numbers_under_price_keys(v, f"{path}.{k}")
+    elif isinstance(obj, list):
+        if obj and all(isinstance(x, list) and x and all(isinstance(y, (int, float)) for y in x) for x in obj[:3]):
+            out.append(f"{path}[] (ряды чисел)")
+        for i, v in enumerate(obj[:20]):
+            out += numbers_under_price_keys(v, f"{path}[{i}]")
+    return out
+
+
+def main() -> int:
+    for s in (sys.stdout, sys.stderr):
+        try:
+            s.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:  # noqa: BLE001
+            pass
+    if os.environ.get("CP_STAGING") != "1":
+        print("[x] только для staging (CP_STAGING=1)")
+        return 2
+    sys.path.insert(0, os.getcwd())
+    from core.db import CORE_DB
+    con = sqlite3.connect(f"file:{CORE_DB.path}?mode=ro", uri=True)
+
+    # 1. Существующие пользователи, позиции и балансы
+    uids = [r[0] for r in con.execute(
+        "SELECT user_id FROM paper_balance UNION SELECT user_id FROM paper_positions WHERE status='open' "
+        "ORDER BY 1 LIMIT 5")]
+    report("OK" if uids else "WARN", "Пользователи с виртуальными балансами/позициями в копии", f"{len(uids)}")
+    tokens = {}
+    for uid in uids:
+        try:
+            tokens[uid] = login(uid)
+        except Exception as exc:  # noqa: BLE001
+            report("FAIL", f"Вход {tag(uid)}", str(exc)[:120])
+            continue
+        before = db_state(con, uid)
+        st, d = http("GET", "/api/me/paper", headers=tokens[uid])
+        pf = (d or {}).get("portfolio", {}) if isinstance(d, dict) else {}
+        api_pos = [(p["id"], p["symbol"], p["side"], round(p["entry_price"], 8), round(p["qty"], 10))
+                   for p in pf.get("positions", [])]
+        api_bal = None if pf.get("balance") is None else round(pf["balance"], 6)
+        same = st == 200 and api_pos == before["positions"] and (before["balance"] is None or api_bal == before["balance"])
+        report("OK" if same else "FAIL", f"Портфель {tag(uid)} совпадает с базой",
+               f"позиций {len(api_pos)}, баланс {'совпадает' if api_bal == before['balance'] else 'по умолчанию'}"
+               if same else f"статус {st}: API {len(api_pos)} поз., база {len(before['positions'])}")
+
+    # 2. Изоляция
+    if len(tokens) >= 2:
+        a, b = list(tokens)[:2]
+        for path in (f"/api/paper/{b}", f"/api/journal/{b}", f"/api/alerts/{b}"):
+            st, _ = http("GET", path, headers=tokens[a])
+            report("OK" if st == 403 else "FAIL", "Чужие данные закрыты", f"{path.split('/')[2]}: {st}")
+    else:
+        st, _ = http("GET", "/api/paper/1", headers=next(iter(tokens.values()))) if tokens else (None, None)
+        report("OK" if st == 403 else "WARN", "Чужие данные закрыты", f"статус {st}")
+    for path in ("/api/me/paper", "/api/me/journal"):
+        st, _ = http("GET", path)
+        report("OK" if st == 401 else "FAIL", "Без входа закрыто", f"{path}: {st}")
+
+    # 3. Нет разрешённой котировки → отказ, данные не меняются
+    if tokens:
+        uid = next(iter(tokens))
+        before = db_state(con, uid)
+        n_rej = rejections(con, uid)
+        st, d = http("POST", "/api/me/paper/open", headers={**tokens[uid], **W},
+                     body={"symbol": "BTCUSDT", "side": "long", "qty": 0.001, "stop": 50000, "take": 200000,
+                           "idempotency_key": f"stg-{time.time()}"})
+        code = d.get("code") if isinstance(d, dict) else None
+        report("OK" if st == 409 and code == "DATA_UNAVAILABLE" else "FAIL",
+               "Новая позиция без разрешённой котировки отклонена", f"{st} {code}")
+        con2 = sqlite3.connect(f"file:{CORE_DB.path}?mode=ro", uri=True)
+        after = db_state(con2, uid)
+        n_rej2 = rejections(con2, uid)
+        con2.close()
+        report("OK" if after == before else "FAIL", "Баланс и позиции после отказа не изменились")
+        report("OK" if n_rej2 == n_rej + 1 else "FAIL", "Отказ записан Safety Engine", f"+{n_rej2 - n_rej}")
+
+    # 4. Рыночные эндпоинты: 451 и без чисел-цен
+    for path in ("/api/scan", "/api/klines?symbol=BTCUSDT&tf=1h&limit=60", "/api/ta?symbol=BTCUSDT&tf=1h",
+                 "/api/market_index", "/api/brief", "/api/market", "/api/best", "/api/whales?symbol=BTCUSDT",
+                 "/api/timemachine?symbol=BTCUSDT&tf=1h&side=long&entry=1&stop=0.9&take=1.2",
+                 "/api/entry?symbol=BTCUSDT&side=long", "/api/exit?symbol=BTCUSDT&side=long&entry=1"):
+        st, d = http("GET", path, timeout=40)
+        nums = numbers_under_price_keys(d)
+        ok = st == 451 and isinstance(d, dict) and d.get("policy_disabled") is True and not nums
+        report("OK" if ok else "FAIL", f"Без показа рыночных данных: {path.split('?')[0]}",
+               f"{st}" + (f", числа: {nums[:3]}" if nums else ""))
+    st, cfg = http("GET", "/api/config")
+    md = (cfg or {}).get("market_data", {}) if isinstance(cfg, dict) else {}
+    report("OK" if md.get("display") is False and md.get("reference") is False else "FAIL",
+           "/api/config: показ и эталон выключены", json.dumps(md, ensure_ascii=False)[:120])
+
+    # 5. MDE, хосты, регион
+    from market_data import source_policy as sp
+    from market_data.adapters import binance as bn
+    from market_data.engine import MarketDataEngine
+    eng = MarketDataEngine()
+    report("OK", "MDE: созданные адаптеры", ", ".join(sorted(eng.adapters)) or "нет")
+    report("OK", "MDE: пропущенные источники", "; ".join(f"{k}: {v[:60]}" for k, v in sorted(eng.skipped.items())) or "нет")
+    spot = [h for h in bn.SPOT_HOSTS if sp.allowed("binance", "diagnostic", "spot", h)]
+    lin = [h for h in bn.LINEAR_HOSTS if sp.allowed("binance", "diagnostic", "linear", h)]
+    report("OK" if spot == ["https://data-api.binance.vision"] else "FAIL", "Binance spot: разрешён только публичный хост",
+           ", ".join(spot))
+    report("OK" if not lin else "FAIL", "Binance USDT-M (fapi) запрещён", ", ".join(lin) or "нет разрешённых хостов")
+    for src, purpose in (("binance", "display"), ("binance", "reference"), ("bybit", "collect"),
+                         ("coinbase", "display"), ("kraken", "display")):
+        report("OK" if not sp.allowed(src, purpose) else "FAIL", f"Source Policy MDE: {src} {purpose} запрещено")
+    proxies = [k for k in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy")
+               if os.environ.get(k)]
+    report("OK" if not proxies else "FAIL", "Прокси не настроен (нет обхода региональных ограничений)",
+           ", ".join(proxies) or "нет")
+    try:
+        import asyncio
+        from agents.data_agent import get_klines
+        from core import data_policy
+        with data_policy.purpose("diagnostic"):
+            n = len(asyncio.run(get_klines("BTCUSDT", "1h", 20)))
+        report("OK", "Диагностика оператора через публичное зеркало", f"{n} свечей (пользователям не показываются)")
+    except Exception as exc:  # noqa: BLE001
+        report("WARN", "Диагностика оператора через публичное зеркало", str(exc)[:120])
+
+    # 6. Telegram
+    try:
+        cmd = open("/proc/1/cmdline", "rb").read().replace(b"\0", b" ").decode()
+    except OSError:
+        cmd = "?"
+    report("OK" if "staging_app" in cmd and "bot.main" not in cmd else "FAIL", "Нет Telegram polling в staging",
+           cmd.strip()[:60])
+    from core import health
+    report("OK" if "polling" not in health.ages() else "FAIL", "Пульса polling в staging нет")
+
+    # 7. Брокер
+    from agents.broker_agent import broker
+    report("OK" if broker.current_mode() == "paper" else "FAIL", "Режим брокера", broker.current_mode())
+    report("OK", "Killswitch", "включён" if broker.is_killed() else "выключен")
+
+    for t in tokens.values():
+        http("POST", "/api/auth/logout", headers={**t, **W}, body={})
+    con.close()
+    n = {k: sum(1 for r in _results if r[0] == k) for k in ("OK", "WARN", "FAIL")}
+    print(f"RESULT: {'PASS' if n['FAIL'] == 0 else 'FAIL'} (ok {n['OK']}, warn {n['WARN']}, fail {n['FAIL']})")
+    return 0 if n["FAIL"] == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

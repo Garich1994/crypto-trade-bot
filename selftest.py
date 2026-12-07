@@ -2127,8 +2127,11 @@ def _check_source_policy() -> list[str]:
 
 def main() -> None:
     policy_errors = _check_source_policy()
+    # Живые запросы selftest — диагностика оператора (Source Policy: diagnostic): результаты видит только
+    # оператор в терминале, не хранятся и не показываются пользователям.
+    from market_data import source_policy
     try:
-        with data_policy.override(_SELFTEST_POLICY):
+        with data_policy.override(_SELFTEST_POLICY), source_policy.purpose("diagnostic"):
             code = asyncio.run(_run())
     except KeyboardInterrupt:
         code = 1

@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import sqlite3
@@ -501,6 +502,43 @@ class DeployScriptTests(unittest.TestCase):
         self.assertEqual(n, 1)                                  # вернулось состояние копии
         self.assertTrue(list((self.project / "data" / "backups").glob("predeploy-*.db")))
         self.assertNotEqual(before, b"")
+
+    def test_deploy_backs_up_all_other_dbs_and_restore_set_roundtrip(self):
+        corp = self.project / "data" / "corp"
+        corp.mkdir()
+        con = sqlite3.connect(corp / "orchestrator.db")
+        con.execute("create table workflows (id integer primary key)")
+        con.executemany("insert into workflows (id) values (?)", [(i,) for i in range(4)])
+        con.commit()
+        con.close()
+        code, out = self.run_deploy()
+        self.assertEqual(code, 0, out)
+        sets = sorted((self.project / "data" / "backups" / "sets").glob("predeploy-*"))
+        self.assertEqual(len(sets), 1, out)                          # набор сделан до обновления
+        man = json.loads((sets[0] / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual([f["source"] for f in man["files"]], ["corp/orchestrator.db"])   # journal.db и копии — нет
+        self.assertEqual(man["files"][0]["tables"], {"workflows": 4})
+        code, out = self.run_deploy("restore-set", posix(sets[0]))
+        self.assertNotEqual(code, 0)                                 # без --yes не восстанавливает
+        con = sqlite3.connect(corp / "orchestrator.db")
+        con.execute("delete from workflows")
+        con.commit()
+        con.close()
+        code, out = self.run_deploy("restore-set", posix(sets[0]), "--yes")
+        self.assertEqual(code, 0, out)
+        con = sqlite3.connect(corp / "orchestrator.db")
+        self.assertEqual(con.execute("select count(*) from workflows").fetchone()[0], 4)
+        con.close()
+        self.assertTrue(any("compose stop bot" in c for c in self.calls()))   # базы меняются при остановленном боте
+        self.assertEqual(len(list((self.project / "data" / "backups" / "sets").glob("predeploy-*"))), 2)  # + текущее
+
+    def test_corrupt_extra_db_blocks_deploy_before_any_change(self):
+        (self.project / "data" / "lab.db").write_bytes(b"SQLite format 3\x00" + b"\x00" * 4000)
+        code, out = self.run_deploy()
+        self.assertNotEqual(code, 0)
+        self.assertIn("Набор копий", out)
+        self.assertEqual(self.mutating(), [])
+        self.assertEqual(self.head(), self.c1)
 
 
 @unittest.skipUnless(BASH, "bash не найден")

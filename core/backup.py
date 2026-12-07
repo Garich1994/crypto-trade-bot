@@ -346,6 +346,245 @@ def run_daily(db_path, dest_dir, *, interval_hours: float = 24.0, now: datetime 
     return out
 
 
+# ------------------------------------------------------------------ наборы: все остальные базы (Phase 07.2)
+#
+# Кроме базы приложения (journal.db) в data/ появляются базы новых модулей: Market Data Engine (market_data.db),
+# Strategy Lab, Backtesting, Market Intelligence, корпорация (data/corp/*.db). Набор — согласованные копии ВСЕХ
+# таких файлов SQLite в одном каталоге data/backups/sets/<вид>-<время>/ с manifest.json (исходный путь, размер,
+# sha256, число строк по таблицам). Набор проверяется целиком и восстанавливается целиком.
+
+SETS_DIR = "sets"
+MANIFEST = "manifest.json"
+_SET_RE = re.compile(r"^(daily|predeploy)-(\d{8}T\d{6}Z)$")
+_SQLITE_MAGIC = b"SQLite format 3\x00"
+DEFAULT_KEEP_SETS = 3
+DEFAULT_SETS_MAX_TOTAL_MB = 4096
+MIN_FREE_RESERVE_MB = 1024
+
+
+def discover_dbs(root, exclude=()) -> list[Path]:
+    """Все файлы SQLite `*.db` под root, кроме exclude (файлы или каталоги, например data/backups)."""
+    root = Path(root)
+    excl = [Path(e).resolve() for e in exclude]
+    out = []
+    if not root.is_dir():
+        return out
+    for p in sorted(root.rglob("*.db")):
+        try:
+            rp = p.resolve()
+            if not p.is_file() or any(rp == e or e in rp.parents for e in excl):
+                continue
+            with open(p, "rb") as fh:
+                if fh.read(16) != _SQLITE_MAGIC:
+                    continue
+        except OSError:
+            continue
+        out.append(p)
+    return out
+
+
+def _set_name(rel: str) -> str:
+    return rel.replace("/", "__")
+
+
+def create_set(root, dest_dir, kind: str = "predeploy", exclude=(), now: datetime | None = None) -> dict:
+    """Согласованные копии всех баз под root (кроме exclude) в один проверенный набор."""
+    import shutil
+    if kind not in KINDS:
+        raise BackupError(f"неизвестный вид копии: {kind}")
+    root, base = Path(root), Path(dest_dir) / SETS_DIR
+    dbs = discover_dbs(root, exclude)
+    base.mkdir(parents=True, exist_ok=True)
+    need = sum(p.stat().st_size + (Path(str(p) + "-wal").stat().st_size if Path(str(p) + "-wal").exists() else 0)
+               for p in dbs)
+    free = shutil.disk_usage(base).free
+    if free < 2 * need + MIN_FREE_RESERVE_MB * 1048576:
+        raise BackupError(f"мало места для копий: нужно {need / 1048576:.0f} МБ ×2 + резерв "
+                          f"{MIN_FREE_RESERVE_MB} МБ, свободно {free / 1048576:.0f} МБ")
+    now = now or _now()
+    final = base / f"{kind}-{_stamp(now)}"
+    for _ in range(120):
+        if not final.exists():
+            break
+        now = now + timedelta(seconds=1)
+        final = base / f"{kind}-{_stamp(now)}"
+    part = base / f".{final.name}.partial"
+    if part.exists():
+        shutil.rmtree(part, ignore_errors=True)
+    part.mkdir()
+    files = []
+    try:
+        for p in dbs:
+            rel = p.relative_to(root).as_posix()
+            out = part / _set_name(rel)
+            src = _ro(p)
+            try:
+                src_tables = _tables(src)
+                dst = sqlite3.connect(out)
+                try:
+                    src.backup(dst)
+                    dst.execute("PRAGMA journal_mode=DELETE")      # копия — один самодостаточный файл без WAL
+                finally:
+                    dst.close()
+            finally:
+                src.close()
+            chk = verify_backup(out)
+            if not chk["ok"]:
+                raise BackupError(f"{rel}: копия не прошла проверку: {chk['error']}")
+            missing = src_tables - set(chk["tables"])
+            if missing:
+                raise BackupError(f"{rel}: в копии нет таблиц: " + ", ".join(sorted(missing)))
+            files.append({"source": rel, "file": out.name, "size": out.stat().st_size, "sha256": _sha256(out),
+                          "tables": chk["tables"]})
+        man = {"kind": kind, "created_at": now.isoformat(), "root": str(root), "files": files,
+               "note": "базы, кроме базы приложения; копии через SQLite backup API, без WAL"}
+        (part / MANIFEST).write_text(json.dumps(man, ensure_ascii=False, indent=1), encoding="utf-8")
+        os.replace(part, final)
+    except (sqlite3.Error, OSError) as exc:
+        raise BackupError(f"не удалось создать набор копий: {exc}") from exc
+    finally:
+        if part.exists():
+            shutil.rmtree(part, ignore_errors=True)
+    return {"dir": str(final), "name": final.name, "kind": kind, "files": files,
+            "size": sum(f["size"] for f in files)}
+
+
+def verify_set(set_dir) -> dict:
+    """Перепроверить набор: файлы на месте, sha256, integrity_check и число строк совпадают с manifest."""
+    d = Path(set_dir)
+    res: dict = {"ok": False, "dir": d.name, "files": 0, "problems": []}
+    try:
+        man = json.loads((d / MANIFEST).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        res["problems"].append(f"manifest.json не читается: {exc}")
+        return res
+    for f in man.get("files", []):
+        p = d / f["file"]
+        if not p.is_file():
+            res["problems"].append(f"{f['source']}: файла нет")
+            continue
+        if _sha256(p) != f["sha256"]:
+            res["problems"].append(f"{f['source']}: контрольная сумма не совпадает")
+            continue
+        chk = verify_backup(p)
+        if not chk["ok"]:
+            res["problems"].append(f"{f['source']}: {chk['error']}")
+        elif chk["tables"] != f["tables"]:
+            res["problems"].append(f"{f['source']}: число строк не совпадает с manifest")
+    res["files"] = len(man.get("files", []))
+    res["ok"] = not res["problems"]
+    return res
+
+
+def restore_set(set_dir, root) -> list[str]:
+    """Вернуть базы набора на исходные места под root. Приложение должно быть остановлено (deploy.sh)."""
+    import shutil
+    v = verify_set(set_dir)
+    if not v["ok"]:
+        raise BackupError("набор не прошёл проверку: " + "; ".join(v["problems"][:3]))
+    d, root = Path(set_dir), Path(root)
+    man = json.loads((d / MANIFEST).read_text(encoding="utf-8"))
+    done = []
+    for f in man["files"]:
+        target = root / f["source"]
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_name(target.name + ".restoring")
+        shutil.copyfile(d / f["file"], tmp)
+        os.replace(tmp, target)
+        for suffix in ("-wal", "-shm", "-journal"):
+            try:
+                Path(str(target) + suffix).unlink()
+            except OSError:
+                pass
+        done.append(f["source"])
+    return done
+
+
+def list_sets(dest_dir, kind: str | None = None) -> list[dict]:
+    out = []
+    base = Path(dest_dir) / SETS_DIR
+    if not base.is_dir():
+        return out
+    for d in base.iterdir():
+        m = _SET_RE.match(d.name)
+        if not m or not d.is_dir() or (kind and m.group(1) != kind):
+            continue
+        size = sum(f.stat().st_size for f in d.iterdir() if f.is_file())
+        out.append({"name": d.name, "kind": m.group(1), "at": _parse_stamp(m.group(2)), "size": size,
+                    "path": str(d)})
+    out.sort(key=lambda x: x["at"], reverse=True)
+    return out
+
+
+def apply_set_retention(dest_dir, keep: int = DEFAULT_KEEP_SETS,
+                        max_total_mb: float = DEFAULT_SETS_MAX_TOTAL_MB) -> dict:
+    """Хранить `keep` последних наборов каждого вида и потолок размера; свежий набор вида не удаляется."""
+    import shutil
+    deleted = []
+    base = Path(dest_dir) / SETS_DIR
+    if base.is_dir():
+        for p in base.glob(".*.partial"):
+            try:
+                if time.time() - p.stat().st_mtime > 3600:
+                    shutil.rmtree(p, ignore_errors=True)
+                    deleted.append(p.name)
+            except OSError:
+                pass
+    protected = set()
+    for kind in KINDS:
+        items = list_sets(dest_dir, kind)
+        if items:
+            protected.add(items[0]["name"])
+        for it in items[max(1, keep):]:
+            shutil.rmtree(it["path"], ignore_errors=True)
+            deleted.append(it["name"])
+    left = list_sets(dest_dir)
+    total = sum(i["size"] for i in left)
+    for it in sorted(left, key=lambda x: x["at"]):
+        if total <= max_total_mb * 1048576:
+            break
+        if it["name"] in protected:
+            continue
+        shutil.rmtree(it["path"], ignore_errors=True)
+        deleted.append(it["name"])
+        total -= it["size"]
+    return {"deleted": deleted, "kept": len(list_sets(dest_dir)), "total_mb": round(total / 1048576, 2)}
+
+
+def run_daily_set(root, dest_dir, exclude=(), *, interval_hours: float = 24.0, now: datetime | None = None,
+                  keep: int = DEFAULT_KEEP_SETS, max_total_mb: float = DEFAULT_SETS_MAX_TOTAL_MB) -> dict:
+    """Ежедневный набор остальных баз (если они есть). Никогда не бросает исключений; итог — в status.json."""
+    now = now or _now()
+    st = read_status(dest_dir)
+    out: dict = {"ran": False}
+    try:
+        if not discover_dbs(root, exclude):
+            out["note"] = "других баз нет"
+        else:
+            items = list_sets(dest_dir, "daily")
+            if not items or (now - items[0]["at"]).total_seconds() >= interval_hours * 3600:
+                info = create_set(root, dest_dir, "daily", exclude, now)
+                out = {"ran": True, "set": info["name"], "files": len(info["files"])}
+            latest = list_sets(dest_dir, "daily")
+            if latest:
+                v = verify_set(latest[0]["path"])
+                st["sets_last_verify_ok"] = v["ok"]
+                if not v["ok"]:
+                    raise BackupError("проверка свежего набора: " + "; ".join(v["problems"][:2]))
+        ret = apply_set_retention(dest_dir, keep, max_total_mb)
+        st["sets"] = {"last_ok_at": now.isoformat() if out.get("ran") else st.get("sets", {}).get("last_ok_at"),
+                      "last_set": out.get("set") or st.get("sets", {}).get("last_set"),
+                      "kept": ret["kept"], "total_mb": ret["total_mb"], "last_error": None}
+    except Exception as exc:  # noqa: BLE001
+        st.setdefault("sets", {})["last_error"] = str(exc)[:300]
+        out = {"ran": False, "error": str(exc)[:300]}
+    try:
+        _write_status(dest_dir, st)
+    except OSError:
+        pass
+    return out
+
+
 # ------------------------------------------------------------------ CLI
 
 def _cli(argv=None) -> int:
@@ -369,8 +608,43 @@ def _cli(argv=None) -> int:
     p.add_argument("--max-mb", type=float, default=DEFAULT_MAX_TOTAL_MB)
     ls = sub.add_parser("list", help="список копий")
     ls.add_argument("--dir", required=True)
+    cs = sub.add_parser("create-set", help="набор проверенных копий всех остальных баз под --root")
+    cs.add_argument("--root", required=True)
+    cs.add_argument("--dir", required=True)
+    cs.add_argument("--kind", default="predeploy", choices=KINDS)
+    cs.add_argument("--exclude", action="append", default=[], help="файл или каталог (можно несколько)")
+    vs = sub.add_parser("verify-set", help="проверить набор")
+    vs.add_argument("path")
+    rs = sub.add_parser("restore-set", help="восстановить набор (приложение остановлено)")
+    rs.add_argument("path")
+    rs.add_argument("--root", required=True)
+    rs.add_argument("--yes", action="store_true")
+    lss = sub.add_parser("list-sets", help="список наборов")
+    lss.add_argument("--dir", required=True)
     a = ap.parse_args(argv)
     try:
+        if a.cmd == "create-set":
+            info = create_set(a.root, a.dir, a.kind, a.exclude)
+            apply_set_retention(a.dir)
+            names = ", ".join(f["source"] for f in info["files"]) or "других баз нет"
+            print(f"[ok] набор {info['name']}: {len(info['files'])} баз ({names}), {info['size']} байт, проверен")
+            return 0
+        if a.cmd == "verify-set":
+            r = verify_set(a.path)
+            print((f"[ok] набор {r['dir']}: {r['files']} баз, sha256, integrity_check и число строк совпадают"
+                   if r["ok"] else "[x] " + "; ".join(r["problems"][:5])))
+            return 0 if r["ok"] else 1
+        if a.cmd == "restore-set":
+            if not a.yes:
+                print("[x] восстановление заменит базы — добавьте --yes")
+                return 1
+            done = restore_set(a.path, a.root)
+            print(f"[ok] восстановлено: {', '.join(done) or 'нет баз в наборе'}")
+            return 0
+        if a.cmd == "list-sets":
+            for it in list_sets(a.dir):
+                print(f"{it['name']}  {it['size']} байт")
+            return 0
         if a.cmd == "create":
             info = create_backup(a.db, a.dir, a.kind)
             print(f"[ok] копия {info['file']} ({info['size']} байт), проверена, sha256 {info['sha256'][:12]}…")
