@@ -286,14 +286,19 @@ def position_risk(side: str, entry: float, qty: float, stop: float | None,
 
 async def _default_fetcher(symbol: str) -> tuple[float, float]:
     from agents.data_agent import get_ticker_24h
-    t = await get_ticker_24h(symbol)
+    from core import data_policy
+    with data_policy.purpose("reference"):      # эталонная цена — отдельный вид использования Source Policy
+        t = await get_ticker_24h(symbol)
     return float(t["lastPrice"]), float(t.get("closeTime") or 0) / 1000.0
 
 
 async def _market_price(symbol: str, lim: Limits, fetcher) -> float:
-    from agents.data_agent import DataAgentError
+    from agents.data_agent import DataAgentError, DataPolicyError
     try:
         price, ts = await (fetcher or _default_fetcher)(symbol)
+    except DataPolicyError as exc:
+        raise Rejected(DATA_UNAVAILABLE, "нет разрешённой эталонной котировки (Source Policy) — новые "
+                       "виртуальные операции недоступны", {"error": "SOURCE_POLICY"}) from exc
     except (DataAgentError, asyncio.TimeoutError, OSError) as exc:
         raise Rejected(DATA_UNAVAILABLE, "источник котировок недоступен — операция отложена",
                        {"error": type(exc).__name__})

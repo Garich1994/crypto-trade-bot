@@ -12,7 +12,7 @@ import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
-from agents.data_agent import get_ticker_24h
+from agents.data_agent import get_reference_price
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 _DEFAULT_DB = default_db_path()  # data/journal.db или CRYPTOPILOT_DB_PATH
@@ -313,8 +313,7 @@ def _all_open_with_levels() -> list[dict]:
 
 
 async def _default_price(symbol: str) -> float:
-    ticker = await get_ticker_24h(symbol)
-    return float(ticker["lastPrice"])
+    return await get_reference_price(symbol)   # Source Policy: вид использования «reference»
 
 
 def _hit_level(pos: dict, price: float) -> tuple[float, str] | None:

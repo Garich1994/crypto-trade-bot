@@ -63,7 +63,8 @@ from agents.whale_agent import get_whales
 import agents.best_setups as best_setups
 from agents import safety_agent as safety
 from agents.backtest_agent import BacktestError
-from agents.data_agent import DataAgentError
+from agents.data_agent import DataAgentError, DataPolicyError
+from core import data_policy
 
 _INDEX = Path(__file__).resolve().parent / "index.html"
 
@@ -154,6 +155,11 @@ async def _refresh_loop() -> None:
 
 
 async def _on_startup(app: web.Application) -> None:
+    if not data_policy.display_allowed():
+        # Source Policy: показ рыночных данных не разрешён — фоновые расчёты для показа не запускаются
+        # (ни запросов к источнику, ни кэша, который мог бы быть показан позже как «свежий»).
+        logger.warning("Source Policy: показ рыночных данных отключён — скан, индекс, сводка и идеи не считаются")
+        return
     if AUTO_REFRESH:
         app["refresh_task"] = asyncio.create_task(_refresh_loop())
         # Топ-идеи считаются своим циклом (каждые 30 минут).
@@ -176,10 +182,18 @@ def _resp(data, status: int = 200) -> web.Response:
     )
 
 
+def _policy_resp(purpose: str = "display", message: str | None = None) -> web.Response:
+    """Использование данных не разрешено Source Policy: 451 (Unavailable For Legal Reasons), честный текст."""
+    msg = message or (data_policy.REFERENCE_MESSAGE if purpose == "reference" else data_policy.USER_MESSAGE)
+    return _resp({"ok": False, "policy_disabled": True, "purpose": purpose, "error": msg}, status=451)
+
+
 def _fail(exc: BaseException, where: str) -> web.Response:
     """Ошибка обработчика: понятные ошибки агентов — текстом, прочее — без деталей."""
     if isinstance(exc, ApiError):
         raise exc
+    if isinstance(exc, DataPolicyError):
+        return _policy_resp(getattr(exc, "purpose", "display"), str(exc))
     if isinstance(exc, _USER_FACING) or type(exc).__name__.endswith(
             ("EntryError", "ExitError", "SkepticError", "BudgetError", "AlertError")):
         return _resp({"ok": False, "error": str(exc)}, status=400 if not isinstance(
@@ -198,7 +212,8 @@ async def index(request: web.Request) -> web.Response:
 
 async def api_config(request: web.Request) -> web.Response:
     """Конфиг для фронта: имя бота для входа и версия сборки."""
-    return _resp({"ok": True, "bot_username": BOT_USERNAME, "version": APP_VERSION})
+    return _resp({"ok": True, "bot_username": BOT_USERNAME, "version": APP_VERSION,
+                  "market_data": data_policy.public_status()})
 
 
 async def healthz(request: web.Request) -> web.Response:
@@ -207,6 +222,21 @@ async def healthz(request: web.Request) -> web.Response:
     healthy, detail = await asyncio.to_thread(core_health.liveness)
     return _resp({"ok": healthy, "version": APP_VERSION, **detail},
                  status=200 if healthy else 503)
+
+
+#: Эндпоинты, которые только показывают рыночные данные или аналитику по ним (вид использования «display»).
+_MARKET_DATA_PATHS = frozenset({
+    "/api/best", "/api/ta", "/api/market", "/api/market_index", "/api/scan", "/api/brief", "/api/timemachine",
+    "/api/whales", "/api/klines", "/api/entry", "/api/exit", "/api/skeptic", "/api/risk",
+})
+
+
+@web.middleware
+async def source_policy_middleware(request: web.Request, handler):
+    """Source Policy для показа: запрещённый показ не отдаётся ни из сети, ни из кэша."""
+    if request.path in _MARKET_DATA_PATHS and not data_policy.display_allowed():
+        return _policy_resp("display")
+    return await handler(request)
 
 
 @web.middleware
@@ -685,7 +715,7 @@ async def api_admin_rejections(request: web.Request) -> web.Response:
 
 def create_app() -> web.Application:
     # Тело запроса — не больше 64 КБ (билеты и вход — маленькие JSON).
-    app = web.Application(middlewares=[metrics_middleware, security_middleware],
+    app = web.Application(middlewares=[metrics_middleware, security_middleware, source_policy_middleware],
                           client_max_size=64 * 1024)
     app["csp_widget"] = lambda: bool(BOT_USERNAME)  # eval для Login Widget — только если он включён
     app.router.add_get("/", index)

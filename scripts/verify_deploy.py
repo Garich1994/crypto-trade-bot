@@ -133,8 +133,52 @@ def check_live_disabled() -> None:
     report("OK", "Live trading выключен", f"режим: {mode}")
 
 
+def _policy_disabled(st: int, d) -> bool:
+    return st == 451 and isinstance(d, dict) and d.get("policy_disabled") is True
+
+
+def _display_allowed() -> bool:
+    from core import data_policy
+    return data_policy.display_allowed()
+
+
+def check_source_policy() -> None:
+    """Боевая Source Policy: сайт и CSP соответствуют решению владельца (показ/эталон Binance не подтверждены)."""
+    from core import data_policy
+    st, _, cfg = http("GET", "/api/config")
+    md = (cfg or {}).get("market_data") if isinstance(cfg, dict) else None
+    expected = data_policy.public_status()
+    if st == 200 and isinstance(md, dict) and md.get("display") == expected["display"]             and md.get("reference") == expected["reference"]:
+        report("OK", "Source Policy на сайте",
+               f"показ {'разрешён' if md['display'] else 'отключён'}, эталон {'разрешён' if md['reference'] else 'отключён'}")
+    else:
+        report("FAIL", "Source Policy на сайте", f"/api/config: статус {st}, market_data={md}")
+    _, hdrs, _ = http("GET", "/")
+    pol = hdrs.get("Content-Security-Policy") or hdrs.get("Content-Security-Policy-Report-Only") or ""
+    if not expected["display"] and "binance" in pol.lower():
+        report("FAIL", "CSP без источников, показ которых не подтверждён", "в connect-src есть Binance")
+    elif not expected["display"]:
+        report("OK", "CSP без источников, показ которых не подтверждён", "браузер не подключается к Binance")
+
+
 def check_market() -> None:
     st, _, d = http("GET", "/api/klines?symbol=BTCUSDT&tf=1h&limit=60", timeout=30)
+    if not _display_allowed():
+        if _policy_disabled(st, d):
+            report("OK", "Рыночные данные на сайте", "показ отключён Source Policy (ожидаемо): 451 policy_disabled")
+        else:
+            report("FAIL", "Рыночные данные на сайте", f"показ должен быть отключён, а /api/klines: статус {st}")
+        # Диагностика оператора: сервер достаёт до разрешённого зеркала (результат не показывается пользователям).
+        try:
+            import asyncio
+            from agents.data_agent import get_klines
+            from core import data_policy
+            with data_policy.purpose("diagnostic"):
+                n = len(asyncio.run(get_klines("BTCUSDT", "1h", 60)))
+            report("OK", "Связь сервера с разрешённым источником (диагностика)", f"data-api.binance.vision: {n} свечей")
+        except Exception as exc:  # noqa: BLE001 — внешний источник может быть недоступен, сайт при этом работает
+            report("WARN", "Связь сервера с разрешённым источником (диагностика)", str(exc)[:120])
+        return
     if st == 200 and isinstance(d, dict) and d.get("ok") and len(d.get("candles", [])) >= 50:
         report("OK", "Рыночные данные", f"BTCUSDT: {len(d['candles'])} свечей получено с сервера")
     else:
@@ -142,6 +186,10 @@ def check_market() -> None:
 
 
 def check_scanner(timeout: float) -> None:
+    if not _display_allowed():
+        st, _, d = http("GET", "/api/scan")
+        return (report("OK", "Сканер", "отключён Source Policy (ожидаемо): 451 policy_disabled")
+                if _policy_disabled(st, d) else report("FAIL", "Сканер", f"должен быть отключён, статус {st}"))
     deadline = time.time() + timeout
     last = ""
     while time.time() < deadline:
@@ -367,7 +415,7 @@ def main() -> int:
         compare(json.loads(a.compare))
     else:
         steps = [lambda: check_version(a.expected_version), check_settings, check_live_disabled,
-                 check_market, check_auth_and_isolation, check_forbidden_operations, check_csp]
+                 check_market, check_source_policy, check_auth_and_isolation, check_forbidden_operations, check_csp]
         if not a.quick:
             steps += [lambda: check_scanner(a.scan_timeout), check_telegram, check_backup]
         for step in steps:
