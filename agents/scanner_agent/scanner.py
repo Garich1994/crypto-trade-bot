@@ -160,7 +160,7 @@ def _score_level(side, price, support, resistance, atr) -> int:
 
 
 def score_setup(m: dict) -> tuple[int, list[dict]]:
-    """Качество сетапа по правилам (НЕ вероятность успеха). score = сумма factors."""
+    """Баллы совпадения с формальными правилами (НЕ вероятность успеха и не прогноз). score = сумма factors."""
     factors = [
         {"name": "Тренд", "points": _score_trend(
             m["side"], m["price"], m["ema20"], m["ema50"], m["ema200"]), "max": 30},
