@@ -28,7 +28,10 @@ from aiohttp import web
 from core import roles
 from corp import ai_provider, regulatory, sources
 from corp.journal import Viewer, now_iso
+from corp.orchestrator import QueueFull
 from corp.registry import RegistryError
+from corp.scheduler import enabled_by_env
+from corp.service import CorpService
 from corp.state import operational_states, visual_state
 from miniapp.security import ApiError, audit, client_ip, json_resp, require_perm
 
@@ -192,7 +195,7 @@ async def api_overview(request: web.Request) -> web.Response:
         return {"queue": rt.orch.queue(is_owner=True, limit=50), "workflows": rt.orch.workflows(is_owner=True),
                 "sources": sources.status_table(), "regulators": regulatory.status(),
                 "macro_fetches": rt.store.fetches(10), "journal": rt.journal.stats(),
-                "scheduler": {"enabled": False, "note": "в production не запущен без разрешения владельца"},
+                "scheduler": request.app["corp_service"].status(),
                 "ai_providers": ai_provider.providers_status(), "resources": _resources(),
                 "costs": {"usd": 0.0, "llm_tokens": 0, "paid_services": 0,
                           "note": "платных API и моделей нет; затраты — только CPU существующего сервера"},
@@ -220,11 +223,13 @@ async def api_research(request: web.Request) -> web.Response:
     except Exception:  # noqa: BLE001
         body = {}
     kind = (body or {}).get("kind", "macro_brief")
-    if kind != "macro_brief":
-        raise ApiError(400, "Разрешено только исследование macro_brief.", "bad_request")
+    if kind not in ("macro_brief", "calendar"):
+        raise ApiError(400, "Разрешены только задания macro_brief и calendar.", "bad_request")
     idem = (request.headers.get("X-Idempotency-Key") or "")[:64] or None
     try:
-        sub = await asyncio.to_thread(lambda: rt.start_macro_brief(owner_user_id=uid, idempotency_key=idem))
+        sub = await asyncio.to_thread(lambda: rt.start(kind, owner_user_id=uid, idempotency_key=idem))
+    except QueueFull as exc:
+        raise ApiError(429, str(exc)[:200], "queue_full") from None
     except Exception as exc:  # noqa: BLE001
         raise ApiError(409, f"Задание не создано: {exc}"[:200], "conflict") from None
     audit("corp.research", actor_id=uid, channel="web", target=sub["workflow_id"], result="ok", ip=client_ip(request))
@@ -265,8 +270,16 @@ async def command_center(request: web.Request) -> web.StreamResponse:
     return web.FileResponse(_PAGE, headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
 
+async def _startup(app: web.Application) -> None:
+    if enabled_by_env():                              # по умолчанию выключено; в production — только с разрешения
+        app["corp_stop"] = asyncio.Event()
+        app["corp_loop"] = asyncio.create_task(app["corp_service"].loop(app["corp_stop"]))
+
+
 async def _cleanup(app: web.Application) -> None:
-    for t in list(app["corp_bg"]):
+    if app.get("corp_stop") is not None:
+        app["corp_stop"].set()
+    for t in list(app["corp_bg"]) + ([app["corp_loop"]] if app.get("corp_loop") else []):
         t.cancel()
 
 
@@ -282,6 +295,7 @@ def setup(app: web.Application, runtime=None) -> None:
     if runtime is None:
         runtime = RUNTIME_FACTORY()
     app["corp"] = runtime
+    app["corp_service"] = CorpService(runtime)
     app["corp_streams"] = {}
     app["corp_bg"] = set()
     app.router.add_get("/api/agents", api_agents)
@@ -293,4 +307,5 @@ def setup(app: web.Application, runtime=None) -> None:
     app.router.add_post("/api/corp/workflows/{wid}/cancel", api_cancel)
     app.router.add_post("/api/corp/agents/{aid}/enabled", api_agent_enabled)
     app.router.add_get("/owner/command", command_center)
+    app.on_startup.append(_startup)
     app.on_cleanup.append(_cleanup)

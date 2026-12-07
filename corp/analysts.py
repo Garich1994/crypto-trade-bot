@@ -44,7 +44,21 @@ def yoy(store, series: str, t_ms: int) -> dict:
     return {"status": "insufficient_data", "reason": "; ".join(gaps)}
 
 
-def macro_analyst(store, as_of_ms: int) -> dict:
+CHANGES_SHOWN = 30
+
+
+def changes_summary(store, since_ms: int | None, as_of_ms: int) -> dict:
+    """Что изменилось с прошлого отчёта (по данным хранилища). Первый сбор — только счётчики, без списка."""
+    ch = store.changes(since_ms, as_of_ms)
+    counts = {"new": sum(c["kind"] == "new" for c in ch), "revision": sum(c["kind"] == "revision" for c in ch)}
+    first = since_ms is None
+    items = [] if first else sorted(ch, key=lambda c: (c["kind"] != "revision", c["series"], c["period"]),
+                                    reverse=False)[:CHANGES_SHOWN]
+    return {"since_ms": since_ms, "as_of_ms": int(as_of_ms), "first_collection": first, "counts": counts,
+            "items": items, "truncated": (not first) and len(ch) > CHANGES_SHOWN}
+
+
+def macro_analyst(store, as_of_ms: int, *, changes_since_ms: int | None = None) -> dict:
     ind = []
     for iid, sid, title in (("us_cpi_yoy", "CUUR0000SA0", "Инфляция CPI-U, год к году (без сезонной корр.)"),
                             ("us_core_cpi_yoy", "CUUR0000SA0L1E", "Базовая инфляция CPI-U (без еды и энергии), г/г")):
@@ -85,6 +99,7 @@ def macro_analyst(store, as_of_ms: int) -> dict:
     cal = store.calendar(as_of_ms)
     return {"as_of_ms": int(as_of_ms), "method": METHOD, "indicators": ind, "missing_values": missing,
             "revisions_known": store.revisions(as_of_ms),
+            "changes": changes_summary(store, changes_since_ms, as_of_ms),
             "calendar_upcoming": [{"kind": c["kind"], "title": c["title"], "scheduled_ms": c["scheduled_ms"],
                                    "time_basis": c["time_basis"], "source": c["source"]} for c in cal["upcoming"]],
             "publication_time_note": ("Время первоначальной публикации значений источники в API не сообщают: "
@@ -120,4 +135,5 @@ def mi_coordinator(macro: dict, *, crypto_research_available: bool = False) -> d
     return {"as_of_ms": macro["as_of_ms"], "observations": obs, "missing_data": missing,
             "not_concluded": not_concluded, "calendar_upcoming": macro["calendar_upcoming"],
             "revisions_known": macro["revisions_known"], "publication_time_note": macro["publication_time_note"],
-            "crypto_research_available": bool(crypto_research_available), "method": METHOD}
+            "crypto_research_available": bool(crypto_research_available), "method": METHOD,
+            "changes": macro.get("changes")}

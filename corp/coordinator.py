@@ -12,7 +12,13 @@ from datetime import datetime, timezone
 from corp import sources
 from corp.orchestrator import TaskSpec
 
-KINDS = {"macro_brief": "Макро-бриф по официальным источникам"}
+KINDS = {"macro_brief": "Макро-бриф по официальным источникам",
+         "calendar": "Календарь экономических публикаций (BLS, FOMC)"}
+#: короткие названия рядов для раздела «изменения»
+SERIES_TITLES = {"CUUR0000SA0": "CPI-U (индекс, без сез. корр.)", "CUSR0000SA0": "CPI-U (индекс, с сез. корр.)",
+                 "CUUR0000SA0L1E": "Core CPI (индекс)", "LNS14000000": "Безработица США, %",
+                 "EFFR": "EFFR, %", "FFR_TARGET_LOW": "Нижняя граница цели ФРС, %",
+                 "FFR_TARGET_HIGH": "Верхняя граница цели ФРС, %", "HICP_EA_RCH_A": "HICP еврозоны г/г, %"}
 _COLLECTORS = (  # (имя задачи, агент, источник)
     ("collect_bls", "data_center.bls_collector", "bls"),
     ("collect_nyfed", "data_center.nyfed_collector", "nyfed"),
@@ -48,10 +54,22 @@ class Coordinator:
                                                                    "не разрешена"})
         return {"kind": kind, "collectors": avail, "missing": missing, "regulatory": regulatory}
 
+    def last_brief_as_of(self) -> int | None:
+        """as_of последнего успешного макро-брифа (точка отсчёта для «изменений с прошлого отчёта»)."""
+        for w in self.orch.workflows(is_owner=True, limit=200):
+            if w["kind"] == "macro_brief" and w["status"] == "succeeded":
+                r = self.orch.result(w["workflow_id"], "risk_review")
+                if r and r.get("as_of_ms"):
+                    return int(r["as_of_ms"])
+        return None
+
     def submit(self, kind: str, *, owner_user_id: int | None, params: dict | None = None,
                idempotency_key: str | None = None, require_owner_approval: bool = False) -> dict:
         params = dict(params or {})
         params.setdefault("as_of_ms", None)
+        if kind == "calendar":
+            return self._submit_calendar(owner_user_id=owner_user_id, params=params, idempotency_key=idempotency_key)
+        params.setdefault("changes_since_ms", self.last_brief_as_of())
         p = self.plan(kind, params)
         if not p["collectors"]:
             raise RuntimeError("нет доступных источников данных — задание не создано")
@@ -81,11 +99,71 @@ class Coordinator:
         return self.orch.submit(kind, tasks, owner_user_id=owner_user_id, params=params,
                                 idempotency_key=idempotency_key, deadline_s=params.get("deadline_s", 600))
 
+    def _submit_calendar(self, *, owner_user_id, params, idempotency_key) -> dict:
+        """Лёгкий workflow: календарь BLS (1 запрос) + статический календарь FOMC → отчёт о ближайших событиях."""
+        tasks, deps = [], []
+        for name, agent, src in (("collect_bls_calendar", "data_center.bls_collector", "bls"),
+                                 ("load_fomc_calendar", "data_center.fed_calendar", "fed_board")):
+            if self.registry.runnable(agent) and sources.allowed(src, "collect"):
+                tasks.append(TaskSpec(name, agent, priority=10, input=params, max_attempts=3, backoff_s=2.0))
+                deps.append(name)
+        if not tasks:
+            raise RuntimeError("нет доступных источников календаря — задание не создано")
+        tasks.append(TaskSpec("calendar_report", self.AGENT, deps=tuple(deps), priority=5, input=params))
+        return self.orch.submit("calendar", tasks, owner_user_id=owner_user_id, params=params,
+                                idempotency_key=idempotency_key, deadline_s=params.get("deadline_s", 300))
+
 
 def _fmt_ts(ms) -> str:
     if ms is None:
         return "—"
     return datetime.fromtimestamp(ms / 1000, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+
+def _fmt_v(v) -> str:
+    return "нет значения" if v is None else f"{v:g}"
+
+
+def _changes_lines(ch: dict | None) -> list[str]:
+    if not ch:
+        return []
+    out = ["", f"Изменения с прошлого отчёта (по времени получения системой, с {_fmt_ts(ch['since_ms'])}):"
+           if not ch["first_collection"] else "", ]
+    if ch["first_collection"]:
+        return ["", f"Изменения: первый сбор — получено значений {ch['counts']['new']}, пересмотров "
+                    f"{ch['counts']['revision']} (список не приводится)."]
+    if not ch["items"]:
+        return out + ["• новых значений и пересмотров нет"]
+    for c in ch["items"]:
+        t = SERIES_TITLES.get(c["series"], c["series"])
+        if c["kind"] == "revision":
+            out.append(f"• пересмотр: {t} за {c['period']}: {_fmt_v(c['prev_value'])} → {_fmt_v(c['value'])} "
+                       f"(версия {c['vintage']})")
+        else:
+            out.append(f"• новое значение: {t} за {c['period']}: {_fmt_v(c['value'])}")
+    if ch["truncated"]:
+        out.append(f"• … всего новых {ch['counts']['new']}, пересмотров {ch['counts']['revision']}")
+    return out
+
+
+def build_calendar_report(store, *, workflow_id: str, as_of_ms: int, horizon_days: int = 14,
+                          collectors: dict | None = None) -> dict:
+    cal = store.calendar(as_of_ms, horizon_days * 86_400_000)
+    events = [{"date": _fmt_ts(e["scheduled_ms"])[:10] if e["time_basis"] == "date_only" else _fmt_ts(e["scheduled_ms"]),
+               "title": e["title"], "kind": e["kind"], "source": e["source"], "time_basis": e["time_basis"],
+               "url": e["url"]} for e in cal["upcoming"]]
+    lines = [f"Календарь публикаций на {horizon_days} дней · данные на {_fmt_ts(as_of_ms)}", ""]
+    lines += [f"• {e['date']} — {e['title']} ({e['source']})" for e in events] or ["• событий нет"]
+    down = [k for k, v in (collectors or {}).items() if isinstance(v, dict) and v.get("status") == "unavailable"]
+    if down:
+        lines += ["", "Недоступно: " + ", ".join(f"{k} ({(collectors or {})[k].get('reason')})" for k in down)]
+    lines += ["", "Время FOMC известно только с точностью до даты; время BLS — из официального календаря (ICS).",
+              "Календарь не является прогнозом и не содержит торговых выводов."]
+    return {"report_kind": "calendar", "sections": {"as_of": _fmt_ts(as_of_ms), "upcoming": events,
+                                                    "horizon_days": horizon_days,
+                                                    "collectors": list((collectors or {}).keys()),
+                                                    "unavailable": down},
+            "text": "\n".join(lines), "trading_permission": "none"}
 
 
 def _regulatory_section(reg: dict | None) -> dict | None:
@@ -120,6 +198,7 @@ def build_report(risk: dict, *, workflow_id: str, as_of_ms: int, plan_missing: l
         "limitations": risk["constraints"] + [risk["publication_time_note"]],
         "validation_checks": risk["validation"]["checks"],
         "regulatory": _regulatory_section(regulatory),
+        "changes": risk.get("changes"),
     }
     lines = [f"Отчёт владельцу · макро-бриф · данные на {sections['summary']['as_of']}",
              f"Проверка: {sections['summary']['validation_verdict']}; торговых разрешений нет.", "", "Наблюдения:"]
@@ -128,6 +207,7 @@ def build_report(risk: dict, *, workflow_id: str, as_of_ms: int, plan_missing: l
     lines += ["", "Нет данных:"] + [f"• {m.get('indicator') or m.get('module')}"
                                     f"{' ' + m['period'] if m.get('period') else ''}: {m.get('reason')}"
                                     for m in sections["missing_data"]]
+    lines += _changes_lines(sections["changes"])
     reg = sections["regulatory"]
     if reg is not None:
         lines += ["", "Регуляторные публикации (официальные ленты; ключевые слова — не юридическое заключение):"]

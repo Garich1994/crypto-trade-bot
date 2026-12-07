@@ -62,6 +62,10 @@ class OrchestratorError(Exception):
     pass
 
 
+class QueueFull(OrchestratorError):
+    """Слишком много активных workflow: новое задание отклонено (а не поставлено в бесконечную очередь)."""
+
+
 class RetryableError(Exception):
     """Временная ошибка (сеть, 429/5xx): задача будет повторена по политике повторов."""
 
@@ -110,9 +114,12 @@ class TaskContext:
 
 class Orchestrator:
     def __init__(self, path: str, journal: EventJournal, registry: AgentRegistry, handlers: dict, *,
-                 clock=time.time, ack_timeout_s: float = 30.0, default_timeout_s: float = 60.0):
+                 clock=time.time, ack_timeout_s: float = 30.0, default_timeout_s: float = 60.0,
+                 max_active_workflows: int = 20):
         self.journal, self.registry, self.handlers, self.clock = journal, registry, dict(handlers), clock
         self.default_timeout_s = default_timeout_s
+        self._emit_lock = threading.Lock()
+        self.max_active_workflows = max_active_workflows
         self._lock = threading.RLock()
         self._con = sqlite3.connect(path, isolation_level=None, check_same_thread=False, timeout=10)
         self._con.row_factory = sqlite3.Row
@@ -132,17 +139,23 @@ class Orchestrator:
             dep, kind = spec.department_id, spec.agent_kind
         except Exception:  # noqa: BLE001
             dep, kind = agent_id.split(".")[0], "service"
-        with self._lock:
-            n = self._wf_seq.get(workflow_id or "-", 0) + 1
-            self._wf_seq[workflow_id or "-"] = n
         ev = {"type": etype, "visibility": "user" if owner_user_id is not None else "owner",
               "owner_user_id": owner_user_id, "agent_id": agent_id, "agent_kind": kind, "department_id": dep,
               "workflow_id": workflow_id, "task_id": task_id, "parent_task_id": parent_task_id,
-              "correlation_id": correlation_id or workflow_id, "wf_seq": n, "status": status,
+              "correlation_id": correlation_id or workflow_id, "wf_seq": None, "status": status,
               "handoff": handoff, "error": error, "payload": payload or {},
               "cost": cost or {"llm_tokens_in": 0, "llm_tokens_out": 0, "llm_cost_usd": 0.0}}
         try:
-            return self.journal.append(ev)
+            # номер внутри workflow и запись в журнал — один шаг: порядок wf_seq совпадает с порядком server_seq
+            # даже при параллельных исполнителях; после перезапуска нумерация продолжается из журнала
+            with self._emit_lock:
+                key = workflow_id or "-"
+                if key not in self._wf_seq:
+                    self._wf_seq[key] = self.journal.max_wf_seq(workflow_id) if workflow_id else 0
+                ev["wf_seq"] = self._wf_seq[key] + 1
+                out = self.journal.append(ev)
+                self._wf_seq[key] = ev["wf_seq"]
+                return out
         except Exception:  # noqa: BLE001 — сбой записи события учитывается, исполнение продолжается
             logger.exception("событие %s не записано", etype)
             return None
@@ -189,6 +202,10 @@ class Orchestrator:
                                 (idempotency_key,)).fetchone()
                 if r:
                     return {"workflow_id": r[0], "duplicate": True}
+            active = con.execute("SELECT COUNT(*) FROM workflows WHERE status='running'").fetchone()[0]
+            if active >= self.max_active_workflows:          # защита от переполнения очереди
+                raise QueueFull(f"очередь заполнена: активных workflow {active} (лимит "
+                                f"{self.max_active_workflows}) — новое задание не создано")
             wf = "wf_" + uuid.uuid4().hex
             corr = correlation_id or wf
             con.execute("INSERT INTO workflows VALUES (?,?,?,?,?,?,?,?,?,?,0)",

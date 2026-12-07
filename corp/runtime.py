@@ -12,12 +12,13 @@ from datetime import datetime, timezone
 
 from corp import analysts, regulatory, validation
 from corp.collectors import bls, eurostat, fed, nyfed
-from corp.coordinator import Coordinator, build_report
+from corp.coordinator import Coordinator, build_calendar_report, build_report
 from corp.http import Fetcher, FetchError, QuotaExceeded, TemporaryFetchError
 from corp.journal import EventJournal
 from corp.macro_store import MacroStore
 from corp.orchestrator import Orchestrator, RetryableError, human_gate
 from corp.registry import AgentRegistry
+from corp.scheduler import Scheduler
 from corp.sources import SourceDenied
 
 
@@ -49,6 +50,8 @@ class Runtime:
         self.fetcher = fetcher or Fetcher(path("http_quota.db"), clock=clock)
         self.orch = Orchestrator(path("orchestrator.db"), self.journal, self.registry, self._handlers(), clock=clock)
         self.coordinator = Coordinator(self.orch, self.registry)
+        self.scheduler = Scheduler(path("schedule.db"), clock=clock,
+                                   journal_emit=lambda et, aid, **kw: self.orch.emit(et, aid, **kw))
         self._run_lock = threading.Lock()
 
     # ------------------------------------------------------------------ обработчики задач
@@ -57,6 +60,14 @@ class Runtime:
 
     def _handlers(self) -> dict:
         def h_bls(ctx):
+            if ctx.name == "collect_bls_calendar":            # workflow «календарь»: только ICS (1 запрос)
+                try:                                          # Fetcher уже сделал повторы; отказ — честная отметка
+                    rep = bls.collect_calendar(self.fetcher, self.store)
+                except (TemporaryFetchError, FetchError, QuotaExceeded) as e:
+                    return {"source": "bls", "status": "unavailable", "reason": str(e)[:200],
+                            "attribution": "Source: U.S. Bureau of Labor Statistics"}
+                ctx.provenance = [{"source": "bls", "url": rep.get("url")}]
+                return {**rep, "source": "bls", "attribution": "Source: U.S. Bureau of Labor Statistics"}
             year = datetime.fromtimestamp(self.clock(), tz=timezone.utc).year
             rep = bls.collect(self.fetcher, self.store, end_year=year, years=3)
             try:
@@ -81,6 +92,11 @@ class Runtime:
 
         def h_fed(ctx):
             cal = fed.load_calendar(self.store)
+            if ctx.name == "load_fomc_calendar":              # без сети: статический календарь FOMC
+                cal["attribution"] = "Source: Board of Governors of the Federal Reserve System"
+                cal["source"] = "fed_board"
+                ctx.provenance = [{"source": "fed_board", "url": cal["url"], "read_on": cal["read_on"]}]
+                return cal
             try:
                 press = fed.collect_press(self.fetcher)
                 cal["press_monetary"] = {"fetched_ms": press["fetched_ms"], "items": press["items"][:10],
@@ -94,7 +110,12 @@ class Runtime:
 
         def h_macro(ctx):
             as_of = ctx.input.get("as_of_ms") or self._now_ms()
-            out = analysts.macro_analyst(self.store, int(as_of))
+            out = analysts.macro_analyst(self.store, int(as_of), changes_since_ms=ctx.input.get("changes_since_ms"))
+            ch = out["changes"]
+            if not ch["first_collection"]:                    # уведомления об изменениях — события журнала
+                for c in ch["items"][:20]:
+                    ctx.emit("data.changed", payload={k: c[k] for k in ("series", "period", "kind", "vintage", "value",
+                                                                       "prev_value", "source")})
             ctx.provenance = [i for x in out["indicators"] for i in x.get("inputs", [])]
             ctx.limitations = [out["publication_time_note"]]
             return out
@@ -126,7 +147,14 @@ class Runtime:
             ctx.limitations = [regulatory.NOTE]
             return out
 
+        def h_calendar_report(ctx):
+            as_of = ctx.input.get("as_of_ms") or self._now_ms()
+            return build_calendar_report(self.store, workflow_id=ctx.workflow_id, as_of_ms=int(as_of),
+                                         collectors=ctx.inputs)
+
         def h_report(ctx):
+            if ctx.name == "calendar_report":
+                return h_calendar_report(ctx)
             risk = ctx.inputs["risk_review"]
             return build_report(risk, workflow_id=ctx.workflow_id, as_of_ms=risk["as_of_ms"],
                                 plan_missing=ctx.input.get("plan_missing", []), collectors=risk["collectors"],
@@ -145,6 +173,11 @@ class Runtime:
         return self.coordinator.submit("macro_brief", owner_user_id=owner_user_id,
                                        params={"as_of_ms": as_of_ms}, idempotency_key=idempotency_key,
                                        require_owner_approval=require_owner_approval)
+
+    def start(self, kind: str, *, owner_user_id: int | None, idempotency_key: str | None = None,
+              as_of_ms: int | None = None, require_owner_approval: bool = False) -> dict:
+        return self.coordinator.submit(kind, owner_user_id=owner_user_id, params={"as_of_ms": as_of_ms},
+                                       idempotency_key=idempotency_key, require_owner_approval=require_owner_approval)
 
     def drain(self, *, workers: int = 2, max_rounds: int = 50, sleep=time.sleep) -> int:
         """Исполнять задачи до опустошения очереди (включая паузы повторов, не дольше max_rounds циклов)."""

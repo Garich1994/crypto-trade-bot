@@ -85,6 +85,7 @@ def _eastern_to_utc(local: datetime) -> datetime:
 
 def parse_ics(text: str) -> list[dict]:
     out = []
+    text = text.replace(chr(13) + chr(10), chr(10)).replace(chr(13), chr(10))   # ICS по стандарту — CRLF
     for block in re.findall(r"BEGIN:VEVENT(.*?)END:VEVENT", text, flags=re.S):
         block = re.sub(r"\r?\n[ \t]", "", block)                          # развернуть перенос строк ICS
         summ = re.search(r"^SUMMARY[^:]*:(.*)$", block, flags=re.M)

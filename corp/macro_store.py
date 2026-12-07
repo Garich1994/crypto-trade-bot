@@ -144,6 +144,27 @@ class MacroStore:
         rows = [r for r in self.series_as_of(series, t_ms) if r["value"] is not None]
         return rows[-1] if rows else None
 
+    def changes(self, since_ms: int | None, until_ms: int) -> list[dict]:
+        """Версии, которые система УЗНАЛА в интервале (since, until]: новые периоды и пересмотры.
+
+        Для пересмотра приложено предыдущее значение. Время — known_by (когда узнали мы), а не время публикации."""
+        with self._lock:
+            rows = [self._row(r) for r in self._con.execute(
+                "SELECT * FROM macro_vintages WHERE known_by_ms>? AND known_by_ms<=? ORDER BY series, period, vintage",
+                (int(since_ms if since_ms is not None else -1), int(until_ms)))]
+        out = []
+        for r in rows:
+            prev = None
+            if r["vintage"] > 1:
+                with self._lock:
+                    p = self._con.execute("SELECT value FROM macro_vintages WHERE series=? AND period=? AND vintage=?",
+                                          (r["series"], r["period"], r["vintage"] - 1)).fetchone()
+                prev = p[0] if p else None
+            out.append({"series": r["series"], "period": r["period"], "vintage": r["vintage"], "value": r["value"],
+                        "prev_value": prev, "kind": "new" if r["vintage"] == 1 else "revision",
+                        "known_by_ms": r["known_by_ms"], "source": r["source"]})
+        return out
+
     def series_list(self) -> list[str]:
         with self._lock:
             return [r[0] for r in self._con.execute("SELECT DISTINCT series FROM macro_vintages ORDER BY series")]

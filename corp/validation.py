@@ -57,6 +57,14 @@ def validate(store, macro: dict, mi: dict, as_of_ms: int, *, collector_reports: 
                    "passed": mi.get("crypto_research_available", False)
                    or any(m["indicator"] == "crypto_quotes" for m in mi["missing_data"])})
     checks.append({"check": "оговорка о времени публикации присутствует", "passed": bool(mi.get("publication_time_note"))})
+    ch = mi.get("changes")
+    if ch is not None:                     # список изменений пересчитывается по хранилищу заново
+        again = store.changes(ch["since_ms"], ch["as_of_ms"])
+        ok = {"new": sum(c["kind"] == "new" for c in again),
+              "revision": sum(c["kind"] == "revision" for c in again)} == ch["counts"] and all(
+            any(a["series"] == i["series"] and a["period"] == i["period"] and a["vintage"] == i["vintage"]
+                and a["value"] == i["value"] for a in again) for i in ch["items"])
+        checks.append({"check": "изменения с прошлого отчёта подтверждены хранилищем", "passed": ok})
     if collector_reports:
         for name, rep in collector_reports.items():
             checks.append({"check": f"{name}: источник разрешён и указана атрибуция",
@@ -82,4 +90,5 @@ def risk_review(validation: dict) -> dict:
             "observations": validation["validated_observations"], "missing_data": mi["missing_data"],
             "not_concluded": mi["not_concluded"], "calendar_upcoming": mi["calendar_upcoming"],
             "revisions_known": mi["revisions_known"], "publication_time_note": mi["publication_time_note"],
-            "collectors": validation.get("collectors", {}), "as_of_ms": mi["as_of_ms"]}
+            "collectors": validation.get("collectors", {}), "as_of_ms": mi["as_of_ms"],
+            "changes": mi.get("changes") if not blocked else None}

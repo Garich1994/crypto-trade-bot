@@ -34,7 +34,7 @@ EVENT_TYPES = (
     "task.queued", "task.started", "task.progress", "task.succeeded", "task.failed", "task.cancelled",
     "task.timed_out", "task.retry_scheduled", "task.awaiting_approval",
     "handoff.sent", "handoff.received", "handoff.ack", "handoff.redelivered", "handoff.lost",
-    "data.fetch", "data.stale", "data.unavailable",
+    "data.fetch", "data.stale", "data.unavailable", "data.changed",
     "hypothesis.created", "decision.made", "action.recorded",
     "workflow.started", "workflow.succeeded", "workflow.failed", "workflow.cancelled",
     "system.heartbeat", "system.recover", "system.maintenance",
@@ -282,6 +282,11 @@ class EventJournal:
             return self.head_seq() > after_seq
 
     # ------------------------------------------------------------------ обслуживание
+    def max_wf_seq(self, workflow_id: str) -> int:
+        with self._lock:
+            r = self._con.execute("SELECT MAX(wf_seq) FROM agent_events WHERE workflow_id=?", (workflow_id,)).fetchone()
+        return int(r[0] or 0)
+
     def stats(self) -> dict:
         with self._lock:
             n = self._con.execute("SELECT COUNT(*) FROM agent_events").fetchone()[0]
