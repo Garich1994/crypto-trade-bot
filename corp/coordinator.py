@@ -1,0 +1,143 @@
+"""AI Coordinator (детерминированный): принимает задание, выбирает модули, проверяет доступность данных, создаёт
+задачи в оркестраторе, собирает результаты, передаёт их независимому валидатору и риск-менеджеру и строит отчёт.
+
+Координатор не вызывает LLM. Будущее использование LLM — только через ограниченный интерфейс
+(corp/ai_provider.py: белый список задач, проверка схемы ответа, без инструментов и торговых прав).
+Координатор никогда не разрешает реальные сделки: `trading_permission` в отчёте всегда "none".
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+from corp import sources
+from corp.orchestrator import TaskSpec
+
+KINDS = {"macro_brief": "Макро-бриф по официальным источникам"}
+_COLLECTORS = (  # (имя задачи, агент, источник)
+    ("collect_bls", "data_center.bls_collector", "bls"),
+    ("collect_nyfed", "data_center.nyfed_collector", "nyfed"),
+    ("load_fomc", "data_center.fed_calendar", "fed_board"),
+    ("collect_eurostat", "data_center.eurostat_collector", "eurostat"),
+)
+
+
+class Coordinator:
+    AGENT = "ai_management.ai_coordinator"
+    REGULATORY = "regulatory.regulatory_monitor"
+
+    def __init__(self, orchestrator, registry):
+        self.orch, self.registry = orchestrator, registry
+
+    def plan(self, kind: str, params: dict) -> dict:
+        """Какие модули возможны сейчас и чего нет (проверка ДО создания задач)."""
+        if kind not in KINDS:
+            raise ValueError(f"неизвестное задание {kind}")
+        avail, missing = [], []
+        for name, agent, src in _COLLECTORS:
+            if not self.registry.runnable(agent):
+                missing.append({"module": name, "reason": "агент выключен или не реализован"})
+            elif not sources.allowed(src, "collect"):
+                missing.append({"module": name, "reason": f"источник {src}: {sources.SOURCES[src].status}"})
+            else:
+                avail.append((name, agent))
+        for key in ("ecb",):
+            missing.append({"module": f"collect_{key}", "reason": sources.SOURCES[key].note})
+        regulatory = self.registry.runnable(self.REGULATORY) and sources.allowed("fed_board", "collect")
+        if not regulatory:
+            missing.append({"module": "regulatory_scan", "reason": "регуляторный монитор выключен или лента "
+                                                                   "не разрешена"})
+        return {"kind": kind, "collectors": avail, "missing": missing, "regulatory": regulatory}
+
+    def submit(self, kind: str, *, owner_user_id: int | None, params: dict | None = None,
+               idempotency_key: str | None = None, require_owner_approval: bool = False) -> dict:
+        params = dict(params or {})
+        params.setdefault("as_of_ms", None)
+        p = self.plan(kind, params)
+        if not p["collectors"]:
+            raise RuntimeError("нет доступных источников данных — задание не создано")
+        names = [n for n, _ in p["collectors"]]
+        tasks = [TaskSpec(n, a, priority=10, input=params, max_attempts=3, backoff_s=2.0) for n, a in p["collectors"]]
+        tasks += [
+            TaskSpec("macro_analysis", "intelligence.macro_analyst", deps=tuple(names), priority=5, input=params),
+            TaskSpec("mi_coordination", "intelligence.market_intelligence_coordinator", deps=("macro_analysis",),
+                     priority=5, input=params),
+            TaskSpec("independent_validation", "risk.independent_validator",
+                     deps=("mi_coordination", "macro_analysis", *names), priority=5, input=params),
+            TaskSpec("risk_review", "risk.risk_manager", deps=("independent_validation",), priority=5, input=params),
+        ]
+        extra = ()
+        if p["regulatory"]:              # регуляторные публикации — параллельно, прямо в отчёт (не в расчёты)
+            tasks.append(TaskSpec("regulatory_scan", self.REGULATORY, priority=8, input=params, max_attempts=2,
+                                  backoff_s=2.0))
+            extra = ("regulatory_scan",)
+        last = "risk_review"
+        if require_owner_approval:
+            tasks.append(TaskSpec("owner_approval", "owner_office.owner_approval", deps=(last,),
+                                  requires_approval=True, input=params))
+            last = "owner_approval"
+        deps = (last, "risk_review") if last != "risk_review" else ("risk_review",)
+        tasks.append(TaskSpec("owner_report", self.AGENT, deps=deps + extra, priority=5,
+                              input={**params, "plan_missing": p["missing"]}))
+        return self.orch.submit(kind, tasks, owner_user_id=owner_user_id, params=params,
+                                idempotency_key=idempotency_key, deadline_s=params.get("deadline_s", 600))
+
+
+def _fmt_ts(ms) -> str:
+    if ms is None:
+        return "—"
+    return datetime.fromtimestamp(ms / 1000, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+
+def _regulatory_section(reg: dict | None) -> dict | None:
+    if reg is None:
+        return None
+    items = sorted(reg.get("items", []), key=lambda i: -(i.get("publication_ms") or 0))
+    return {"status": reg.get("status", "ok"), "reason": reg.get("reason"), "method": reg.get("method"),
+            "legal_opinion": False, "note": "заголовки из официальной ленты; классификация по ключевым словам — "
+                                            "не юридическое заключение; тексты документов не проверялись",
+            "items": [{k: i.get(k) for k in ("regulator", "jurisdiction", "title", "original_link", "event_type",
+                                             "potential_significance", "affected_assets", "publication_ms",
+                                             "confirmation_status")} for i in items[:8]],
+            "relevant": [i["title"] for i in items if i.get("event_type") in ("crypto_assets", "monetary_policy")][:5],
+            "skipped_regulators": [s["key"] for s in reg.get("skipped_regulators", [])]}
+
+
+def build_report(risk: dict, *, workflow_id: str, as_of_ms: int, plan_missing: list, collectors: dict,
+                 regulatory: dict | None = None) -> dict:
+    sections = {
+        "summary": {"workflow_id": workflow_id, "as_of": _fmt_ts(as_of_ms), "trading_permission": "none",
+                    "validation_verdict": risk["validation"]["verdict"],
+                    "publishable_to_owner": risk["publishable_to_owner"]},
+        "observations": [o["text"] for o in risk["observations"]],
+        "sources": [{"source": c.get("source"), "url": c.get("url"), "fetched": _fmt_ts(c.get("fetched_ms")),
+                     "attribution": c.get("attribution"), "values_seen": c.get("values_seen"),
+                     "new_vintages": c.get("new_vintages"), "revisions": c.get("revisions")}
+                    for c in collectors.values()],
+        "upcoming_events": [f"{_fmt_ts(e['scheduled_ms']) if e['time_basis'] != 'date_only' else _fmt_ts(e['scheduled_ms'])[:10]}"
+                            f" — {e['title']} ({e['source']})" for e in risk["calendar_upcoming"][:12]],
+        "missing_data": risk["missing_data"] + plan_missing,
+        "not_concluded": risk["not_concluded"],
+        "limitations": risk["constraints"] + [risk["publication_time_note"]],
+        "validation_checks": risk["validation"]["checks"],
+        "regulatory": _regulatory_section(regulatory),
+    }
+    lines = [f"Отчёт владельцу · макро-бриф · данные на {sections['summary']['as_of']}",
+             f"Проверка: {sections['summary']['validation_verdict']}; торговых разрешений нет.", "", "Наблюдения:"]
+    lines += [f"• {t}" for t in sections["observations"]] or ["• нет проверенных наблюдений"]
+    lines += ["", "Ближайшие публикации:"] + [f"• {u}" for u in sections["upcoming_events"]]
+    lines += ["", "Нет данных:"] + [f"• {m.get('indicator') or m.get('module')}"
+                                    f"{' ' + m['period'] if m.get('period') else ''}: {m.get('reason')}"
+                                    for m in sections["missing_data"]]
+    reg = sections["regulatory"]
+    if reg is not None:
+        lines += ["", "Регуляторные публикации (официальные ленты; ключевые слова — не юридическое заключение):"]
+        if reg["status"] != "ok":
+            lines.append(f"• лента недоступна: {reg['reason']}")
+        lines += [f"• {_fmt_ts(i['publication_ms'])[:10]} · {i['regulator'].replace('Board of Governors of the ', '')}"
+                  f" · {i['title']} [{i['event_type']}]" for i in reg["items"][:5]]
+        if reg["skipped_regulators"]:
+            lines.append("• не опрашивались (условия не подтверждены или нужен владелец): "
+                         + ", ".join(reg["skipped_regulators"]))
+    lines += ["", "Не делалось:"] + [f"• {x}" for x in sections["not_concluded"]]
+    lines += ["", "Источники:"] + [f"• {s['attribution']} — получено {s['fetched']}" for s in sections["sources"]]
+    return {"report_kind": "macro_brief", "sections": sections, "text": "\n".join(lines), "trading_permission": "none"}

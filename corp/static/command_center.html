@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CryptoPilot · Owner Command Center</title>
+<style>
+  body{margin:0;background:#0f1117;color:#e6e8ee;font:14px/1.45 system-ui,Segoe UI,Roboto,sans-serif}
+  main{max-width:1200px;margin:0 auto;padding:16px}
+  h1{font-size:20px;margin:0 0 4px} h2{font-size:16px;margin:22px 0 8px;color:#c9cfdb}
+  .note{color:#8d96a8;font-size:12px} .bad{color:#f09aa4} .ok{color:#7fd3a3} .warn{color:#e8c26a}
+  table{width:100%;border-collapse:collapse;font-size:13px} th,td{padding:5px 7px;border-bottom:1px solid #222838;text-align:left;vertical-align:top}
+  th{color:#8d96a8;font-weight:500} .pill{display:inline-block;padding:1px 7px;border-radius:9px;background:#222838;font-size:12px}
+  .pill.running{background:#173b2a;color:#7fd3a3} .pill.error{background:#4a1d24;color:#f09aa4} .pill.planned,.pill.unavailable,.pill.disabled{color:#8d96a8}
+  .pill.awaiting_approval{background:#4a3c14;color:#e8c26a}
+  button{background:#26324a;color:#e6e8ee;border:1px solid #33405c;border-radius:6px;padding:4px 10px;cursor:pointer}
+  button:disabled{opacity:.4;cursor:default} .bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+  #live{font-size:12px} pre{white-space:pre-wrap;background:#151a24;padding:10px;border-radius:6px;font-size:12.5px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px}
+  .card{background:#151a24;border:1px solid #222838;border-radius:8px;padding:10px}
+</style>
+</head>
+<body>
+<main>
+  <h1>Owner Command Center</h1>
+  <div class="note">Все состояния вычислены из журнала событий сервера. Сотрудники — алгоритмы и службы (LLM не
+    подключены). Финансовых показателей здесь нет; торговых разрешений у агентов нет.</div>
+  <div class="bar" style="margin-top:10px">
+    <button id="run">Запустить макро-бриф</button>
+    <span id="live" class="note">поток: подключение…</span>
+    <span id="msg"></span>
+  </div>
+
+  <h2>Сводка</h2><div id="summary" class="grid"></div>
+  <h2>Отделы и сотрудники</h2><div id="agents"></div>
+  <h2>Workflow</h2><div id="workflows"></div>
+  <div id="report"></div>
+  <h2>Очередь задач</h2><div id="queue"></div>
+  <h2>Источники данных</h2><div id="sources"></div>
+  <h2>Последние события (живой поток)</h2><div id="events"></div>
+</main>
+<script>
+"use strict";
+const H = {"X-CP-Request": "1", "Content-Type": "application/json"};
+const $ = (s) => document.querySelector(s);
+function el(tag, attrs, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (k === "class") e.className = v; else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else e.setAttribute(k, v);
+  }
+  for (const k of kids) e.append(k instanceof Node ? k : document.createTextNode(k == null ? "—" : String(k)));
+  return e;
+}
+function table(cols, rows) {
+  const t = el("table", {}, el("tr", {}, ...cols.map((c) => el("th", {}, c[0]))));
+  for (const r of rows) t.append(el("tr", {}, ...cols.map((c) => { const v = c[1](r); return el("td", {}, v); })));
+  return t;
+}
+const pill = (t) => el("span", {class: "pill " + t}, t);
+const tms = (ms) => (ms ? new Date(ms).toISOString().replace("T", " ").slice(0, 19) + "Z" : "—");
+async function api(path, opts) {
+  const r = await fetch(path, {credentials: "same-origin", cache: "no-store", ...(opts || {})});
+  const j = await r.json().catch(() => ({ok: false, error: "некорректный ответ"}));
+  if (r.status === 401) throw new Error("Нужен вход: откройте главную страницу и войдите через Telegram.");
+  if (r.status === 403) throw new Error("Страница доступна только владельцу.");
+  if (!j.ok) throw new Error(j.error || ("ошибка " + r.status));
+  return j;
+}
+function msg(t, bad) { const m = $("#msg"); m.textContent = t || ""; m.className = bad ? "bad" : "note"; }
+
+async function toggle(a) {
+  try { await api(`/api/corp/agents/${encodeURIComponent(a.agent_id)}/enabled`,
+                  {method: "POST", headers: H, body: JSON.stringify({enabled: !a.enabled})}); msg("сохранено"); }
+  catch (e) { msg(e.message, true); }
+  refresh();
+}
+async function cancel(w) {
+  try { await api(`/api/corp/workflows/${w.workflow_id}/cancel`, {method: "POST", headers: H, body: "{}"}); }
+  catch (e) { msg(e.message, true); }
+  refresh();
+}
+async function showReport(w) {
+  try {
+    const j = await api(`/api/corp/workflows/${w.workflow_id}`);
+    const rep = (j.workflow.tasks.find((t) => t.name === "owner_report") || {}).result;
+    const failed = j.workflow.tasks.filter((t) => t.error);
+    $("#report").replaceChildren(el("h2", {}, "Отчёт " + w.workflow_id),
+      el("pre", {}, rep ? rep.text : "Отчёт не сформирован."),
+      failed.length ? table([["задача", (t) => t.name], ["ошибка", (t) => JSON.stringify(t.error)]], failed) : "");
+  } catch (e) { msg(e.message, true); }
+}
+function renderAgents(snap) {
+  const deps = {};
+  for (const a of snap.agents) (deps[a.department_name] = deps[a.department_name] || []).push(a);
+  const box = el("div");
+  for (const [d, list] of Object.entries(deps)) {
+    box.append(el("div", {class: "note", style: "margin-top:8px"}, d));
+    box.append(table([
+      ["сотрудник", (a) => a.display_name], ["вид", (a) => a.agent_kind], ["состояние", (a) => pill(a.operational_state)],
+      ["визуально", (a) => a.visual_state], ["текущая задача", (a) => a.current_task || "—"],
+      ["последняя", (a) => a.last_task || "—"],
+      ["модуль", (a) => (a.operational_status === "active"
+          ? el("button", {onclick: () => toggle(a), disabled: a.critical && a.enabled ? "" : null,
+                          title: a.critical ? "критическую службу нельзя выключить" : ""},
+               a.enabled ? "выключить" : "включить")
+          : a.operational_status)],
+    ], list));
+  }
+  $("#agents").replaceChildren(box);
+}
+async function refresh() {
+  try {
+    const [snap, ov] = await Promise.all([api("/api/agents"), api("/api/corp/overview")]);
+    renderAgents(snap);
+    const c = ov.queue.counts || {};
+    const failed = ov.queue.tasks.filter((t) => ["failed", "timed_out"].includes(t.status)).length;
+    $("#summary").replaceChildren(
+      el("div", {class: "card"}, "server_seq ", String(snap.server_seq)),
+      el("div", {class: "card"}, "задачи: ", JSON.stringify(c)),
+      el("div", {class: "card"}, "ошибки задач (последние 50): ", String(failed)),
+      el("div", {class: "card"}, "журнал: ", ov.journal.rows + " событий, отклонено " + ov.journal.rejected_total),
+      el("div", {class: "card"}, "затраты: $" + ov.costs.usd.toFixed(2) + " · LLM-токены " + ov.costs.llm_tokens),
+      el("div", {class: "card"}, "ресурсы: ", ov.resources.measured
+          ? `RSS ${ov.resources.rss_mb} МБ, load ${ov.resources.loadavg_1m}` : "не измерены на этой ОС"),
+      el("div", {class: "card"}, "запросы сегодня: ", JSON.stringify(ov.http_requests_today)));
+    $("#workflows").replaceChildren(table([
+      ["id", (w) => w.workflow_id], ["вид", (w) => w.kind], ["статус", (w) => pill(w.status)],
+      ["создан", (w) => tms(w.created_ms)], ["завершён", (w) => tms(w.finished_ms)],
+      ["", (w) => el("span", {}, el("button", {onclick: () => showReport(w)}, "отчёт"), " ",
+                     w.status === "running" ? el("button", {onclick: () => cancel(w)}, "отменить") : "")],
+    ], ov.workflows));
+    $("#queue").replaceChildren(table([
+      ["задача", (t) => t.name], ["агент", (t) => t.agent_id], ["статус", (t) => pill(t.status)],
+      ["попыток", (t) => t.attempts], ["CPU, мс", (t) => t.cpu_ms], ["создана", (t) => tms(t.created_ms)],
+    ], ov.queue.tasks.slice(0, 30)));
+    $("#sources").replaceChildren(table([
+      ["источник", (s) => s.name], ["статус", (s) => pill(s.status)], ["атрибуция", (s) => s.attribution],
+      ["примечание", (s) => s.note],
+    ], ov.sources));
+  } catch (e) { msg(e.message, true); }
+}
+$("#run").addEventListener("click", async () => {
+  $("#run").disabled = true;
+  try {
+    const key = "ui-" + Date.now();
+    const j = await api("/api/corp/research", {method: "POST", headers: {...H, "X-Idempotency-Key": key},
+                                               body: JSON.stringify({kind: "macro_brief"})});
+    msg("запущено: " + j.workflow_id);
+  } catch (e) { msg(e.message, true); }
+  $("#run").disabled = false;
+  setTimeout(refresh, 1500);
+});
+
+// Живой поток: события только из журнала; при обрыве — переподключение с последнего номера (EventSource делает
+// это сам через Last-Event-ID); нет heartbeat > 45 с — «данные устарели».
+const EVENTS = [];
+let lastBeat = Date.now();
+function addEvent(e) {
+  EVENTS.unshift(e); EVENTS.length = Math.min(EVENTS.length, 60);
+  $("#events").replaceChildren(table([
+    ["№", (x) => x.server_seq], ["время", (x) => x.ts], ["тип", (x) => x.type], ["агент", (x) => x.agent_id],
+    ["задача", (x) => (x.payload || {}).name || "—"],
+  ], EVENTS));
+}
+function connect() {
+  const es = new EventSource("/api/events/stream", {withCredentials: true});
+  es.addEventListener("snapshot", (m) => { lastBeat = Date.now(); renderAgents(JSON.parse(m.data)); });
+  es.addEventListener("agent_event", (m) => { lastBeat = Date.now(); addEvent(JSON.parse(m.data)); });
+  es.addEventListener("heartbeat", () => { lastBeat = Date.now(); });
+  es.addEventListener("resync", () => { es.close(); EVENTS.length = 0; setTimeout(connect, 1000); refresh(); });
+  es.onopen = () => { $("#live").textContent = "поток: подключён"; };
+  es.onerror = () => { $("#live").textContent = "поток: нет связи, переподключение…"; };
+}
+setInterval(() => {
+  if (Date.now() - lastBeat > 45000) $("#live").textContent = "поток: данные устарели (нет пульса > 45 с)";
+}, 5000);
+setInterval(refresh, 15000);
+refresh();
+connect();
+</script>
+</body>
+</html>

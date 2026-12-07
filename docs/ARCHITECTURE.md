@@ -186,6 +186,20 @@ backoff), WebSocket-потоки, история закрытых свечей (
 Следующий этап — Professional Quant Backtesting Engine (по отдельному заданию): событийный движок, walk-forward,
 стакан/ликвидность, funding и шорты, перенос выводов лаборатории в интерфейс.
 
+**Виртуальная корпорация (Phase 07, ветка `phase-07-agents-orchestration`, на проде нет)**.
+
+Пакет `corp/` — `PHASE07_CORPORATION.md`:
+- `registry` — агенты и права;
+- `orchestrator` — очередь и DAG в SQLite;
+- `coordinator`;
+- `protocol` — handoff и ack;
+- `journal` — `server_seq`, изоляция;
+- `sources`, `http`, `collectors/`, `macro_store` — официальные источники, версии значений;
+- `regulatory`;
+- `analysts`, `validation`;
+- `scheduler`, `ai_provider`, `state`;
+- `api` — REST, SSE, `/owner/command`; подключается к mini-app только при `CORP_API_ENABLED=1`.
+
 **Market Intelligence и Global Exchange Gateway (Phase 06, ветка `phase-06-market-intelligence`, на проде нет)**.
 
 Пакет `market_intel/`:

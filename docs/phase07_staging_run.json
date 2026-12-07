@@ -1,0 +1,239 @@
+{
+ "base_url": "http://127.0.0.1:52850",
+ "data_dir": "временный каталог",
+ "guest_agents": {
+  "count": 20,
+  "states": [
+   "idle",
+   "planned",
+   "unavailable"
+  ]
+ },
+ "research_http_status": 200,
+ "workflow": {
+  "id": "wf_021cac4f3f394331ad2b83577ef7b733",
+  "status": "succeeded",
+  "tasks": [
+   {
+    "name": "owner_report",
+    "agent_id": "ai_management.ai_coordinator",
+    "status": "succeeded",
+    "attempts": 1,
+    "cpu_ms": 0
+   },
+   {
+    "name": "load_fomc",
+    "agent_id": "data_center.fed_calendar",
+    "status": "succeeded",
+    "attempts": 1,
+    "cpu_ms": 265
+   },
+   {
+    "name": "collect_eurostat",
+    "agent_id": "data_center.eurostat_collector",
+    "status": "succeeded",
+    "attempts": 1,
+    "cpu_ms": 281
+   },
+   {
+    "name": "macro_analysis",
+    "agent_id": "intelligence.macro_analyst",
+    "status": "succeeded",
+    "attempts": 1,
+    "cpu_ms": 0
+   },
+   {
+    "name": "mi_coordination",
+    "agent_id": "intelligence.market_intelligence_coordinator",
+    "status": "succeeded",
+    "attempts": 1,
+    "cpu_ms": 0
+   },
+   {
+    "name": "risk_review",
+    "agent_id": "risk.risk_manager",
+    "status": "succeeded",
+    "attempts": 1,
+    "cpu_ms": 0
+   },
+   {
+    "name": "independent_validation",
+    "agent_id": "risk.independent_validator",
+    "status": "succeeded",
+    "attempts": 1,
+    "cpu_ms": 0
+   },
+   {
+    "name": "collect_nyfed",
+    "agent_id": "data_center.nyfed_collector",
+    "status": "succeeded",
+    "attempts": 1,
+    "cpu_ms": 343
+   },
+   {
+    "name": "collect_bls",
+    "agent_id": "data_center.bls_collector",
+    "status": "succeeded",
+    "attempts": 1,
+    "cpu_ms": 562
+   },
+   {
+    "name": "regulatory_scan",
+    "agent_id": "regulatory.regulatory_monitor",
+    "status": "succeeded",
+    "attempts": 1,
+    "cpu_ms": 203
+   }
+  ]
+ },
+ "live_stream": {
+  "first_event": "snapshot",
+  "snapshot_seq": 0,
+  "agent_events": 74,
+  "types": [
+   "handoff.ack",
+   "handoff.received",
+   "handoff.sent",
+   "task.queued",
+   "task.started",
+   "task.succeeded",
+   "workflow.started",
+   "workflow.succeeded"
+  ],
+  "heartbeats": 2
+ },
+ "replay": {
+  "same_ids_same_order": true,
+  "events": 74,
+  "monotonic": true,
+  "resume_from_id": 38,
+  "resume_first_id": 39,
+  "resume_no_loss_no_dup": true
+ },
+ "isolation": {
+  "user_a_sees_owner_events": 0,
+  "user_a_events_total": 0
+ },
+ "guest_stream": {
+  "agent_events": 0,
+  "heartbeats": 2
+ },
+ "overview": {
+  "journal": {
+   "rows": 74,
+   "head_seq": 74,
+   "pruned_through_seq": 0,
+   "rejected_total": 0,
+   "pruned_total": 0,
+   "rejects_by_reason": [],
+   "db_bytes": 4096,
+   "max_rows": 500000,
+   "retention_days": 30.0
+  },
+  "http_requests_today": {
+   "bls": 2,
+   "nyfed": 1,
+   "eurostat": 1,
+   "fed_board": 2
+  },
+  "costs": {
+   "usd": 0.0,
+   "llm_tokens": 0,
+   "paid_services": 0,
+   "note": "платных API и моделей нет; затраты — только CPU существующего сервера"
+  },
+  "scheduler": {
+   "enabled": false,
+   "note": "в production не запущен без разрешения владельца"
+  },
+  "resources": {
+   "measured": false,
+   "process_cpu_s": 2.61
+  }
+ },
+ "agents_after": {
+  "ai_management.ai_director": [
+   "planned",
+   "not_hired"
+  ],
+  "ai_management.ai_coordinator": [
+   "idle",
+   "at_desk_idle"
+  ],
+  "data_center.bls_collector": [
+   "idle",
+   "at_desk_idle"
+  ],
+  "data_center.nyfed_collector": [
+   "idle",
+   "at_desk_idle"
+  ],
+  "data_center.fed_calendar": [
+   "idle",
+   "at_desk_idle"
+  ],
+  "data_center.eurostat_collector": [
+   "idle",
+   "at_desk_idle"
+  ],
+  "data_center.ecb_collector": [
+   "unavailable",
+   "not_hired"
+  ],
+  "intelligence.macro_analyst": [
+   "idle",
+   "at_desk_idle"
+  ],
+  "intelligence.market_intelligence_coordinator": [
+   "idle",
+   "at_desk_idle"
+  ],
+  "intelligence.market_intelligence_director": [
+   "unavailable",
+   "not_hired"
+  ],
+  "intelligence.news_analyst": [
+   "unavailable",
+   "not_hired"
+  ],
+  "intelligence.onchain_analyst": [
+   "planned",
+   "not_hired"
+  ],
+  "regulatory.regulatory_monitor": [
+   "idle",
+   "at_desk_idle"
+  ],
+  "market_research.strategy_researcher": [
+   "planned",
+   "not_hired"
+  ],
+  "strategy_lab.backtesting_engine": [
+   "planned",
+   "not_hired"
+  ],
+  "risk.independent_validator": [
+   "idle",
+   "at_desk_idle"
+  ],
+  "risk.risk_manager": [
+   "idle",
+   "at_desk_idle"
+  ],
+  "owner_office.owner_approval": [
+   "idle",
+   "resting"
+  ],
+  "operations.scheduler": [
+   "idle",
+   "resting"
+  ],
+  "operations.event_journal": [
+   "idle",
+   "resting"
+  ]
+ },
+ "report_text": "Отчёт владельцу · макро-бриф · данные на 2026-12-07 21:34 UTC\nПроверка: passed_with_limitations; торговых разрешений нет.\n\nНаблюдения:\n• Инфляция CPI-U, год к году (без сезонной корр.): 3.74% за 2026-09. Примечание: за последний период 2026-10 годовой темп не рассчитывается (2026-10: нет значения за 2025-10); показан последний рассчитываемый период\n• Базовая инфляция CPI-U (без еды и энергии), г/г: 2.56% за 2026-09. Примечание: за последний период 2026-10 годовой темп не рассчитывается (2026-10: нет значения за 2025-10); показан последний рассчитываемый период\n• Уровень безработицы США (с сезонной корр.): 4.0% за 2026-11; изменение за 3 месяца -0.1 п.п.\n• Эффективная ставка федеральных фондов (EFFR): 3.89% за 2026-12-04; целевой диапазон 3.75–4.0%, внутри диапазона\n• Инфляция еврозоны HICP, годовой темп (Eurostat): 3.7% за 2026-11\n\nБлижайшие публикации:\n• 2026-12-09 — FOMC meeting 2026-12-08..12-09 (SEP) (fed_board)\n• 2026-12-10 13:30 UTC — Consumer Price Index (bls)\n\nНет данных:\n• CUUR0000SA0 2025-10: Data unavailable due to the 2025 lapse in appropriations\n• CUUR0000SA0L1E 2025-10: Data unavailable due to the 2025 lapse in appropriations\n• LNS14000000 2025-10: Data unavailable due to the 2025 lapse in appropriations.\n• CUSR0000SA0 2025-10: Data unavailable due to the 2025 lapse in appropriations\n• crypto_quotes: нет разрешённого источника котировок для показа; реакция BTC и других активов не анализировалась\n• collect_ecb: условия прочитаны только в пересказе; API 2026-12-07 отвечал 503/тайм-аут — не используется.\n\nРегуляторные публикации (официальные ленты; ключевые слова — не юридическое заключение):\n• 2026-12-04 · Federal Reserve System · Federal Reserve Board announces approval of application by First Bancorp [other]\n• 2026-12-01 · Federal Reserve System · Federal Reserve Board finalizes rule that will allow U.S. banks and credit unions to use intermediaries to transfer funds through the FedNow® Service, the Federal Reserve’s instant payments infrastructure [payments]\n• 2026-11-25 · Federal Reserve System · Agencies announce dollar thresholds for applicability of truth in lending and consumer leasing rules for consumer credit and lease transactions [other]\n• 2026-11-25 · Federal Reserve System · Agencies announce dollar thresholds for smaller loan exemption from appraisal requirements for higher-priced mortgage loans [other]\n• 2026-11-24 · Federal Reserve System · Minutes of the Board's discount rate meetings on October 19 and October 28, 2026 [monetary_policy]\n• не опрашивались (условия не подтверждены или нужен владелец): sec, cftc, ecb, esma\n\nНе делалось:\n• Влияние макропоказателей на BTC и другие криптоактивы — не оценивалось (нет данных).\n• Прогноз будущих значений показателей — не делается.\n• Торговые выводы — не делаются: отчёт не является рекомендацией.\n\nИсточники:\n• Source: U.S. Bureau of Labor Statistics — получено 2026-12-07 21:34 UTC\n• Source: Eurostat, doi:10.2908/PRC_HICP_MINR, accessed 2026-12-07 — получено 2026-12-07 21:34 UTC\n• Content from the New York Fed subject to the Terms of Use at newyorkfed.org — получено 2026-12-07 21:34 UTC\n• Source: Board of Governors of the Federal Reserve System — получено 2026-12-07 21:34 UTC",
+ "elapsed_s": 6.14,
+ "process_cpu_s": 1.84
+}

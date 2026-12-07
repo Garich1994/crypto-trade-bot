@@ -22,9 +22,11 @@
 from __future__ import annotations
 
 import itertools
+import logging
 import uuid
 from datetime import datetime, timezone
 
+logger = logging.getLogger(__name__)
 SCHEMA_VERSION = 1
 ROLES = {
     "market_intelligence_director": ("intelligence", "deterministic"),
@@ -55,11 +57,21 @@ def _clean(d):
 
 
 class Recorder:
-    def __init__(self, bus=None, *, workflow_id: str | None = None, owner_user_id: int | None, maxlen: int = 1000):
-        self.bus, self.owner = bus, owner_user_id
+    """События одного прогона. `wf_seq` — ЛОКАЛЬНЫЙ номер внутри прогона (с 1); глобальный монотонный номер
+    `server_seq` присваивает только долговечный журнал (corp/journal.py) через публичный `append()`.
+
+    Сбой записи в журнал не останавливает аналитику, но и не скрывается: событие остаётся в локальном буфере с
+    `server_seq = None`, счётчик `delivery_errors` растёт, причина пишется в лог."""
+
+    def __init__(self, journal=None, *, workflow_id: str | None = None, owner_user_id: int | None,
+                 maxlen: int = 1000, bus=None):
+        self.journal = journal if journal is not None else bus      # bus — прежнее имя параметра
+        if self.journal is not None and not callable(getattr(self.journal, "append", None)):
+            raise TypeError("журнал должен предоставлять публичный метод append(event)")
+        self.owner = owner_user_id
         self.workflow_id = workflow_id or str(uuid.uuid4())
         self.events: list[dict] = []
-        self.maxlen, self.dropped = maxlen, 0
+        self.maxlen, self.dropped, self.delivery_errors = maxlen, 0, 0
         self._seq = itertools.count(1)
 
     def emit(self, role: str, etype: str, *, task_id: str | None = None, status: str = "succeeded",
@@ -68,22 +80,24 @@ class Recorder:
         if role not in ROLES:
             raise ValueError(f"неизвестная роль {role}")
         dep, kind = ROLES[role]
-        ev = {"event_id": str(uuid.uuid4()), "seq": next(self._seq), "ts": _ts(), "type": etype,
-              "visibility": "owner", "owner_user_id": self.owner, "agent_id": f"{dep}.{role}",
+        ev = {"event_id": str(uuid.uuid4()), "wf_seq": next(self._seq), "server_seq": None, "ts": _ts(),
+              "type": etype, "visibility": "user" if self.owner is not None else "owner",
+              "owner_user_id": self.owner, "agent_id": f"{dep}.{role}",
               "agent_kind": kind, "department_id": dep, "task_id": task_id or self.workflow_id,
               "workflow_id": self.workflow_id, "correlation_id": self.workflow_id, "parent_task_id": None,
               "status": status, "data_sources": data_sources, "handoff": handoff, "error": error,
               "cost": {"llm_tokens_in": 0, "llm_tokens_out": 0, "llm_cost_usd": 0.0},
               "payload": _clean({"schema_version": SCHEMA_VERSION, "role": role, **(payload or {})})}
+        if self.journal is not None:
+            try:
+                ev["server_seq"] = self.journal.append(ev)["server_seq"]
+            except Exception as e:  # noqa: BLE001 — запись событий не ломает аналитику, но сбой учитывается
+                self.delivery_errors += 1
+                logger.warning("событие %s не записано в журнал: %s", etype, type(e).__name__)
         if len(self.events) >= self.maxlen:
             self.dropped += 1
         else:
             self.events.append(ev)
-        if self.bus is not None:
-            try:
-                self.bus._deliver(ev)
-            except Exception:  # noqa: BLE001 — доставка событий не ломает аналитику
-                pass
         return ev
 
     def task(self, role: str, what: str):
@@ -117,7 +131,7 @@ def operational_state(events: list[dict], role: str) -> str:
     """running — есть открытая задача; error — последняя завершённая задача упала; иначе idle."""
     dep, _ = ROLES[role]
     open_, last_done = set(), None
-    for e in sorted((e for e in events if e["agent_id"] == f"{dep}.{role}"), key=lambda e: e["seq"]):
+    for e in sorted((e for e in events if e["agent_id"] == f"{dep}.{role}"), key=lambda e: e["wf_seq"]):
         if e["type"] == "task.started":
             open_.add(e["task_id"])
         elif e["type"] in ("task.succeeded", "task.failed", "task.cancelled", "task.timed_out"):
