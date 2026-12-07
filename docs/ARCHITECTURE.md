@@ -186,5 +186,21 @@ backoff), WebSocket-потоки, история закрытых свечей (
 Следующий этап — Professional Quant Backtesting Engine (по отдельному заданию): событийный движок, walk-forward,
 стакан/ликвидность, funding и шорты, перенос выводов лаборатории в интерфейс.
 
+**Market Intelligence и Global Exchange Gateway (Phase 06, ветка `phase-06-market-intelligence`, на проде нет)**.
+
+Пакет `market_intel/`:
+- `exchanges` — реестр продуктов, юрлиц и прав, допуск `access()`, торговые функции выключены;
+- `pit` — только закрытые к `as_of` свечи;
+- `volatility`, `liquidity`, `correlation`, `regime`, `anomaly`;
+- `macro` — версии значений и время публикации;
+- `news` — правила; ленты не включены;
+- `onchain` — Uniswap v3, DEX ≠ CEX;
+- `hypotheses` — семейство и α, связь со Strategy Lab и `prospective`;
+- `roles` — события, операционное и визуальное состояние раздельно;
+- `director` — лимиты и деградация.
+
+Не подключён к боту и сайту. Запуск — `scripts/market_intel_run.py`. Подробно — `MARKET_INTELLIGENCE.md`.
+Локальный PoC виджетов TradingView — `poc/tradingview/`, `TRADINGVIEW_POC.md`.
+
 Продуктовая концепция — `PRODUCT_VISION.md`; 3D-штаб-квартира — `VIRTUAL_HEADQUARTERS.md`; формат событий агентов,
 хранение, изоляция и правила интерфейса — `AGENT_EVENT_ARCHITECTURE.md` (спецификация, код не написан).
