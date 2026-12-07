@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import asyncio
 import atexit
+import contextlib
+import contextvars
 import random
 import time
 import weakref
@@ -31,6 +33,19 @@ from market_data.errors import (BadRequest, MarketDataError, RateLimited, Source
 UA = "CryptoPilot-MarketData/1.0 (+public market data, no keys)"
 
 _TRANSPORTS: "weakref.WeakSet[SourceTransport]" = weakref.WeakSet()
+
+#: Не класть ответы в кэш (постраничная загрузка истории: тысячи больших страниц, каждая нужна один раз).
+#: Без этого первичное наполнение держало в памяти до cache_max страниц по 1000 свечей (замер Phase 04.1: ~6 ГБ).
+_NO_CACHE: contextvars.ContextVar[bool] = contextvars.ContextVar("mde_no_cache", default=False)
+
+
+@contextlib.contextmanager
+def no_cache():
+    tok = _NO_CACHE.set(True)
+    try:
+        yield
+    finally:
+        _NO_CACHE.reset(tok)
 
 
 @atexit.register
@@ -178,7 +193,7 @@ class SourceTransport:
         return None
 
     def _store(self, key: tuple, ttl: float, received_at: float, body: Any) -> None:
-        if ttl <= 0:
+        if ttl <= 0 or _NO_CACHE.get():
             return
         now = time.monotonic()
         self._cache[key] = (now + ttl, received_at, body)

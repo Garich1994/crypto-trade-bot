@@ -25,7 +25,6 @@ import math
 import os
 import sys
 import time
-import tracemalloc
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("CRYPTOPILOT_NO_DOTENV", "1")
@@ -46,6 +45,37 @@ SYMBOLS = ["BTCUSDT", "ETHUSDT", "BNBUSDT", "XRPUSDT", "ADAUSDT", "SOLUSDT", "DO
            "DASHUSDT", "ICXUSDT", "ONTUSDT"]
 PLAN = [(tf, SYMBOLS) for tf in ("1d", "4h", "1h")] + [("15m", ["BTCUSDT", "ETHUSDT", "SOLUSDT"])]
 BYTES_PER_CANDLE = 135            # замер Phase 03 (WITHOUT ROWID + индекс PK)
+
+
+def peak_rss_mb() -> float | None:
+    """Пиковая резидентная память процесса (ОС, без накладных расходов tracemalloc): Linux — ru_maxrss,
+    Windows — PeakWorkingSetSize. Не удалось — None (честно, без оценки)."""
+    try:
+        import resource  # noqa: PLC0415 — нет на Windows
+        return round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024, 1)
+    except ImportError:
+        pass
+    try:
+        import ctypes  # noqa: PLC0415
+        from ctypes import wintypes  # noqa: PLC0415
+
+        class PMC(ctypes.Structure):
+            _fields_ = [("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD),
+                        ("PeakWorkingSetSize", ctypes.c_size_t), ("WorkingSetSize", ctypes.c_size_t),
+                        ("QuotaPeakPagedPoolUsage", ctypes.c_size_t), ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                        ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t), ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                        ("PagefileUsage", ctypes.c_size_t), ("PeakPagefileUsage", ctypes.c_size_t)]
+        c = PMC()
+        c.cb = ctypes.sizeof(PMC)
+        k32 = ctypes.WinDLL("kernel32")
+        k32.GetCurrentProcess.restype = wintypes.HANDLE
+        psapi = ctypes.WinDLL("psapi")
+        psapi.GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.POINTER(PMC), wintypes.DWORD]
+        if psapi.GetProcessMemoryInfo(k32.GetCurrentProcess(), ctypes.byref(c), c.cb):
+            return round(c.PeakWorkingSetSize / 2**20, 1)
+    except Exception:  # noqa: BLE001
+        pass
+    return None
 
 
 def estimate() -> dict:
@@ -99,7 +129,6 @@ async def main_async(a) -> dict:
     store = HistoryStore(a.db, max_mb=a.max_mb)
     t = SourceTransport("binance.spot", ("https://data-api.binance.vision",), capacity=max(2, a.rate), rate=a.rate)
     ad = BinanceAdapter(spot=t)
-    tracemalloc.start()
     t0, cpu0 = time.time(), time.process_time()
     log = []
     for tf, syms in PLAN:
@@ -110,17 +139,16 @@ async def main_async(a) -> dict:
             s0 = time.time()
             try:
                 r = await sync(store, ad, "spot", sym, tf, START_MS)
-                log.append({"symbol": sym, "tf": tf, "status": r.get("status"), "new": r.get("new"),
+                log.append({"symbol": sym, "tf": tf, "status": "ok", "new": r.get("new"),
                             "rejected": r.get("rejected"), "conflicts": r.get("conflicts"),
                             "empty_ranges": r.get("empty"), "quality": r.get("quality_status"),
                             "sec": round(time.time() - s0, 1)})
             except MarketDataError as exc:
                 log.append({"symbol": sym, "tf": tf, "status": "error", "error": f"{exc.code}: {exc}"[:200]})
             print(json.dumps(log[-1], ensure_ascii=False), flush=True)
-    _, peak = tracemalloc.get_traced_memory()
     st = t.stats
     usage = {"wall_sec": round(time.time() - t0), "cpu_sec": round(time.process_time() - cpu0),
-             "python_peak_mb": round(peak / 1e6), "requests": getattr(st, "requests", None),
+             "peak_rss_mb": peak_rss_mb(), "requests": getattr(st, "requests", None),
              "errors": dict(getattr(st, "errors", {}) or {}), "rate_budget_per_sec": a.rate,
              "size_mb": round(store.size_mb(), 1), "max_mb": a.max_mb}
     await t.aclose()
