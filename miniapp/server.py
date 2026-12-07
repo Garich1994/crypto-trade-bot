@@ -14,6 +14,29 @@ from pathlib import Path
 
 from aiohttp import web
 
+from core import auth as core_auth
+from core import roles
+from core.audit import audit, recent as audit_recent
+from core.config import require_bot_token
+from miniapp.security import (
+    SESSION_COOKIE,
+    ApiError,
+    HeavyGuard,
+    LRUCache,
+    client_ip,
+    internal_error,
+    is_https,
+    json_resp,
+    require_perm,
+    require_user,
+    security_middleware,
+    v_int,
+    v_num,
+    v_side,
+    v_symbol,
+    v_tf,
+)
+
 logger = logging.getLogger(__name__)
 
 # Имена агентов на уровне модуля — чтобы подменять в тестах.
@@ -34,6 +57,9 @@ from agents.skeptic_agent import skeptic
 from agents.ta_agent import analyze
 from agents.whale_agent import get_whales
 import agents.best_setups as best_setups
+from agents import safety_agent as safety
+from agents.backtest_agent import BacktestError
+from agents.data_agent import DataAgentError
 
 _INDEX = Path(__file__).resolve().parent / "index.html"
 
@@ -60,10 +86,23 @@ _INDEX_CACHE: dict = {"data": None, "updated_at": None}
 _SCAN_CACHE: dict = {"data": None, "updated_at": None}
 _BRIEF_CACHE: dict = {"data": None, "updated_at": None}
 
-# Кэш Машины времени: ключ (symbol, side, tf, округлённые уровни) → (ts, data).
-# Монте-Карло тяжёлый (~7с), поэтому держим результат 10 минут.
-_TM_CACHE: dict = {}
+# Кэш Машины времени: ключ (symbol, side, tf, округлённые уровни) → data.
+# Монте-Карло тяжёлый (~7с): результат 10 минут, не больше 256 записей (память).
 _TM_TTL = 600.0
+_TM_CACHE = LRUCache(max_items=256, ttl=_TM_TTL)
+# Не больше 2 Монте-Карло одновременно, очередь до 4; одинаковые запросы — один расчёт.
+def _env_int(name: str, default: int) -> int:
+    try:
+        return int(os.environ.get(name, "").strip() or default)
+    except ValueError:
+        return default
+
+
+_TM_GUARD = HeavyGuard(max_concurrent=_env_int("MC_MAX_CONCURRENT", 2),
+                       max_queue=_env_int("MC_MAX_QUEUE", 4))
+
+#: Ошибки агентов, текст которых безопасно показать пользователю (без трейсбека).
+_USER_FACING = (DataAgentError, BacktestError, PaperError)
 
 
 def _now_iso() -> str:
@@ -133,6 +172,17 @@ def _resp(data, status: int = 200) -> web.Response:
     )
 
 
+def _fail(exc: BaseException, where: str) -> web.Response:
+    """Ошибка обработчика: понятные ошибки агентов — текстом, прочее — без деталей."""
+    if isinstance(exc, ApiError):
+        raise exc
+    if isinstance(exc, _USER_FACING) or type(exc).__name__.endswith(
+            ("EntryError", "ExitError", "SkepticError", "BudgetError", "AlertError")):
+        return _resp({"ok": False, "error": str(exc)}, status=400 if not isinstance(
+            exc, DataAgentError) else 502)
+    return internal_error(exc, where)
+
+
 async def index(request: web.Request) -> web.Response:
     # no-cache: Telegram WebApp агрессивно кэширует страницу — отдаём всегда свежую.
     return web.FileResponse(_INDEX, headers={
@@ -152,7 +202,7 @@ async def healthz(request: web.Request) -> web.Response:
     return _resp({"ok": True})
 
 
-async def api_market(request: web.Request) -> web.Response:
+async def api_market(request: web.Request) -> web.Response:  # noqa: D401
     try:
         coins = []
         for sym in _MARKET_SYMBOLS:
@@ -168,7 +218,7 @@ async def api_market(request: web.Request) -> web.Response:
             )
         return _resp({"ok": True, "coins": coins})
     except Exception as exc:  # noqa: BLE001 — дашборд деградирует мягко
-        return _resp({"ok": False, "error": str(exc)})
+        return _fail(exc, "market")
 
 
 async def api_market_index(request: web.Request) -> web.Response:
@@ -198,29 +248,27 @@ async def _entry_price(symbol: str) -> float:
 
 
 async def api_entry(request: web.Request) -> web.Response:
+    symbol = v_symbol(request.query.get("symbol"))
+    tf = v_tf(request.query.get("tf"))
+    side = v_side(request.query.get("side"))
     try:
-        symbol = request.query.get("symbol", "BTCUSDT").upper()
-        tf = request.query.get("tf", "1h")
-        side = request.query.get("side", "long")
         return _resp({"ok": True, "entry": await score_entry(symbol, tf, side)})
     except Exception as exc:  # noqa: BLE001
-        return _resp({"ok": False, "error": str(exc)})
+        return _fail(exc, "entry")
 
 
 async def api_exit(request: web.Request) -> web.Response:
+    symbol = v_symbol(request.query.get("symbol"))
+    tf = v_tf(request.query.get("tf"))
+    side = v_side(request.query.get("side"))
+    entry = v_num(request.query.get("entry"), "entry", optional=True)
+    # Пресеты выхода задают множитель ATR (стоп/тейки). По умолчанию 1.5 (базовая).
+    mult = v_num(request.query.get("mult"), "mult", hi=10, default=1.5)
     try:
-        symbol = request.query.get("symbol", "BTCUSDT").upper()
-        tf = request.query.get("tf", "1h")
-        side = request.query.get("side", "long")
-        entry = request.query.get("entry")
-        entry = float(entry) if entry else await _entry_price(symbol)
-        # Пресеты выхода задают множитель ATR (стоп/тейки). По умолчанию 1.5 (базовая).
-        mult = float(request.query.get("mult", "1.5"))
-        if mult <= 0:
-            mult = 1.5
+        entry = entry if entry is not None else await _entry_price(symbol)
         return _resp({"ok": True, "exit": await plan_exit(symbol, tf, side, entry, mult)})
     except Exception as exc:  # noqa: BLE001
-        return _resp({"ok": False, "error": str(exc)})
+        return _fail(exc, "exit")
 
 
 async def api_best(request: web.Request) -> web.Response:
@@ -241,19 +289,21 @@ async def api_best(request: web.Request) -> web.Response:
 
 async def api_ta(request: web.Request) -> web.Response:
     """Технический анализ пары для выбранного таймфрейма (все индикаторы заново)."""
+    symbol = v_symbol(request.query.get("symbol"))
+    tf = v_tf(request.query.get("tf"))
     try:
-        symbol = request.query.get("symbol", "BTCUSDT").upper()
-        tf = request.query.get("tf", "1h")
         return _resp({"ok": True, "ta": await analyze(symbol, tf)})
     except Exception as exc:  # noqa: BLE001
-        return _resp({"ok": False, "error": str(exc)})
+        return _fail(exc, "ta")
 
 
 async def api_news(request: web.Request) -> web.Response:
     """Новости: по паре (symbol=...) или общая лента (без symbol)."""
+    symbol = request.query.get("symbol", "").strip().upper()
+    if symbol:
+        symbol = v_symbol(symbol)
+    limit = v_int(request.query.get("limit"), "limit", 1, 20, 6)
     try:
-        symbol = request.query.get("symbol", "").strip().upper()
-        limit = min(int(request.query.get("limit", "6")), 20)
         if symbol:
             items = await get_news_for_symbol(symbol, limit=limit)
             return _resp({"ok": True, "symbol": symbol, "news": items,
@@ -262,101 +312,117 @@ async def api_news(request: web.Request) -> web.Response:
         items = await get_crypto_news(limit=limit)
         return _resp({"ok": True, "news": items})
     except Exception as exc:  # noqa: BLE001
-        return _resp({"ok": False, "error": str(exc)})
+        return _fail(exc, "news")
 
 
 async def api_timemachine(request: web.Request) -> web.Response:
     """Машина времени: Монте-Карло (5-мин бары) + исторический replay.
 
-    Тяжёлый расчёт (~7с) — результат кэшируется на 10 минут по ключу сетапа.
+    Тяжёлый расчёт (~7с): кэш 10 минут (LRU), не больше 2 расчётов одновременно,
+    одинаковые запросы ждут общий результат; rate limit — в security_middleware.
     """
-    try:
-        symbol = request.query.get("symbol", "BTCUSDT").upper()
-        tf = request.query.get("tf", "1h")
-        side = request.query.get("side", "long")
-        entry = float(request.query["entry"])
-        stop = float(request.query["stop"])
-        target = float(request.query["target"])
-    except (KeyError, ValueError):
-        return _resp({"ok": False, "error": "Нужны entry, stop, target."})
+    symbol = v_symbol(request.query.get("symbol"))
+    tf = v_tf(request.query.get("tf"))
+    side = v_side(request.query.get("side"))
+    entry = v_num(request.query.get("entry"), "entry")
+    stop = v_num(request.query.get("stop"), "stop")
+    target = v_num(request.query.get("target"), "target")
 
     key = (symbol, side, tf, round(entry, 6), round(stop, 6), round(target, 6))
-    now = datetime.now(timezone.utc).timestamp()
     cached = _TM_CACHE.get(key)
-    if cached is not None and now - cached[0] < _TM_TTL:
-        return _resp({"ok": True, "timemachine": cached[1], "cached": True})
+    if cached is not None:
+        return _resp({"ok": True, "timemachine": cached, "cached": True})
     try:
-        data = await time_machine(symbol, tf, side, entry, stop, target)
+        data, shared = await _TM_GUARD.run(
+            key, lambda: time_machine(symbol, tf, side, entry, stop, target))
+    except ApiError:
+        raise
     except Exception as exc:  # noqa: BLE001
-        return _resp({"ok": False, "error": str(exc)})
-    _TM_CACHE[key] = (now, data)
-    return _resp({"ok": True, "timemachine": data, "cached": False})
+        return _fail(exc, "timemachine")
+    _TM_CACHE.set(key, data)
+    return _resp({"ok": True, "timemachine": data, "cached": False, "shared": shared})
+
+
+async def _open_ticket(request: web.Request, user_id: int) -> web.Response:
+    """Билет (paper) → Safety Engine. Цена исполнения — серверная, не из билета."""
+    body = await _json_body(request)
+    symbol = v_symbol(body.get("symbol"), default=None)
+    side = v_side(body.get("side"), default="")
+    qty = v_num(body.get("qty"), "qty")
+    entry = v_num(body.get("entry"), "entry", optional=True)
+    stop = v_num(body.get("stop"), "stop", optional=True)
+    take = v_num(body.get("take"), "take", optional=True)
+    idem = str(body.get("idempotency_key") or "")[:80] or None
+    res = await safety.open_paper_position(
+        user_id, symbol, side, qty, stop, take, channel="web",
+        idempotency_key=idem, client_price=entry, ip=client_ip(request))
+    if not res.get("ok"):
+        return _resp({"ok": False, "code": res.get("code"),
+                      "error": f"Safety Engine: {res.get('reason')}"}, status=409)
+    return _resp({"ok": True, "position": res["position"], "price": res["price"],
+                  "risk_usdt": res.get("risk_usdt"), "replayed": bool(res.get("replayed"))})
+
+
+async def api_me_paper_open(request: web.Request) -> web.Response:
+    """POST /api/me/paper/open — бумажная сделка ТОЛЬКО от имени вошедшего."""
+    uid = require_perm(request, "paper.trade")
+    return await _open_ticket(request, uid)
+
+
+def _path_uid_must_match(request: web.Request) -> int:
+    """Старые маршруты /api/.../{user_id}: id из URL обязан совпасть с сессией."""
+    uid = require_user(request)
+    try:
+        path_uid = int(request.match_info["user_id"])
+    except (KeyError, ValueError):
+        raise ApiError(400, "Некорректный id.", "bad_id")
+    if path_uid != uid:
+        audit("access.denied", actor_id=uid, channel="web", target=request.path,
+              result="idor_blocked", ip=client_ip(request), details={"path_uid": path_uid})
+        raise ApiError(403, "Доступ к чужим данным запрещён.", "forbidden")
+    return uid
 
 
 async def api_paper_open(request: web.Request) -> web.Response:
-    """Билет (paper): открыть виртуальную позицию ПОСЛЕ подтверждения на фронте.
-
-    Тело JSON: symbol, side, qty, entry, stop, take. Live-ордеров здесь нет —
-    только бумажный счёт. Реальное исполнение — только через broker с его правилами.
-    """
-    try:
-        user_id = int(request.match_info["user_id"])
-        body = await request.json()
-        symbol = str(body["symbol"]).upper()
-        side = str(body["side"])
-        qty = float(body["qty"])
-        entry = float(body["entry"])
-        stop = body.get("stop")
-        take = body.get("take")
-        stop = float(stop) if stop not in (None, "") else None
-        take = float(take) if take not in (None, "") else None
-    except (KeyError, ValueError, TypeError):
-        return _resp({"ok": False, "error": "Некорректный билет (symbol/side/qty/entry)."})
-
-    try:
-        pos = await asyncio.to_thread(
-            open_position, user_id, symbol, side, qty, entry, stop, take
-        )
-        return _resp({"ok": True, "position": pos})
-    except PaperError as exc:
-        return _resp({"ok": False, "error": str(exc)})
-    except Exception as exc:  # noqa: BLE001
-        return _resp({"ok": False, "error": str(exc)})
+    """Совместимость: POST /api/paper/{user_id}/open — только свой id (как у сессии)."""
+    uid = _path_uid_must_match(request)
+    require_perm(request, "paper.trade")
+    return await _open_ticket(request, uid)
 
 
 async def api_budget(request: web.Request) -> web.Response:
+    balance = v_num(request.query.get("balance"), "balance", default=10000.0)
+    risk = v_num(request.query.get("risk"), "risk", hi=100, default=1.0)
+    entry = v_num(request.query.get("entry"), "entry")
+    stop = v_num(request.query.get("stop"), "stop")
     try:
-        balance = float(request.query.get("balance", "10000"))
-        risk = float(request.query.get("risk", "1"))
-        entry = float(request.query["entry"])
-        stop = float(request.query["stop"])
         res = calc_position(balance, risk, entry, stop)
         return _resp({"ok": True, "budget": res})
     except Exception as exc:  # noqa: BLE001
-        return _resp({"ok": False, "error": str(exc)})
+        return _fail(exc, "budget")
 
 
 async def api_skeptic(request: web.Request) -> web.Response:
+    symbol = v_symbol(request.query.get("symbol"))
+    tf = v_tf(request.query.get("tf"))
+    side = v_side(request.query.get("side"))
+    entry = v_num(request.query.get("entry"), "entry", optional=True)
     try:
-        symbol = request.query.get("symbol", "BTCUSDT").upper()
-        tf = request.query.get("tf", "1h")
-        side = request.query.get("side", "long")
-        entry = request.query.get("entry")
-        entry = float(entry) if entry else await _entry_price(symbol)
+        entry = entry if entry is not None else await _entry_price(symbol)
         ex = await plan_exit(symbol, tf, side, entry)
         sk = await skeptic(symbol, side, entry, ex["stop"], ex["take1"])
         return _resp({"ok": True, "skeptic": sk, "exit": ex})
     except Exception as exc:  # noqa: BLE001
-        return _resp({"ok": False, "error": str(exc)})
+        return _fail(exc, "skeptic")
 
 
 async def api_risk(request: web.Request) -> web.Response:
+    symbol = v_symbol(request.query.get("symbol"))
+    tf = v_tf(request.query.get("tf"))
+    side = v_side(request.query.get("side"))
+    entry = v_num(request.query.get("entry"), "entry", optional=True)
     try:
-        symbol = request.query.get("symbol", "BTCUSDT").upper()
-        tf = request.query.get("tf", "1h")
-        side = request.query.get("side", "long")
-        entry = request.query.get("entry")
-        entry = float(entry) if entry else await _entry_price(symbol)
+        entry = entry if entry is not None else await _entry_price(symbol)
         ex = await plan_exit(symbol, tf, side, entry)
         sk = await skeptic(symbol, side, entry, ex["stop"], ex["take1"])
         st = {c["name"]: c["status"] for c in sk["checks"]}
@@ -375,28 +441,26 @@ async def api_risk(request: web.Request) -> web.Response:
             "verdict": verdict, "rr": rr, "checks": checks,
             "entry": entry, "stop": ex["stop"], "take1": ex["take1"]}})
     except Exception as exc:  # noqa: BLE001
-        return _resp({"ok": False, "error": str(exc)})
+        return _fail(exc, "risk")
 
 
 async def api_alerts(request: web.Request) -> web.Response:
-    try:
-        user_id = int(request.match_info["user_id"])
-        return _resp({"ok": True, "alerts": list_alerts(user_id)})
-    except Exception as exc:  # noqa: BLE001
-        return _resp({"ok": False, "error": str(exc)})
+    """Совместимость: /api/alerts/{user_id} — только свой id."""
+    uid = _path_uid_must_match(request)
+    return _resp({"ok": True, "alerts": await asyncio.to_thread(list_alerts, uid)})
 
 
 async def api_klines(request: web.Request) -> web.Response:
+    symbol = v_symbol(request.query.get("symbol"))
+    tf = v_tf(request.query.get("tf"))
+    limit = v_int(request.query.get("limit"), "limit", 10, 300, 180)
     try:
-        symbol = request.query.get("symbol", "BTCUSDT").upper()
-        tf = request.query.get("tf", "1h")
-        limit = min(int(request.query.get("limit", "180")), 300)
         raw = await get_klines(symbol, tf, limit=limit)
         candles = [[int(r[0]), float(r[1]), float(r[2]), float(r[3]), float(r[4])]
                    for r in raw]
         return _resp({"ok": True, "symbol": symbol, "tf": tf, "candles": candles})
     except Exception as exc:  # noqa: BLE001
-        return _resp({"ok": False, "error": str(exc)})
+        return _fail(exc, "klines")
 
 
 async def api_brief(request: web.Request) -> web.Response:
@@ -411,32 +475,151 @@ async def api_brief(request: web.Request) -> web.Response:
 
 
 async def api_whales(request: web.Request) -> web.Response:
-    symbol = request.query.get("symbol", "BTCUSDT").upper()
+    symbol = v_symbol(request.query.get("symbol"))
     try:
         data = await get_whales(symbol)
         return _resp({"ok": True, "whales": data})
     except Exception as exc:  # noqa: BLE001
-        return _resp({"ok": False, "error": str(exc)})
+        return _fail(exc, "whales")
 
 
 async def api_journal(request: web.Request) -> web.Response:
-    try:
-        user_id = int(request.match_info["user_id"])
-        return _resp({"ok": True, "stats": journal_stats(user_id)})
-    except Exception as exc:  # noqa: BLE001
-        return _resp({"ok": False, "error": str(exc)})
+    """Совместимость: /api/journal/{user_id} — только свой id."""
+    uid = _path_uid_must_match(request)
+    return _resp({"ok": True, "stats": await asyncio.to_thread(journal_stats, uid)})
 
 
 async def api_paper(request: web.Request) -> web.Response:
+    """Совместимость: /api/paper/{user_id} — только свой id."""
+    uid = _path_uid_must_match(request)
+    return _resp({"ok": True, "portfolio": await asyncio.to_thread(paper_portfolio, uid)})
+
+
+# ------------------------------------------------------------------ авторизация
+
+def _bot_token() -> str:
     try:
-        user_id = int(request.match_info["user_id"])
-        return _resp({"ok": True, "portfolio": paper_portfolio(user_id)})
-    except Exception as exc:  # noqa: BLE001
-        return _resp({"ok": False, "error": str(exc)})
+        return require_bot_token()
+    except RuntimeError:
+        raise ApiError(503, "Авторизация не настроена на сервере.", "auth_not_configured")
+
+
+def _login_response(request: web.Request, verified: dict, method: str) -> web.Response:
+    uid = verified["user_id"]
+    token = core_auth.create_session(uid, method)
+    audit("auth.login", actor_id=uid, channel="web", result="ok", ip=client_ip(request),
+          details={"method": method})
+    user = verified.get("user") or {}
+    resp = _resp({"ok": True, "user": {"id": uid, "first_name": user.get("first_name"),
+                                       "username": user.get("username")},
+                  "role": roles.role_of(uid), "token": token,
+                  "expires_in": core_auth.session_ttl()})
+    resp.set_cookie(SESSION_COOKIE, token, max_age=core_auth.session_ttl(), httponly=True,
+                    secure=is_https(request), samesite="Lax", path="/")
+    return resp
+
+
+async def _json_body(request: web.Request) -> dict:
+    try:
+        body = await request.json()
+    except web.HTTPException:
+        raise  # 413: тело больше client_max_size
+    except Exception:  # noqa: BLE001
+        raise ApiError(400, "Тело запроса — JSON.", "bad_json")
+    if not isinstance(body, dict):
+        raise ApiError(400, "Тело запроса — JSON-объект.", "bad_json")
+    return body
+
+
+async def api_auth_webapp(request: web.Request) -> web.Response:
+    """POST /api/auth/webapp {init_data} — вход из Telegram Mini App (подпись initData)."""
+    body = await _json_body(request)
+    try:
+        verified = core_auth.verify_webapp_init_data(str(body.get("init_data") or ""),
+                                                     _bot_token())
+    except core_auth.AuthError as exc:
+        audit("auth.fail", channel="web", result=exc.code, ip=client_ip(request),
+              details={"method": "webapp"})
+        raise ApiError(401, str(exc), exc.code)
+    return _login_response(request, verified, "webapp")
+
+
+async def api_auth_telegram(request: web.Request) -> web.Response:
+    """POST /api/auth/telegram {id, ..., auth_date, hash} — вход через Login Widget."""
+    body = await _json_body(request)
+    try:
+        verified = core_auth.verify_login_widget(body, _bot_token())
+    except core_auth.AuthError as exc:
+        audit("auth.fail", channel="web", result=exc.code, ip=client_ip(request),
+              details={"method": "widget"})
+        raise ApiError(401, str(exc), exc.code)
+    return _login_response(request, verified, "widget")
+
+
+async def api_auth_logout(request: web.Request) -> web.Response:
+    """POST /api/auth/logout — отзыв серверной сессии и удаление cookie."""
+    tok = request.get("session_token")
+    revoked = core_auth.revoke_session(tok) if tok else False
+    if request.get("uid") is not None:
+        audit("auth.logout", actor_id=request["uid"], channel="web", ip=client_ip(request))
+    resp = _resp({"ok": True, "revoked": revoked})
+    resp.del_cookie(SESSION_COOKIE, path="/")
+    return resp
+
+
+async def api_me(request: web.Request) -> web.Response:
+    """GET /api/me — кто я по серверной сессии (гость — authenticated: false)."""
+    uid = request.get("uid")
+    return _resp({"ok": True, "authenticated": uid is not None, "user_id": uid,
+                  "role": roles.role_of(uid)})
+
+
+async def api_me_paper(request: web.Request) -> web.Response:
+    uid = require_perm(request, "own.read")
+    return _resp({"ok": True, "portfolio": await asyncio.to_thread(paper_portfolio, uid)})
+
+
+async def api_me_journal(request: web.Request) -> web.Response:
+    uid = require_perm(request, "own.read")
+    return _resp({"ok": True, "stats": await asyncio.to_thread(journal_stats, uid)})
+
+
+async def api_me_alerts(request: web.Request) -> web.Response:
+    uid = require_perm(request, "own.read")
+    return _resp({"ok": True, "alerts": await asyncio.to_thread(list_alerts, uid)})
+
+
+async def api_me_rejections(request: web.Request) -> web.Response:
+    uid = require_perm(request, "own.read")
+    rows = await asyncio.to_thread(safety.rejections, uid, 20)
+    return _resp({"ok": True, "rejections": rows})
+
+
+# ------------------------------------------------------------------ владелец/админ
+# Основа для будущей админ-панели: только чтение, права проверяются здесь.
+
+async def api_admin_limits(request: web.Request) -> web.Response:
+    require_perm(request, "safety.read")
+    return _resp({"ok": True, "limits": safety.limits_status(),
+                  "owner_configured": roles.owner_configured()})
+
+
+async def api_admin_audit(request: web.Request) -> web.Response:
+    require_perm(request, "audit.read")
+    limit = v_int(request.query.get("limit"), "limit", 1, 500, 100)
+    return _resp({"ok": True, "events": await asyncio.to_thread(audit_recent, limit)})
+
+
+async def api_admin_rejections(request: web.Request) -> web.Response:
+    require_perm(request, "safety.read")
+    limit = v_int(request.query.get("limit"), "limit", 1, 500, 100)
+    return _resp({"ok": True, "rejections": await asyncio.to_thread(safety.rejections, None,
+                                                                    limit)})
 
 
 def create_app() -> web.Application:
-    app = web.Application()
+    # Тело запроса — не больше 64 КБ (билеты и вход — маленькие JSON).
+    app = web.Application(middlewares=[security_middleware], client_max_size=64 * 1024)
     app.router.add_get("/", index)
     app.router.add_get("/healthz", healthz)
     app.router.add_get("/api/config", api_config)
@@ -459,6 +642,20 @@ def create_app() -> web.Application:
     app.router.add_get("/api/risk", api_risk)
     app.router.add_get("/api/alerts/{user_id}", api_alerts)
     app.router.add_get("/api/klines", api_klines)
+    # Авторизация и личные данные (только по серверной сессии).
+    app.router.add_post("/api/auth/webapp", api_auth_webapp)
+    app.router.add_post("/api/auth/telegram", api_auth_telegram)
+    app.router.add_post("/api/auth/logout", api_auth_logout)
+    app.router.add_get("/api/me", api_me)
+    app.router.add_get("/api/me/paper", api_me_paper)
+    app.router.add_post("/api/me/paper/open", api_me_paper_open)
+    app.router.add_get("/api/me/journal", api_me_journal)
+    app.router.add_get("/api/me/alerts", api_me_alerts)
+    app.router.add_get("/api/me/rejections", api_me_rejections)
+    # Владелец/админ (основа без админ-панели).
+    app.router.add_get("/api/admin/limits", api_admin_limits)
+    app.router.add_get("/api/admin/audit", api_admin_audit)
+    app.router.add_get("/api/admin/rejections", api_admin_rejections)
     # Статика: локально поставленные библиотеки (TradingView Lightweight Charts).
     _vendor = _INDEX.parent / "vendor"
     if _vendor.is_dir():

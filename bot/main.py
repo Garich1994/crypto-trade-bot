@@ -124,6 +124,13 @@ async def main() -> None:
     logging.info("Бот запускается (long polling)...")
     if reset_killswitch_if_env():
         logging.info("Killswitch снят по BROKER_KILLSWITCH_RESET из .env")
+    # Восстановление после рестарта: незавершённые операции, сводка позиций/лимитов.
+    try:
+        from agents.safety_agent import recover_on_startup
+        info = recover_on_startup()
+        logging.info("Safety Engine: восстановление после старта %s", info)
+    except Exception:
+        logging.exception("Safety Engine: ошибка восстановления состояния при старте")
     # Чистим апдейты, накопившиеся пока бот был офлайн.
     await bot.delete_webhook(drop_pending_updates=True)
 

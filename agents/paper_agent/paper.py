@@ -6,6 +6,8 @@
 """
 from __future__ import annotations
 
+from core.db import connect as _db_connect, default_db_path
+
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
@@ -13,7 +15,7 @@ from pathlib import Path
 from agents.data_agent import get_ticker_24h
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
-_DEFAULT_DB = _PROJECT_ROOT / "data" / "journal.db"
+_DEFAULT_DB = default_db_path()  # data/journal.db или CRYPTOPILOT_DB_PATH
 _db_path: Path = _DEFAULT_DB
 
 START_BALANCE = 10_000.0  # стартовый виртуальный баланс, USDT
@@ -72,9 +74,15 @@ def _now() -> str:
 
 def _connect() -> sqlite3.Connection:
     _db_path.parent.mkdir(parents=True, exist_ok=True)
-    con = sqlite3.connect(_db_path)
+    con = _db_connect(_db_path)
     con.row_factory = sqlite3.Row
     con.executescript(_SCHEMA)
+    # Миграция (аддитивная, данные не трогает): комиссия позиции.
+    cols = {r["name"] for r in con.execute("PRAGMA table_info(paper_positions)")}
+    if "fee_rate" not in cols:
+        con.execute("ALTER TABLE paper_positions ADD COLUMN fee_rate REAL NOT NULL DEFAULT 0")
+    if "fee_usdt" not in cols:
+        con.execute("ALTER TABLE paper_positions ADD COLUMN fee_usdt REAL NOT NULL DEFAULT 0")
     return con
 
 
@@ -157,10 +165,14 @@ def open_position(
     price: float,
     stop: float | None = None,
     take: float | None = None,
+    fee_rate: float = 0.0,
 ) -> dict:
     """Открыть виртуальную позицию по цене `price`. Плечо 1x.
 
-    Резервирует номинал (qty*price) из свободного баланса.
+    Резервирует номинал (qty*price) из свободного баланса. `fee_rate` — доля
+    комиссии на сторону (0.001 = 0.1%); комиссия входа списывается сразу,
+    выхода — при закрытии. По умолчанию 0 (низкоуровневый вызов); Safety Engine
+    передаёт настроенную ставку.
     """
     side = _normalize_side(side)
     symbol = symbol.upper().strip()
@@ -169,30 +181,34 @@ def open_position(
         price = float(price)
         stop = float(stop) if stop is not None else None
         take = float(take) if take is not None else None
+        fee_rate = float(fee_rate)
     except (TypeError, ValueError):
         raise PaperError("Количество, цена, стоп и тейк должны быть числами.")
 
     if qty <= 0 or price <= 0:
         raise PaperError("Количество и цена должны быть больше нуля.")
+    if not (0.0 <= fee_rate < 0.05):
+        raise PaperError("Некорректная ставка комиссии.")
     _validate_levels(side, price, stop, take)
 
     notional = qty * price
+    fee_open = notional * fee_rate
     with _connect() as con:
         balance = _ensure_balance(con, user_id)
-        if notional > balance + 1e-9:
+        if notional + fee_open > balance + 1e-9:
             raise PaperError(
-                f"Недостаточно виртуального баланса: нужно {notional:.2f} USDT, "
+                f"Недостаточно виртуального баланса: нужно {notional + fee_open:.2f} USDT, "
                 f"свободно {balance:.2f} USDT (плечо 1x, не более 100% на сделку)."
             )
-        _set_balance(con, user_id, balance - notional)
+        _set_balance(con, user_id, balance - notional - fee_open)
         cur = con.execute(
             "INSERT INTO paper_positions "
-            "(user_id, symbol, side, entry_price, qty, stop, take, status, opened_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?)",
-            (int(user_id), symbol, side, price, qty, stop, take, _now()),
+            "(user_id, symbol, side, entry_price, qty, stop, take, status, opened_at, "
+            "fee_rate, fee_usdt) VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?)",
+            (int(user_id), symbol, side, price, qty, stop, take, _now(), fee_rate, fee_open),
         )
         position_id = int(cur.lastrowid)
-        balance_after = balance - notional
+        balance_after = balance - notional - fee_open
 
     return {
         "id": position_id,
@@ -203,8 +219,20 @@ def open_position(
         "stop": stop,
         "take": take,
         "notional": notional,
+        "fee_usdt": fee_open,
         "balance_after": balance_after,
     }
+
+
+def realized_pnl_since(user_id: int, since_iso: str) -> float:
+    """Чистый реализованный PnL (после комиссий) по позициям, закрытым с `since_iso`."""
+    with _connect() as con:
+        row = con.execute(
+            "SELECT COALESCE(SUM(pnl_usdt), 0) AS s FROM paper_positions "
+            "WHERE user_id = ? AND status = 'closed' AND closed_at >= ?",
+            (int(user_id), since_iso),
+        ).fetchone()
+    return float(row["s"] or 0.0)
 
 
 def _close_row(user_id: int, position_id: int, exit_price: float, reason: str) -> dict:
@@ -229,17 +257,23 @@ def _close_row(user_id: int, position_id: int, exit_price: float, reason: str) -
         entry = float(row["entry_price"])
         direction = 1.0 if side == "long" else -1.0
         notional = entry * qty
-        pnl = (exit_price - entry) * qty * direction
+        gross = (exit_price - entry) * qty * direction
+        fee_rate = float(row["fee_rate"] or 0.0)
+        fee_open = float(row["fee_usdt"] or 0.0)
+        fee_close = exit_price * qty * fee_rate
+        # Чистый PnL: валовый минус комиссии входа и выхода.
+        pnl = gross - fee_open - fee_close
         pnl_pct = (pnl / notional * 100) if notional > 0 else 0.0
 
         balance = _ensure_balance(con, user_id)
-        _set_balance(con, user_id, balance + notional + pnl)
+        # Комиссия входа уже списана при открытии — возвращаем номинал + валовый PnL − комиссия выхода.
+        _set_balance(con, user_id, balance + notional + gross - fee_close)
         con.execute(
-            "UPDATE paper_positions SET status='closed', closed_at=?, pnl_usdt=? "
-            "WHERE id=? AND user_id=?",
-            (_now(), pnl, int(position_id), int(user_id)),
+            "UPDATE paper_positions SET status='closed', closed_at=?, pnl_usdt=?, fee_usdt=? "
+            "WHERE id=? AND user_id=? AND status='open'",
+            (_now(), pnl, fee_open + fee_close, int(position_id), int(user_id)),
         )
-        balance_after = balance + notional + pnl
+        balance_after = balance + notional + gross - fee_close
 
     return {
         "id": int(position_id),
@@ -412,6 +446,13 @@ async def run_limit_check(fetcher=None) -> list[dict]:
     """
     fetcher = fetcher or _default_price
     orders = _all_open_orders()
+    # Аварийная остановка: новые позиции (исполнение buy-лимиток) не открываем;
+    # sell-лимитки закрывают позицию — риск только снижают, их исполняем.
+    try:
+        from agents.broker_agent import broker as _broker  # ленивый импорт: нет цикла
+        killed = _broker.is_killed()
+    except Exception:  # noqa: BLE001 — не можем проверить → считаем остановленным
+        killed = True
 
     prices: dict[str, float] = {}
     events: list[dict] = []
@@ -428,6 +469,8 @@ async def run_limit_check(fetcher=None) -> list[dict]:
         limit = float(o["limit_price"])
         side = o["side"]
 
+        if side == "buy" and price <= limit and killed:
+            continue
         if side == "buy" and price <= limit:
             pos = open_position(o["user_id"], symbol, "long", float(o["qty"]),
                                 limit, o["stop"], o["take"])

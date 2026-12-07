@@ -60,6 +60,45 @@ bash scripts/deploy.sh rollback <hash>  # вернуть конкретный к
 - Точка отката хранится в `data/backups/prev-commit`.
 - `.env`, ключи и режим брокера скрипт не трогает. Проверка версии: `https://DOMAIN/api/config` → поле `version`.
 
+## Шаг 7. Выкатка Phase 02 (безопасность и Safety Engine) — точная процедура
+
+Сейчас на проде `84d2766`. Phase 02 меняет поведение (вход по подписи Telegram, роли, лимиты),
+поэтому порядок важен. Все команды — на сервере, из папки проекта.
+
+**7.1. До деплоя — дописать в `.env` (значения выбирает владелец; секреты не трогаем):**
+```
+OWNER_TELEGRAM_IDS=<ваш Telegram id>          # свой id можно узнать у @userinfobot
+SAFETY_MAX_DAILY_LOSS_USDT=<дневной лимит убытка, USDT>
+SAFETY_MAX_POSITION_USDT=<макс. размер позиции, USDT>
+SAFETY_MAX_OPEN_POSITIONS=<макс. число открытых позиций>
+SAFETY_MAX_DATA_AGE_SEC=<макс. возраст котировки, сек; напр. 60–120>
+BOT_USERNAME=<имя бота без @>                   # для входа на сайте через Login Widget
+```
+Пока лимиты не заданы, Paper Trading **заблокирован** (это намеренно: без лимитов операции не выполняются).
+`BOT_TOKEN`, ключи Binance и `BROKER_MODE` не менять.
+
+**7.2. Деплой:** `bash scripts/deploy.sh` — бэкап БД, точка отката, сборка, `/healthz`, авто-откат при сбое.
+Скрипт заранее предупредит, каких переменных из 7.1 не хватает (значения не печатает).
+
+**7.3. Проверка после деплоя (5 минут):**
+1. `https://DOMAIN/api/config` → `version` начинается с нового git-хеша.
+2. `https://DOMAIN/api/paper/1` без входа → **401** (раньше отдавал данные).
+3. Сайт: сканер, график, сетап ①–⑧, Машина времени работают без входа.
+4. Mini App из Telegram: портфель открывается (вход автоматический по подписи Telegram).
+5. Бот: `/limits` показывает ваши лимиты; `/paperbuy BTCUSDT 0.001 <стоп> <тейк>` открывает позицию.
+6. С другого аккаунта Telegram: `/killswitch` и `/broker testnet` → «только владельцу».
+7. `docker compose logs --tail 100 bot | grep -i error` — без новых ошибок.
+
+**7.4. Откат:**
+- Автоматический — если `/healthz` не ответил за 90 с.
+- Ручной: `bash scripts/deploy.sh rollback` (вернёт `84d2766`) или `bash scripts/deploy.sh rollback 84d2766`.
+- База совместима в обе стороны: Phase 02 только **добавляет** таблицы (`auth_sessions`, `audit_log`,
+  `safety_rejections`, `safety_ops`) и столбцы `paper_positions.fee_rate/fee_usdt` со значением 0 по умолчанию;
+  старая версия их игнорирует. Восстанавливать бэкап БД при откате **не нужно** (иначе потеряются сделки,
+  сделанные после деплоя). Бэкап `data/backups/journal-<UTC>.db` — только на случай повреждения базы:
+  `docker compose stop bot && cp data/backups/journal-<UTC>.db data/journal.db && docker compose start bot`.
+- Новые переменные `.env` после отката можно не удалять — старая версия их не читает.
+
 ---
 
 ## Важное

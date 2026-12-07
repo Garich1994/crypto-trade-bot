@@ -18,7 +18,8 @@ def _load_dotenv() -> None:
     Читает строки вида KEY=VALUE, игнорирует пустые строки и комментарии.
     Уже существующие переменные окружения не перезатираются.
     """
-    if not _ENV_PATH.exists():
+    # Тесты/CI: секреты из .env не подгружаются вовсе (CRYPTOPILOT_NO_DOTENV=1).
+    if os.environ.get("CRYPTOPILOT_NO_DOTENV") == "1" or not _ENV_PATH.exists():
         return
     for raw in _ENV_PATH.read_text(encoding="utf-8").splitlines():
         line = raw.strip()

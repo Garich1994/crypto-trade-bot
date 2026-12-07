@@ -34,6 +34,15 @@ _RETRIES = 1     # один повтор после первой сетевой 
 
 # Кэш в памяти: ключ -> (expires_at_monotonic, data). Ключ не зависит от хоста.
 _cache: dict[tuple, tuple[float, Any]] = {}
+_CACHE_MAX = 3000  # записей; сверх — удаляем протухшие, затем самые старые
+
+
+def _prune_cache(now: float) -> None:
+    for k in [k for k, (exp, _) in _cache.items() if exp <= now]:
+        _cache.pop(k, None)
+    if len(_cache) > _CACHE_MAX:
+        for k, _ in sorted(_cache.items(), key=lambda kv: kv[1][0])[: len(_cache) - _CACHE_MAX]:
+            _cache.pop(k, None)
 
 
 class DataAgentError(Exception):
@@ -76,6 +85,8 @@ async def _request(hosts: Sequence[str], path: str, params: dict[str, Any]) -> A
                         body = await resp.json(content_type=None)
                         if resp.status == 200:
                             _cache[key] = (now + _CACHE_TTL, body)
+                            if len(_cache) > _CACHE_MAX:  # контроль памяти
+                                _prune_cache(now)
                             return body
                         msg = _extract_msg(body)
                         if resp.status == 400:

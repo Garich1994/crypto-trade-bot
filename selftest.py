@@ -20,6 +20,24 @@ for _stream in (sys.stdout, sys.stderr):
     except (AttributeError, ValueError):
         pass
 
+# Изоляция самопроверки (до импорта модулей проекта): без .env (боевые секреты не
+# читаются), своя временная БД, тестовый владелец и тестовые лимиты Safety Engine.
+# Всё — только в окружении этого процесса; боевая база и .env не затрагиваются.
+_SELFTEST_TMP = tempfile.mkdtemp(prefix="cp_selftest_")
+os.environ["CRYPTOPILOT_NO_DOTENV"] = "1"
+os.environ["CRYPTOPILOT_DB_PATH"] = os.path.join(_SELFTEST_TMP, "core.db")
+SELFTEST_OWNER = 900001
+os.environ["OWNER_TELEGRAM_IDS"] = str(SELFTEST_OWNER)
+os.environ.pop("ADMIN_TELEGRAM_IDS", None)
+os.environ.update({
+    "SAFETY_MAX_DAILY_LOSS_USDT": "300",
+    "SAFETY_MAX_POSITION_USDT": "5000",
+    "SAFETY_MAX_OPEN_POSITIONS": "5",
+    "SAFETY_MAX_DATA_AGE_SEC": "120",
+    "SAFETY_EXCHANGE_EQUITY_USDT": "10000",
+})
+os.environ.setdefault("BOT_TOKEN", "123456:SELFTEST-not-a-real-token")
+
 from agents.alerts_agent import (
     add_alert,
     evaluate_condition,
@@ -845,6 +863,32 @@ def _check_charts(errors: list[str]) -> None:
         print(f"  {OK} оба PNG созданы (размер > 0), подписи нейтральны")
 
 
+def _signed_init_data(uid: int) -> str:
+    """initData, подписанный так же, как Telegram (токен — из окружения процесса)."""
+    import hashlib
+    import hmac as _hmac
+    import json as _json
+    import time as _t
+    from urllib.parse import urlencode
+    from core.config import require_bot_token
+    fields = {"auth_date": str(int(_t.time())), "query_id": "AAEselftest",
+              "user": _json.dumps({"id": uid, "first_name": "Selftest"}, separators=(",", ":"))}
+    dcs = "\n".join(f"{k}={fields[k]}" for k in sorted(fields))
+    secret = _hmac.new(b"WebAppData", require_bot_token().encode(), hashlib.sha256).digest()
+    fields["hash"] = _hmac.new(secret, dcs.encode(), hashlib.sha256).hexdigest()
+    return urlencode(fields)
+
+
+async def _login(client, uid: int) -> str:
+    """Вход через /api/auth/webapp; cookie сессии остаётся в клиенте."""
+    r = await client.post("/api/auth/webapp", json={"init_data": _signed_init_data(uid)},
+                          headers={"X-CP-Request": "1"})
+    d = await r.json()
+    if r.status != 200 or not d.get("token"):
+        raise RuntimeError(f"вход не удался: {r.status} {d}")
+    return d["token"]
+
+
 async def _check_miniapp(errors: list[str]) -> None:
     """Mini App: сервер стартует, все /api/* отвечают 200 с валидным JSON (мок-данные)."""
     print("\n— Проверяю Mini App (сервер + /api/*) …")
@@ -904,8 +948,18 @@ async def _check_miniapp(errors: list[str]) -> None:
         if r.status != 200:
             errors.append(f"miniapp: / вернул {r.status}")
 
+        # Личные данные без входа — 401, чужой id — 403 (изоляция пользователей).
+        for ep in ("/api/journal/1", "/api/paper/1", "/api/me/paper"):
+            if (await client.get(ep)).status != 401:
+                errors.append(f"miniapp: {ep} без входа не вернул 401")
+        await _login(client, 2)
+        if (await client.get("/api/paper/1")).status != 403:
+            errors.append("miniapp: чужой /api/paper/1 не вернул 403")
+        await _login(client, 1)
+
         endpoints = ["/api/market", "/api/brief", "/api/whales",
-                     "/api/journal/1", "/api/paper/1"]
+                     "/api/journal/1", "/api/paper/1", "/api/me", "/api/me/paper",
+                     "/api/me/journal"]
         for ep in endpoints:
             resp = await client.get(ep)
             if resp.status != 200:
@@ -1007,15 +1061,33 @@ async def _check_deploy(errors: list[str]) -> None:
         print(f"  {OK} /healthz=200 {{ok:true}}; деплой-файлы валидны; compose — {compose_checked}")
 
 
+async def _fresh_quote(symbol):
+    """Котировка для Safety Engine без сети: (цена, время сейчас)."""
+    import time as _t
+    return 80000.0, _t.time()
+
+
+def _use_db(path: str) -> None:
+    """Одна временная БД для брокера, paper и core (safety/audit)."""
+    from core.db import CORE_DB
+    broker.set_db_path(path)
+    set_paper_db(path)
+    CORE_DB.set_path(path)
+    from agents.safety_agent import engine as _se
+    _se._user_locks.clear()
+
+
 async def _check_broker(errors: list[str]) -> None:
-    """Брокер на моках биржи: paper как раньше, подпись, live-гейты, killswitch."""
+    """Брокер на моках: paper через Safety Engine, права владельца, live-гейты, killswitch."""
     print("\n— Проверяю Брокер (моки биржи) …")
     import hashlib
     import hmac as _hmac
+    from agents.safety_agent import engine as se
 
     before = len(errors)
     tmp_dir = tempfile.mkdtemp(prefix="broker_selftest_")
     uid = 111
+    owner = SELFTEST_OWNER
 
     # Снимем возможные env от прошлых прогонов.
     for k in ("BROKER_MODE", "BINANCE_API_KEY", "BINANCE_API_SECRET",
@@ -1023,22 +1095,38 @@ async def _check_broker(errors: list[str]) -> None:
         os.environ.pop(k, None)
 
     saved_price = broker.get_ticker_24h
+    saved_fetcher = se._default_fetcher
 
     async def fake_ticker(symbol):
         return {"lastPrice": "80000"}
 
     try:
-        broker.set_db_path(f"{tmp_dir}/broker.db")
-        set_paper_db(f"{tmp_dir}/broker.db")
+        _use_db(f"{tmp_dir}/broker.db")
         broker.get_ticker_24h = fake_ticker
+        se._default_fetcher = _fresh_quote
 
-        # 1) paper как раньше: ордер открывает виртуальную позицию, баланс падает.
-        broker.set_mode("paper")
-        res = await broker.place_order(uid, "BTCUSDT", "buy", 0.01)
+        # 0) Обычный пользователь не управляет брокером и killswitch.
+        for fn, what in ((lambda: broker.set_mode("testnet", actor_id=uid), "set_mode"),
+                         (lambda: broker.engage_killswitch(actor_id=uid), "killswitch")):
+            try:
+                fn()
+                errors.append(f"broker: пользователь выполнил {what} (должен быть отказ)")
+            except broker.BrokerPermissionError:
+                pass
+        if broker.is_killed() or broker.current_mode() != "paper":
+            errors.append("broker: состояние изменилось после отказа в правах")
+
+        # 1) paper: ордер идёт через Safety Engine (цена сервера, комиссия), баланс падает.
+        broker.set_mode("paper", actor_id=owner)
+        res = await broker.place_order(uid, "BTCUSDT", "buy", 0.01, 79000, 82000)
         if res["status"] != "executed" or res["mode"] != "paper":
             errors.append(f"broker: paper-ордер не исполнился ({res})")
-        if abs(get_balance(uid) - 9200.0) > 1e-9:
+        if abs(get_balance(uid) - (10000.0 - 800.0 - 0.8)) > 1e-6:
             errors.append(f"broker: paper-баланс не уменьшился ({get_balance(uid)})")
+        # paper без стопа — Safety Engine блокирует (риск не ограничен).
+        res_nostop = await broker.place_order(uid, "BTCUSDT", "buy", 0.02)
+        if res_nostop.get("code") != se.STOP_REQUIRED:
+            errors.append(f"broker: paper без стопа не заблокирован ({res_nostop})")
 
         # 2) Подпись testnet без сети: HMAC SHA256 совпадает с эталоном.
         sig = broker._sign("symbol=BTCUSDT&side=BUY&type=MARKET&quantity=0.01", "secret123")
@@ -1048,47 +1136,54 @@ async def _check_broker(errors: list[str]) -> None:
         if sig != expected:
             errors.append("broker: подпись HMAC неверна")
 
-        # 3) live недоступен без BROKER_MODE=live.
+        # 3) live недоступен без BROKER_MODE=live (даже владельцу командой).
         if broker.current_mode() == "live":
             errors.append("broker: live активен без BROKER_MODE=live")
         try:
-            broker.set_mode("live")
+            broker.set_mode("live", actor_id=owner)
             errors.append("broker: set_mode('live') не отклонён")
         except Exception:
             pass
 
-        # 4) live без тапа подтверждения — ордер НЕ создаётся (нет сети/исполнения).
+        # 4) live (фейковые ключи, без сети): обычному пользователю — отказ; владельцу —
+        #    только needs_confirmation (ордер не создаётся без тапа).
         os.environ["BROKER_MODE"] = "live"
         os.environ["BINANCE_API_KEY"] = "k"
         os.environ["BINANCE_API_SECRET"] = "s"
-        res_live = await broker.place_order(uid, "BTCUSDT", "buy", 0.01, 79000, 82000)
+        try:
+            await broker.place_order(uid, "BTCUSDT", "buy", 0.01, 79000, 82000)
+            errors.append("broker: live-ордер от обычного пользователя не отклонён")
+        except broker.BrokerPermissionError:
+            pass
+        res_live = await broker.place_order(owner, "BTCUSDT", "buy", 0.01, 79000, 82000)
         if res_live["status"] != "needs_confirmation":
             errors.append(f"broker: live-ордер ушёл без подтверждения ({res_live})")
 
-        # риск-гейт: live без стопа → BLOCK.
-        res_ns = await broker.place_order(uid, "BTCUSDT", "buy", 0.01)
-        if res_ns["status"] != "blocked" or "стоп" not in res_ns.get("reason", ""):
+        # live без стопа → BLOCK.
+        res_ns = await broker.place_order(owner, "BTCUSDT", "buy", 0.01)
+        if res_ns["status"] != "blocked" or "стоп" not in res_ns.get("reason", "").lower():
             errors.append(f"broker: live без стопа не заблокирован ({res_ns})")
 
-        # 5) killswitch блокирует.
-        broker.engage_killswitch()
-        res_ks = await broker.place_order(uid, "BTCUSDT", "buy", 0.01, 79000, 82000)
-        if res_ks["status"] != "blocked" or "killswitch" not in res_ks.get("reason", ""):
-            errors.append(f"broker: killswitch не заблокировал ({res_ks})")
-        # paper при killswitch всё ещё работает.
-        broker_mode_env = os.environ.pop("BROKER_MODE", None)
-        broker.set_mode("paper")
-        res_paper2 = await broker.place_order(uid, "BTCUSDT", "buy", 0.01)
-        if res_paper2["status"] != "executed":
-            errors.append("broker: paper заблокирован killswitch'ем (не должен)")
+        # 5) killswitch (только владелец) блокирует всё, включая paper.
+        broker.engage_killswitch(actor_id=owner)
+        res_ks = await broker.place_order(owner, "BTCUSDT", "buy", 0.01, 79000, 82000)
+        if res_ks["status"] != "blocked" or res_ks.get("code") != se.KILLSWITCH:
+            errors.append(f"broker: killswitch не заблокировал live ({res_ks})")
+        os.environ.pop("BROKER_MODE", None)
+        broker.set_mode("paper", actor_id=owner)
+        res_paper2 = await broker.place_order(uid, "BTCUSDT", "buy", 0.011, 79000, 82000)
+        if res_paper2.get("code") != se.KILLSWITCH:
+            errors.append(f"broker: paper не заблокирован аварийной остановкой ({res_paper2})")
     finally:
         broker.get_ticker_24h = saved_price
+        se._default_fetcher = saved_fetcher
         for k in ("BROKER_MODE", "BINANCE_API_KEY", "BINANCE_API_SECRET"):
             os.environ.pop(k, None)
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
     if len(errors) == before:
-        print(f"  {OK} paper ок, подпись верна, live без тапа/стопа не уходит, killswitch блокирует")
+        print(f"  {OK} права владельца, paper через Safety Engine, подпись верна, "
+              "live без тапа/стопа не уходит, killswitch блокирует всё")
 
 
 async def _check_limit_orders(errors: list[str]) -> None:
@@ -1115,11 +1210,10 @@ async def _check_limit_orders(errors: list[str]) -> None:
         return f
 
     try:
-        broker.set_db_path(f"{tmp_dir}/limit.db")
-        set_paper_db(f"{tmp_dir}/limit.db")
+        _use_db(f"{tmp_dir}/limit.db")
         broker.get_ticker_24h = fake_ticker
         broker._validate_lot = fake_validate
-        broker.set_mode("paper")
+        broker.set_mode("paper", actor_id=SELFTEST_OWNER)
 
         # Позитив: лимитная покупка ниже рынка.
         res = await broker.place_limit_order(uid, "BTCUSDT", "buy", 0.01, 78000, 76000, 82000)
@@ -1160,10 +1254,16 @@ async def _check_limit_orders(errors: list[str]) -> None:
         os.environ["BROKER_MODE"] = "live"
         os.environ["BINANCE_API_KEY"] = "k"
         os.environ["BINANCE_API_SECRET"] = "s"
-        res_ns = await broker.place_limit_order(uid, "BTCUSDT", "buy", 0.01, 78000)
-        if res_ns["status"] != "blocked" or "стоп" not in res_ns.get("reason", ""):
+        try:
+            await broker.place_limit_order(uid, "BTCUSDT", "buy", 0.01, 78000, 76000, 82000)
+            errors.append("limit live: ордер обычного пользователя не отклонён")
+        except broker.BrokerPermissionError:
+            pass
+        owner = SELFTEST_OWNER
+        res_ns = await broker.place_limit_order(owner, "BTCUSDT", "buy", 0.01, 78000)
+        if res_ns["status"] != "blocked" or "стоп" not in res_ns.get("reason", "").lower():
             errors.append(f"limit live: без стопа не заблокирован ({res_ns})")
-        res_live = await broker.place_limit_order(uid, "BTCUSDT", "buy", 0.01, 78000, 76000, 82000)
+        res_live = await broker.place_limit_order(owner, "BTCUSDT", "buy", 0.01, 78000, 76000, 82000)
         if res_live["status"] != "needs_confirmation":
             errors.append(f"limit live: ордер выставлен без подтверждения ({res_live})")
     finally:
@@ -1416,6 +1516,7 @@ async def _check_detail_apis(errors: list[str]) -> None:
     try:
         client = TestClient(TestServer(miniapp_server.create_app()))
         await client.start_server()
+        await _login(client, 1)
         eps = [
             "/api/entry?symbol=BTCUSDT&side=long",
             "/api/exit?symbol=BTCUSDT&side=long&entry=80000",
@@ -1457,17 +1558,33 @@ async def _check_detail_apis(errors: list[str]) -> None:
         if not (0 <= mc.get("target_first_pct", -1) <= 100) or "verdict" not in mc:
             errors.append("api: timemachine mc без корректных долей/вердикта")
 
-        # Билет (paper) создаётся ТОЛЬКО через POST /api/paper/{uid}/open.
-        pr = await client.post("/api/paper/1/open", json={
-            "symbol": "BTCUSDT", "side": "long", "qty": 0.01,
-            "entry": 80000, "stop": 78000, "take": 83000})
-        pd = await pr.json()
-        if pr.status != 200 or not pd.get("ok") or "position" not in pd:
-            errors.append(f"api: paper/open не создал позицию ({pd})")
-        # Без обязательных полей — честная ошибка, не падение.
-        bad = await (await client.post("/api/paper/1/open", json={"symbol": "BTCUSDT"})).json()
-        if bad.get("ok"):
-            errors.append("api: paper/open принял билет без qty/entry")
+        # Билет (paper): только от имени вошедшего, через Safety Engine, с CSRF-заголовком.
+        from agents.safety_agent import engine as _se
+        saved_fetcher = _se._default_fetcher
+        _se._default_fetcher = _fresh_quote
+        try:
+            ticket = {"symbol": "BTCUSDT", "side": "long", "qty": 0.01,
+                      "entry": 80000, "stop": 78000, "take": 83000}
+            no_csrf = await client.post("/api/me/paper/open", json=ticket)
+            if no_csrf.status != 403:
+                errors.append(f"api: билет без CSRF-заголовка не отклонён ({no_csrf.status})")
+            pr = await client.post("/api/me/paper/open", json=ticket,
+                                   headers={"X-CP-Request": "1"})
+            pd = await pr.json()
+            if pr.status != 200 or not pd.get("ok") or "position" not in pd:
+                errors.append(f"api: me/paper/open не создал позицию ({pd})")
+            # Старый адрес — только свой id.
+            pr2 = await client.post("/api/paper/2/open", json=ticket,
+                                    headers={"X-CP-Request": "1"})
+            if pr2.status != 403:
+                errors.append(f"api: билет на чужой id не отклонён ({pr2.status})")
+            # Без обязательных полей — честная ошибка, не падение.
+            bad = await (await client.post("/api/me/paper/open", json={"symbol": "BTCUSDT"},
+                                           headers={"X-CP-Request": "1"})).json()
+            if bad.get("ok"):
+                errors.append("api: paper/open принял билет без qty/entry")
+        finally:
+            _se._default_fetcher = saved_fetcher
     except Exception as exc:  # noqa: BLE001
         errors.append(f"api detail: сервер упал — {exc!r}")
     finally:
@@ -1715,13 +1832,15 @@ async def _check_paper_limit_no_network(errors: list[str]) -> None:
         return f
 
     try:
-        broker.set_db_path(f"{tmp_dir}/pn.db")
-        set_paper_db(f"{tmp_dir}/pn.db")
+        _use_db(f"{tmp_dir}/pn.db")
         broker.get_ticker_24h = fake_ticker
+        from agents.safety_agent import engine as _se
+        _saved_fetcher = _se._default_fetcher
+        _se._default_fetcher = _fresh_quote
         # Любой заход в exchangeInfo/LOT_SIZE в paper → провал теста.
         broker._get_lot_size = boom
         broker._validate_lot = boom
-        broker.set_mode("paper")
+        broker.set_mode("paper", actor_id=SELFTEST_OWNER)
 
         # buylimit paper — должен выставиться без сети.
         rb = await broker.place_limit_order(uid, "BTCUSDT", "buy", 0.01, 78000, 76000, 82000)
@@ -1729,7 +1848,7 @@ async def _check_paper_limit_no_network(errors: list[str]) -> None:
             errors.append(f"paper buylimit не выставлен ({rb})")
 
         # открыть лонг (маркет), чтобы было что продать selllimit'ом.
-        await broker.place_order(uid, "BTCUSDT", "buy", 0.02)
+        await broker.place_order(uid, "BTCUSDT", "buy", 0.02, 79000, 82000)
         # selllimit paper — тоже без сети.
         rs = await broker.place_limit_order(uid, "BTCUSDT", "sell", 0.01, 85000, 86000, 84000)
         if rs["status"] != "placed":
@@ -1744,6 +1863,10 @@ async def _check_paper_limit_no_network(errors: list[str]) -> None:
     except AssertionError as exc:
         errors.append(f"paper: {exc}")
     finally:
+        try:
+            _se._default_fetcher = _saved_fetcher
+        except NameError:
+            pass
         broker.get_ticker_24h = saved_ticker
         broker._get_lot_size = saved_lot
         broker._validate_lot = saved_validate

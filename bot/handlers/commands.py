@@ -40,6 +40,8 @@ from agents.broker_agent import (
     status as broker_status,
 )
 from agents.broker_agent import engage_killswitch
+from agents import safety_agent as safety
+from core import roles
 from agents.budget_agent import BudgetError, calc_position
 from agents.chart_agent import plot_analysis, plot_backtest
 from agents.coordinator_agent import (
@@ -134,7 +136,7 @@ HELP_TEXT = (
     "   пример: /watch BTCUSDT price_above 81000\n"
     "• /watches — активные подписки, /unwatch id — отменить\n"
     "• /paper — виртуальный портфель и позиции\n"
-    "• /paperbuy BTCUSDT 0.01 [стоп] [тейк] — открыть виртуальный лонг по рынку\n"
+    "• /paperbuy BTCUSDT 0.01 стоп [тейк] — открыть виртуальный лонг по рынку (стоп обязателен)\n"
     "• /papersell BTCUSDT 0.01 [стоп] [тейк] — открыть виртуальный шорт\n"
     "• /paperclose id — закрыть виртуальную позицию по рынку\n"
     "• /paperreset ДА — сбросить виртуальный портфель к 10 000\n"
@@ -145,11 +147,12 @@ HELP_TEXT = (
     "• /autobrief on [часы] | off — авторассылка брифа каждые N часов (по умолчанию 4)\n"
     "• /autopush on [часы] | off | status — автопуш сильных наблюдений (по умолчанию выкл)\n"
     "• /dashboard — ссылка на веб-дашборд (демо на этом ПК)\n"
-    "• /broker — режим исполнения (paper/testnet/live); /broker testnet|paper — переключить\n"
+    "• /broker — режим исполнения (только владелец); /broker testnet|paper — переключить\n"
     "• /buy ПАРА объём [стоп] [тейк] · /sell … — маркет-ордер (в live — с подтверждением)\n"
     "• /buylimit ПАРА объём цена стоп [тейк] · /selllimit … — лимитный ордер\n"
     "• /orders — открытые лимитные ордера · /cancelorder id [ПАРА] — отмена\n"
-    "• /killswitch — мгновенно заблокировать testnet/live\n\n"
+    "• /killswitch — аварийная остановка (только владелец)\n"
+    "• /limits — лимиты Safety Engine; /rejections — мои отклонённые операции\n\n"
     "ℹ️ Сторож (подписки) работает только пока запущен этот бот.\n"
     "🧪 Paper-режим строго виртуальный: без ключей биржи и без реальных ордеров.\n\n"
     f"{DISCLAIMER}"
@@ -188,6 +191,13 @@ def _miniapp_keyboard() -> InlineKeyboardMarkup | None:
 
 def _user_id(message: Message) -> int:
     return message.from_user.id if message.from_user else 0
+
+
+def _op_key(message: Message) -> str:
+    """Ключ идемпотентности: одно сообщение Telegram = одна операция (повторная
+    доставка апдейта или двойная обработка не создаст вторую сделку)."""
+    chat = message.chat.id if message.chat else 0
+    return f"tg:{chat}:{message.message_id}"
 
 
 async def _send_and_cleanup(message: Message, path: str) -> None:
@@ -651,8 +661,9 @@ async def _paper_open(message: Message, command: CommandObject, side: str) -> No
     args = (command.args or "").split()
     if len(args) < 2:
         await message.answer(
-            f"Формат: /{'paperbuy' if side == 'long' else 'papersell'} ПАРА объём [стоп] [тейк]\n"
-            f"Пример: /{'paperbuy' if side == 'long' else 'papersell'} BTCUSDT 0.01"
+            f"Формат: /{'paperbuy' if side == 'long' else 'papersell'} ПАРА объём стоп [тейк]\n"
+            f"Пример: /{'paperbuy' if side == 'long' else 'papersell'} BTCUSDT 0.01 "
+            f"{'78000 84000' if side == 'long' else '82000 76000'}"
         )
         return
 
@@ -665,19 +676,14 @@ async def _paper_open(message: Message, command: CommandObject, side: str) -> No
         await message.answer("Объём, стоп и тейк должны быть числами.")
         return
 
-    try:
-        ticker = await get_ticker_24h(symbol)
-        price = float(ticker["lastPrice"])
-        pos = open_position(_user_id(message), symbol, side, qty, price, stop, take)
-    except (PaperError, DataAgentError) as exc:
-        await message.answer(f"Не получилось: {exc}")
+    # Все проверки (killswitch, лимиты, свежесть котировки, риск, дубли) — Safety Engine.
+    res = await safety.open_paper_position(
+        _user_id(message), symbol, side, qty, stop, take,
+        channel="telegram", idempotency_key=_op_key(message))
+    if not res.get("ok"):
+        await message.answer(f"⛔ Не открыто ({res.get('code')}): {res.get('reason')}")
         return
-    except Exception:
-        logger.exception("Непредвиденная ошибка в /paperbuy|/papersell")
-        await message.answer("Произошла внутренняя ошибка. Попробуй позже.")
-        return
-
-    await message.answer(format_paper_opened(pos))
+    await message.answer(format_paper_opened(res["position"]))
 
 
 @router.message(Command("paperbuy"))
@@ -805,9 +811,12 @@ _MODE_RU = {"paper": "🧪 paper (виртуально)",
 @router.message(Command("broker"))
 async def cmd_broker(message: Message, command: CommandObject) -> None:
     arg = (command.args or "").strip().lower()
+    if not roles.can(_user_id(message), "broker.manage"):
+        await message.answer("⛔ Управление брокером доступно только владельцу платформы.")
+        return
     if arg in ("paper", "testnet"):
         try:
-            broker_set_mode(arg)
+            broker_set_mode(arg, actor_id=_user_id(message))
         except BrokerError as exc:
             await message.answer(f"Не получилось: {exc}")
             return
@@ -848,7 +857,8 @@ async def _broker_order(message: Message, command: CommandObject, side: str) -> 
         return
 
     try:
-        res = await place_order(_user_id(message), symbol, side, qty, stop, take)
+        res = await place_order(_user_id(message), symbol, side, qty, stop, take,
+                                idempotency_key=_op_key(message))
     except (BrokerError, DataAgentError) as exc:
         await message.answer(f"Не получилось: {exc}")
         return
@@ -890,9 +900,13 @@ async def cmd_sell(message: Message, command: CommandObject) -> None:
 
 @router.message(Command("killswitch"))
 async def cmd_killswitch(message: Message) -> None:
-    engage_killswitch()
+    try:
+        engage_killswitch(actor_id=_user_id(message))
+    except BrokerError as exc:
+        await message.answer(str(exc))
+        return
     await message.answer(
-        "🔒 Killswitch активирован. Режимы testnet и live заблокированы.\n"
+        "🔒 Killswitch активирован. testnet, live и новые paper-позиции заблокированы.\n"
         "Разблокировка — вручную в .env (BROKER_KILLSWITCH_RESET=1) и перезапуск бота."
     )
 
@@ -1264,3 +1278,42 @@ async def cmd_skeptic(message: Message, command: CommandObject) -> None:
         return
 
     await message.answer(format_skeptic(result))
+
+
+@router.message(Command("limits"))
+async def cmd_limits(message: Message) -> None:
+    """Лимиты Safety Engine (без секретов). Пустой лимит = операции заблокированы."""
+    st = safety.limits_status()
+    def v(x, unit=""):
+        return "не задан ⛔" if x is None else f"{x}{unit}"
+    lines = [
+        "🛡 Safety Engine — лимиты",
+        f"Дневной убыток: {v(st['max_daily_loss_usdt'], ' USDT')} (сутки UTC)",
+        f"Макс. позиция: {v(st['max_position_usdt'], ' USDT')}",
+        f"Макс. открытых позиций: {v(st['max_open_positions'])}",
+        f"Макс. возраст котировки: {v(st['max_data_age_sec'], ' с')}",
+        f"Риск на сделку: {st['max_risk_per_trade_pct']}% · совокупный: {st['max_total_risk_pct']}%",
+        f"Мин. R:R: {st['min_rr']} · комиссия: {st['fee_rate'] * 100:.2f}%/сторона",
+    ]
+    if st["missing"]:
+        lines.append("\nНовые позиции заблокированы, пока владелец не задаст: "
+                     + ", ".join(st["missing"]))
+    await message.answer("\n".join(lines))
+
+
+@router.message(Command("rejections"))
+async def cmd_rejections(message: Message) -> None:
+    """Последние отклонённые операции: свои — любому; все — владельцу/админу (/rejections all)."""
+    uid = _user_id(message)
+    want_all = (message.text or "").strip().lower().endswith(" all")
+    if want_all and not roles.can(uid, "safety.read"):
+        await message.answer("⛔ Журнал всех отклонений доступен только владельцу/админу.")
+        return
+    rows = safety.rejections(None if want_all else uid, limit=10)
+    if not rows:
+        await message.answer("Отклонённых операций нет.")
+        return
+    lines = ["🛡 Отклонённые операции (последние 10):"]
+    for r in rows:
+        lines.append(f"{r['ts'][:19]}Z · {r['symbol'] or '—'} · {r['code']}: {r['reason']}")
+    await message.answer("\n".join(lines))

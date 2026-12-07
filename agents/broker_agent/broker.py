@@ -6,11 +6,16 @@
 - live включается только явной строкой BROKER_MODE=live в .env; командой — нельзя.
 - Каждый live-ордер: риск-гейт PASS + подтверждение пользователя тапом кнопки.
   Без тапа ордер не уходит. Полной автоторговли НЕТ.
-- Дневной лимит убытка: при превышении live блокируется до следующего дня.
-- killswitch мгновенно блокирует live и testnet; разблокировка — вручную в .env.
+- Дневной лимит убытка: при превышении (или если лимит НЕ задан) live блокируется.
+- killswitch мгновенно блокирует live, testnet и новые paper-позиции;
+  разблокировка — вручную в .env.
+- Роли (core.roles): смена режима, killswitch и любые ордера testnet/live — только
+  владелец (OWNER_TELEGRAM_IDS). paper — любой авторизованный, через Safety Engine.
 - Маркет-ордера. Лимитные — следующим шагом.
 """
 from __future__ import annotations
+
+from core.db import connect as _db_connect, default_db_path
 
 import hashlib
 import hmac
@@ -32,9 +37,12 @@ from agents.paper_agent import (
     open_limit_orders as paper_open_limit_orders,
     open_position as paper_open,
 )
+from agents import safety_agent as safety
+from core import roles
+from core.audit import audit
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
-_DEFAULT_DB = _PROJECT_ROOT / "data" / "journal.db"
+_DEFAULT_DB = default_db_path()  # data/journal.db или CRYPTOPILOT_DB_PATH
 _db_path: Path = _DEFAULT_DB
 
 TESTNET_BASE = "https://testnet.binance.vision"
@@ -50,6 +58,23 @@ class BrokerError(Exception):
     """Понятная наружу ошибка брокера."""
 
 
+class BrokerPermissionError(BrokerError):
+    """Действие брокера запрещено для роли пользователя."""
+
+
+def _require(actor_id, permission: str, action: str, channel: str = "telegram") -> None:
+    """Серверная проверка роли. Отказ — в аудит и понятная ошибка."""
+    if not roles.can(actor_id, permission):
+        audit("access.denied", actor_id=actor_id, channel=channel, target=action,
+              result="denied", details={"permission": permission})
+        if not roles.owner_configured() and permission in roles.PERMISSIONS \
+                and roles.PERMISSIONS[permission] == frozenset({roles.OWNER}):
+            raise BrokerPermissionError(
+                "⛔ Действие доступно только владельцу, а владелец не настроен "
+                "(OWNER_TELEGRAM_IDS в .env).")
+        raise BrokerPermissionError("⛔ Действие доступно только владельцу платформы.")
+
+
 def set_db_path(path) -> None:
     global _db_path
     _db_path = Path(path)
@@ -57,7 +82,7 @@ def set_db_path(path) -> None:
 
 def _connect() -> sqlite3.Connection:
     _db_path.parent.mkdir(parents=True, exist_ok=True)
-    con = sqlite3.connect(_db_path)
+    con = _db_connect(_db_path)
     con.execute(
         "CREATE TABLE IF NOT EXISTS broker_state (key TEXT PRIMARY KEY, value TEXT)"
     )
@@ -95,21 +120,26 @@ def current_mode() -> str:
     return stored if stored in _RUNTIME_MODES else "paper"
 
 
-def set_mode(mode: str) -> str:
-    """Переключить режим. live командой недоступен — только через .env."""
+def set_mode(mode: str, actor_id: int | None = None) -> str:
+    """Переключить режим (только владелец). live командой недоступен — только через .env."""
+    _require(actor_id, "broker.manage", "broker.set_mode")
     m = str(mode).strip().lower()
     if m == "live":
         raise BrokerError("Режим live включается только строкой BROKER_MODE=live в .env.")
     if m not in _RUNTIME_MODES:
         raise BrokerError("Доступные режимы: paper, testnet (live — через .env).")
     _set_state("mode", m)
+    audit("broker.set_mode", actor_id=actor_id, channel="telegram", target=m)
     return m
 
 
 # ---------------------------------------------------------------- killswitch
 
-def engage_killswitch() -> None:
+def engage_killswitch(actor_id: int | None = None) -> None:
+    """Аварийная остановка — только владелец (несанкционированный killswitch запрещён)."""
+    _require(actor_id, "killswitch.engage", "killswitch.engage")
     _set_state("killswitch", "on")
+    audit("killswitch.engage", actor_id=actor_id, channel="telegram", result="on")
 
 
 def is_killed() -> bool:
@@ -124,6 +154,7 @@ def reset_killswitch_if_env() -> bool:
     if os.environ.get("BROKER_KILLSWITCH_RESET", "").strip() in ("1", "yes", "true"):
         if is_killed():
             _set_state("killswitch", "off")
+            audit("killswitch.reset", channel="env", result="off")
             return True
     return False
 
@@ -142,11 +173,9 @@ def record_live_loss(user_id: int, amount_usdt: float) -> None:
 
 
 def _daily_loss_exceeded(user_id: int) -> bool:
-    limit = float(os.environ.get("BROKER_MAX_DAILY_LOSS_USDT", "0") or "0")
-    if limit <= 0:
-        return False  # лимит выключен, если не задан
-    loss = float(_get_state(f"loss:{int(user_id)}:{_today()}", "0") or "0")
-    return loss >= limit
+    """Исправлено (Phase 02): лимит не задан → блок (fail-closed); убыток считается
+    из учёта брокера и закрытых сделок журнала testnet/live за сутки UTC."""
+    return safety.daily_loss_exceeded(user_id)
 
 
 # ---------------------------------------------------------------- ключи/подпись
@@ -254,11 +283,15 @@ async def place_order(
     qty: float,
     stop: float | None = None,
     take: float | None = None,
+    *,
+    channel: str = "telegram",
+    idempotency_key: str | None = None,
 ) -> dict:
     """Подготовить/исполнить ордер по текущему режиму.
 
-    paper → виртуально (как раньше); testnet → подписанный ордер (фейк-деньги);
-    live → требует риск-гейт PASS + подтверждение тапом (возвращает needs_confirmation).
+    paper → виртуально через Safety Engine; testnet → только владелец + Safety Engine
+    + подписанный ордер (фейк-деньги); live → только владелец + Safety Engine +
+    риск-гейт PASS + подтверждение тапом (возвращает needs_confirmation).
     """
     symbol = symbol.upper().strip()
     side = side.strip().lower()
@@ -273,15 +306,25 @@ async def place_order(
 
     mode = current_mode()
 
-    # --- paper: виртуальный портфель, без изменений ---
+    # --- paper: виртуальный портфель через Safety Engine ---
     if mode == "paper":
-        price = await _price(symbol)
         pos_side = "long" if side == "buy" else "short"
-        pos = paper_open(user_id, symbol, pos_side, qty, price, stop, take)
+        res = await safety.open_paper_position(
+            user_id, symbol, pos_side, qty, stop, take, channel=channel,
+            idempotency_key=idempotency_key)
+        if not res.get("ok"):
+            return {"status": "blocked", "code": res.get("code"),
+                    "reason": f"Safety Engine: {res.get('reason')}"}
         return {"status": "executed", "mode": "paper", "symbol": symbol,
-                "side": side, "qty": qty, "price": price, "position": pos}
+                "side": side, "qty": qty, "price": res["price"], "position": res["position"]}
 
-    # --- testnet / live ---
+    # --- testnet / live: ключи владельца → только владелец ---
+    _require(user_id, "broker.exchange", f"order.{mode}", channel)
+    chk = await safety.check_exchange_order(user_id, symbol, side, qty, stop, take,
+                                            channel=channel)
+    if not chk.get("ok"):
+        return {"status": "blocked", "code": chk.get("code"),
+                "reason": f"Safety Engine: {chk.get('reason')}"}
     if is_killed():
         return {"status": "blocked",
                 "reason": "killswitch активен — разблокировка вручную в .env "
@@ -326,6 +369,7 @@ async def place_order(
 
 async def confirm_order(user_id: int, token: str) -> dict:
     """Исполнить ранее подготовленный live-ордер по токену подтверждения."""
+    _require(user_id, "broker.exchange", "order.confirm")
     pend = _pending.get(token)
     if pend is None or pend["user_id"] != int(user_id):
         return {"status": "blocked", "reason": "подтверждение не найдено или устарело."}
@@ -340,8 +384,13 @@ async def confirm_order(user_id: int, token: str) -> dict:
     if is_killed():
         _pending.pop(token, None)
         return {"status": "blocked", "reason": "killswitch активен."}
+    if _daily_loss_exceeded(user_id):
+        _pending.pop(token, None)
+        return {"status": "blocked", "reason": "дневной лимит убытка (или он не настроен)."}
 
     _pending.pop(token, None)
+    audit("order.confirm", actor_id=user_id, target=pend["symbol"],
+          details={"side": pend["side"], "qty": pend["qty"], "kind": pend.get("kind")})
 
     if pend.get("kind") == "limit":
         order = await _place_limit_signed(
@@ -455,12 +504,19 @@ async def place_limit_order(
             raise BrokerError("Стоп должен быть больше нуля.")
         if take is not None and float(take) <= 0:
             raise BrokerError("Тейк должен быть больше нуля.")
+        if side == "buy":  # продажа закрывает имеющийся лонг — риск только снижает
+            chk = safety.check_paper_limit_order(user_id, symbol, side, qty, price, stop,
+                                                 take, channel="telegram")
+            if not chk.get("ok"):
+                return {"status": "blocked", "code": chk.get("code"),
+                        "reason": f"Safety Engine: {chk.get('reason')}"}
         order = paper_add_limit(user_id, symbol, side, qty, price, stop, take)
         return {"status": "placed", "mode": "paper", "order_type": "limit",
                 "symbol": symbol, "side": side, "qty": qty, "limit_price": price,
                 "amount": qty * price, "orderId": order["orderId"]}
 
-    # testnet / live
+    # testnet / live — только владелец
+    _require(user_id, "broker.exchange", f"limit.{mode}")
     if is_killed():
         return {"status": "blocked",
                 "reason": "killswitch активен — разблокировка вручную в .env."}
@@ -508,6 +564,7 @@ async def list_orders(user_id: int) -> dict:
         orders = [{"orderId": r["id"], "symbol": r["symbol"], "side": r["side"],
                    "qty": r["qty"], "price": r["limit_price"]} for r in rows]
         return {"mode": "paper", "orders": orders}
+    _require(user_id, "broker.exchange", f"orders.{mode}")
     if is_killed():
         raise BrokerError("killswitch активен — биржевые режимы заблокированы.")
     if not _keys_present():
@@ -525,6 +582,7 @@ async def cancel_order(user_id: int, order_id, symbol: str | None = None) -> dic
     if mode == "paper":
         paper_cancel_limit(user_id, int(order_id))
         return {"status": "cancelled", "mode": "paper", "orderId": int(order_id)}
+    _require(user_id, "broker.exchange", f"cancel.{mode}")
     if is_killed():
         raise BrokerError("killswitch активен — биржевые режимы заблокированы.")
     if not _keys_present():

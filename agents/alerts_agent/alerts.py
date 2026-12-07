@@ -6,6 +6,8 @@
 """
 from __future__ import annotations
 
+from core.db import connect as _db_connect, default_db_path
+
 import sqlite3
 from collections import defaultdict
 from datetime import datetime, timezone
@@ -17,7 +19,7 @@ from agents.data_agent import DataAgentError, get_klines, get_ticker_24h
 from agents.ta_agent import indicators as ind
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
-_DEFAULT_DB = _PROJECT_ROOT / "data" / "journal.db"
+_DEFAULT_DB = default_db_path()  # data/journal.db или CRYPTOPILOT_DB_PATH
 _db_path: Path = _DEFAULT_DB
 
 #: Поддерживаемые типы условий.
@@ -71,7 +73,7 @@ def _now() -> str:
 
 def _connect() -> sqlite3.Connection:
     _db_path.parent.mkdir(parents=True, exist_ok=True)
-    con = sqlite3.connect(_db_path)
+    con = _db_connect(_db_path)
     con.row_factory = sqlite3.Row
     con.execute(_SCHEMA)
     return con

@@ -62,6 +62,27 @@ if [ "${1:-}" = "rollback" ]; then
   exit 0
 fi
 
+check_env() {  # только предупреждения: значения НЕ печатаются и не меняются
+  [ -f .env ] || { echo "[!] .env не найден"; return 0; }
+  for k in OWNER_TELEGRAM_IDS SAFETY_MAX_DAILY_LOSS_USDT SAFETY_MAX_POSITION_USDT \
+           SAFETY_MAX_OPEN_POSITIONS SAFETY_MAX_DATA_AGE_SEC; do
+    if ! grep -Eq "^${k}=[^[:space:]]+" .env; then
+      case "$k" in
+        OWNER_TELEGRAM_IDS) echo "[!] $k не задан — /broker, /killswitch, биржевые ордера будут недоступны никому";;
+        SAFETY_MAX_DAILY_LOSS_USDT)
+          grep -Eq "^BROKER_MAX_DAILY_LOSS_USDT=[1-9]" .env \
+            || echo "[!] $k не задан — открытие позиций (включая paper) будет заблокировано";;
+        *) echo "[!] $k не задан — открытие позиций (включая paper) будет заблокировано";;
+      esac
+    fi
+  done
+  if grep -Eq "^BROKER_MODE=live" .env; then
+    echo "[!] В .env стоит BROKER_MODE=live — скрипт это НЕ меняет; проверьте, что это намеренно"
+  fi
+}
+
+check_env
+
 PREV=$(git rev-parse HEAD)
 echo "$PREV" > "$BK/prev-commit"
 echo "[i] текущий коммит: $PREV (точка отката)"

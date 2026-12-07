@@ -1,0 +1,37 @@
+# CI CryptoPilot: регрессионные тесты безопасности и Safety Engine.
+# Без реальных сделок, без сети к биржам и без боевых секретов: тесты используют
+# фиктивный BOT_TOKEN, временную SQLite и подменённые котировки.
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CRYPTOPILOT_NO_DOTENV: "1"
+      PYTHONIOENCODING: utf-8
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"   # как в Dockerfile (python:3.11-slim)
+          cache: pip
+      - name: Install
+        run: pip install -r requirements.txt
+      - name: Compile
+        run: python -m compileall -q agents bot core miniapp tests
+      - name: Unit + HTTP tests
+        run: python -m unittest discover -s tests -t . -v
+      - name: No secrets / no live in repo
+        run: |
+          ! git grep -nE "BROKER_MODE=live" -- ':!*.md' ':!.github/*' ':!selftest.py' ':!agents/*' ':!bot/*' ':!.env.example'
+          ! git ls-files | grep -E '(^|/)\.env$|\.db$'

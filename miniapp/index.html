@@ -351,10 +351,13 @@
 <script>
 const TG=(window.Telegram&&Telegram.WebApp)?Telegram.WebApp:null;
 try{ if(TG){TG.ready();TG.expand();} }catch(e){}
-const TG_UID=(TG&&TG.initDataUnsafe&&TG.initDataUnsafe.user&&TG.initDataUnsafe.user.id)||null;
-function savedUid(){ try{return parseInt(localStorage.getItem('cp_uid'))||null;}catch(e){return null;} }
-let UID = TG_UID || savedUid();
-let GUEST = !UID;
+/* Идентичность — ТОЛЬКО из серверной сессии (/api/me). id из initDataUnsafe/localStorage
+   больше не используется: сервер проверяет подпись Telegram и выдаёт сессию. */
+let UID = null, GUEST = true, ROLE = 'guest';
+let AUTH_TOKEN = null; try{ AUTH_TOKEN = sessionStorage.getItem('cp_token'); localStorage.removeItem('cp_uid'); }catch(e){}
+function setAuth(me, token){
+  if(token!==undefined){ AUTH_TOKEN=token||null; try{ token?sessionStorage.setItem('cp_token',token):sessionStorage.removeItem('cp_token'); }catch(e){} }
+  UID = me&&me.user_id!=null ? me.user_id : null; GUEST = UID==null; ROLE = (me&&me.role)||'guest'; }
 let CFG = {bot_username:'', version:''};
 
 const STATE={symbol:null,side:'long',finding:null,findings:[],tf:'1h',
@@ -370,7 +373,25 @@ let WS=null, WS_OK='', WS_LAST={}, WS_DIRTY=false, KWS=null;
 function setConn(mode){ const d=document.getElementById('conn'),t=document.getElementById('conn-txt'); if(!d)return;
   d.className='conn '+mode; if(t)t.textContent=mode==='live'?'live':mode==='ok'?'кэш (без live)':'нет данных';
   d.title=mode==='live'?'Цены идут потоком Binance WebSocket':mode==='ok'?'Live-поток недоступен — цены из серверного кэша, время обновления указано у таблицы':'Сервер не ответил'; }
-async function J(u,opt){ try{const r=await (await fetch(u,Object.assign({cache:'no-store'},opt||{}))).json(); if(WS_OK!=='live')setConn('ok'); return r;}catch(e){ setConn('bad'); return {ok:false,error:String(e)};} }
+async function J(u,opt){
+  opt=Object.assign({cache:'no-store',credentials:'same-origin'},opt||{});
+  const h=Object.assign({},opt.headers||{});
+  if(AUTH_TOKEN) h['Authorization']='Bearer '+AUTH_TOKEN;      // для Telegram WebView (cookie в iframe не ходят)
+  if(opt.method&&opt.method!=='GET') h['X-CP-Request']='1';    // CSRF-заголовок для изменяющих запросов
+  opt.headers=h;
+  try{ const resp=await fetch(u,opt); const r=await resp.json();
+    if(resp.status===401&&u.startsWith('/api/me')){ setAuth(null,null); }
+    if(resp.status===429&&r) r.error=r.error||'Слишком много запросов — подождите.';
+    if(WS_OK!=='live')setConn('ok'); return r;
+  }catch(e){ setConn('bad'); return {ok:false,error:String(e)};} }
+async function authInit(){
+  // 1) Внутри Telegram: подписанная initData → серверная проверка → сессия.
+  if(TG&&TG.initData){ const d=await J('/api/auth/webapp',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({init_data:TG.initData})});
+    if(d.ok){ setAuth({user_id:d.user.id,role:d.role},d.token); return; } }
+  // 2) Сайт: существующая сессия (cookie или токен вкладки).
+  const me=await J('/api/me'); if(me&&me.authenticated) setAuth(me); else if(me&&me.ok) setAuth(null,null);
+}
+async function logout(){ await J('/api/auth/logout',{method:'POST'}); setAuth(null,null); loadPortfolio(); }
 function agoMin(iso){ if(!iso)return''; const m=(Date.now()-new Date(iso))/60000; return m<1?'обновлено только что':'обновлено '+Math.floor(m)+' мин назад'; }
 
 /* clock */
@@ -534,7 +555,7 @@ function roundTo(n){ if(n==null)return n; const a=Math.abs(n); const p=a>=100?2:
 async function openSetup(symbol){
   const f=STATE.findings.find(x=>x.symbol===symbol); if(!f){return;}
   STATE.finding=f; STATE.symbol=symbol; STATE.side=f.side; STATE.tf='1h'; STATE.entry=roundTo(f.price);
-  STATE.stop=null;STATE.take1=null;STATE.take2=null;STATE.qty=null;STATE.risk=null;
+  STATE.stop=null;STATE.take1=null;STATE.take2=null;STATE.qty=null;STATE.risk=null;STATE.riskVerdict=null;
   document.getElementById('su-title').textContent=symbol.replace('USDT','')+'/USDT';
   const sd=document.getElementById('su-side'); sd.textContent=sideRu(f.side); sd.className='badge '+(f.side==='long'?'l':'s');
   document.getElementById('su-score').textContent=f.score+'/100';
@@ -557,7 +578,7 @@ async function openSetup(symbol){
 document.querySelectorAll('#su-tfs .tf').forEach(t=>t.onclick=async()=>{
   if(STATE.tf===t.dataset.tf) return;
   document.querySelectorAll('#su-tfs .tf').forEach(x=>x.classList.toggle('on',x===t));
-  STATE.tf=t.dataset.tf;
+  STATE.tf=t.dataset.tf; STATE.riskVerdict=null;
   ['su-budget','su-risk','su-ticket'].forEach(id=>{const e=document.getElementById(id);if(e)e.innerHTML='<div class="muted">Пересчёт на '+STATE.tf+'…</div>';});
   document.getElementById('su-tm').innerHTML='<div class="muted">Монте-Карло пересчитывается (до ~10 c)…</div>';
   buildChart();
@@ -694,7 +715,7 @@ async function stepBudget(){
   const el=document.getElementById('su-budget');
   if(STATE.stop==null){ el.innerHTML='<div class="muted">Нужен план выхода.</div>'; return; }
   let bal=10000;
-  if(!GUEST){ const p=await J('/api/paper/'+UID); if(p.ok&&p.portfolio)bal=p.portfolio.balance; }
+  if(!GUEST){ const p=await J('/api/me/paper'); if(p.ok&&p.portfolio)bal=p.portfolio.balance; }
   STATE.balance=bal;
   const d=await J(`/api/budget?balance=${bal}&risk=1&entry=${STATE.entry}&stop=${STATE.stop}`);
   if(!(d.ok&&d.budget)){ el.innerHTML='<div class="muted">Расчёт недоступен.</div>'; setVerdict('v-budget','warn','нет данных'); return; }
@@ -706,16 +727,19 @@ async function stepBudget(){
       <div class="tile"><div class="k">Риск при стопе</div><div class="v down">$${fmt(riskMoney)}</div></div></div>
     <div class="hint">Счёт $${fmt(bal)}, риск 1% = $${fmt(bal*0.01)}. Размер — под этот риск при входе $${fmt(STATE.entry)} и стопе $${fmt(STATE.stop)}. Калькулятор, не рекомендация.</div>`;
   setVerdict('v-budget','info',fmt(STATE.qty)+' ед.');
+  // Бюджет и риск-гейт считаются параллельно: если гейт уже ответил — перерисовать билет с размером.
+  if(STATE.riskVerdict!=null) renderTicket(STATE.riskVerdict);
 }
 
 async function stepRisk(){
   const el=document.getElementById('su-risk');
   const d=await J(`/api/risk?symbol=${STATE.symbol}&tf=${STATE.tf}&side=${STATE.side}&entry=${STATE.entry}`);
-  if(!(d.ok&&d.risk)){ el.innerHTML='<div class="muted">Риск-гейт недоступен.</div>'; setVerdict('v-risk','warn','нет данных'); renderTicket('WARN'); return; }
+  if(!(d.ok&&d.risk)){ el.innerHTML='<div class="muted">Риск-гейт недоступен.</div>'; setVerdict('v-risk','warn','нет данных'); STATE.riskVerdict='WARN'; renderTicket('WARN'); return; }
   const r=d.risk, pass=r.verdict==='PASS';
   el.innerHTML=`<div style="font-size:15px;font-weight:800;margin-bottom:10px" class="${pass?'up':'down'}">${pass?'PASS — сделка в пределах правил':'ВНИМАНИЕ — есть нарушения'} · R:R ${Number(r.rr).toFixed(2)}</div>`
     + r.checks.map(c=>`<div class="chk"><span>${esc(c.name)}</span><span class="${c.status==='PASS'?'pass':'fail'}">${c.status}</span></div>`).join('');
   setVerdict('v-risk', pass?'pass':'block', r.verdict);
+  STATE.riskVerdict=r.verdict;
   renderTicket(r.verdict);
 }
 
@@ -724,6 +748,8 @@ function renderTicket(riskVerdict){
   const ok=riskVerdict==='PASS';
   if(STATE.qty==null||STATE.stop==null){ el.innerHTML='<div class="muted">Нужны бюджет и план выхода.</div>'; setVerdict('v-ticket','warn','—'); return; }
   const riskMoney=STATE.risk*(STATE.qty||0);
+  // Новый билет — новый ключ идемпотентности: повторный клик/повтор запроса не создаст вторую сделку.
+  STATE.ticketKey=(window.crypto&&crypto.randomUUID)?crypto.randomUUID():(Date.now()+'-'+Math.random().toString(36).slice(2));
   let btn;
   if(GUEST){ btn='<div class="hint">Войдите через Telegram на вкладке «Портфель», чтобы создать бумажную сделку.</div><button class="cta ghost" onclick="go(\'s-portfolio\')">К Портфелю</button>'; }
   else if(!ok){ btn='<button class="cta block" disabled>Риск-гейт не PASS — билет заблокирован</button>'; }
@@ -744,8 +770,8 @@ function renderTicket(riskVerdict){
 async function confirmTicket(){
   const btn=document.getElementById('tk-btn'), res=document.getElementById('tk-res');
   if(btn){btn.disabled=true;btn.textContent='Открываю…';}
-  const body={symbol:STATE.symbol,side:STATE.side,qty:STATE.qty,entry:STATE.entry,stop:STATE.stop,take:STATE.take1};
-  const d=await J('/api/paper/'+UID+'/open',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const body={symbol:STATE.symbol,side:STATE.side,qty:STATE.qty,entry:STATE.entry,stop:STATE.stop,take:STATE.take1,idempotency_key:STATE.ticketKey};
+  const d=await J('/api/me/paper/open',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
   if(d.ok){ res.innerHTML='<div style="margin-top:12px" class="pass">✓ Бумажная сделка открыта. Смотрите вкладку «Портфель».</div>';
     if(btn){btn.textContent='Открыто ✓';} setVerdict('v-ticket','pass','открыто'); }
   else { res.innerHTML='<div style="margin-top:12px" class="fail">'+esc(d.error||'Не удалось открыть')+'</div>'; if(btn){btn.disabled=false;btn.textContent='Подтвердить билет (paper)';} }
@@ -769,22 +795,29 @@ function renderGuest(boxId){
     sc.setAttribute('data-userpic','false'); sc.setAttribute('data-onauth','onTGAuth(user)'); sc.setAttribute('data-request-access','write');
     document.getElementById('tg-login').appendChild(sc); }
 }
-function onTGAuth(user){ if(user&&user.id){ try{localStorage.setItem('cp_uid',user.id);}catch(e){} UID=user.id; GUEST=false; loadPortfolio(); } }
+async function onTGAuth(user){
+  if(!(user&&user.id)) return;
+  // Подпись виджета проверяет сервер; без валидной подписи сессии не будет.
+  const d=await J('/api/auth/telegram',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(user)});
+  if(d.ok){ setAuth({user_id:d.user.id,role:d.role},d.token); }
+  loadPortfolio(); }
 async function loadPortfolio(){
   renderGuest('pf-guest');
   const head=document.getElementById('pp-head'), pos=document.getElementById('pp-pos');
   if(GUEST){ head.innerHTML='<div class="muted">Войдите, чтобы видеть бумажный счёт.</div>'; pos.innerHTML='<div class="muted">—</div>'; return; }
-  const p=await J('/api/paper/'+UID);
+  const p=await J('/api/me/paper');
+  if(GUEST){ loadPortfolio(); return; }  // сессия истекла → гостевой режим
   if(p.ok&&p.portfolio){ const pf=p.portfolio;
     head.innerHTML=`<div class="r"><span class="muted">Свободный баланс</span><span class="v gold" style="font-size:20px">${fmt(pf.balance)} USDT</span></div>
-      <div class="r"><span class="muted">Открытых позиций</span><span class="v">${pf.positions.length}</span></div>`;
+      <div class="r"><span class="muted">Открытых позиций</span><span class="v">${pf.positions.length}</span></div>
+      <div class="r"><span class="muted" style="font-size:12px">Вход выполнен · ${esc(ROLE)}</span><a href="#" style="font-size:12px;color:var(--muted)" onclick="logout();return false;">Выйти</a></div>`;
     pos.innerHTML=pf.positions.length?pf.positions.map(x=>`<div class="chk"><span>${esc(x.symbol)} · <span class="badge ${x.side==='long'?'l':'s'}">${sideRu(x.side)}</span> ${fmt(x.qty)}</span><span class="v">вход $${fmt(x.entry_price)}</span></div>`).join(''):'<div class="muted">Открытых позиций нет.</div>';
   } else { head.innerHTML='<div class="muted">Нет данных.</div>'; pos.innerHTML=''; }
 }
 async function loadJournal(){
   const el=document.getElementById('jr-tiles');
   if(GUEST){ el.innerHTML='<div class="muted">Войдите через Telegram, чтобы видеть журнал.</div>'; return; }
-  const d=await J('/api/journal/'+UID);
+  const d=await J('/api/me/journal');
   if(d.ok&&d.stats){ const s=d.stats;
     el.innerHTML=`<div class="tile"><div class="k">Сделок</div><div class="v">${s.total!=null?s.total:(s.trades||0)}</div></div>
       <div class="tile"><div class="k">Win rate</div><div class="v">${s.win_rate!=null?Math.round(s.win_rate*100)+'%':'—'}</div></div>
@@ -797,7 +830,7 @@ async function loadAlerts(){
   restoreToggles();
   const el=document.getElementById('al-list');
   if(GUEST){ el.innerHTML='<div class="muted">Войдите через Telegram, чтобы видеть подписки.</div>'; return; }
-  const d=await J('/api/alerts/'+UID);
+  const d=await J('/api/me/alerts');
   if(d.ok&&d.alerts&&d.alerts.length){ el.innerHTML=d.alerts.map(a=>`<div class="chk"><span>${esc(a.symbol)} · ${esc(a.condition_type)}</span><span class="gold">${fmt(a.threshold)}</span></div>`).join(''); }
   else el.innerHTML='<div class="muted">Активных подписок нет. Поставьте в боте: /watch ПАРА тип порог.</div>';
 }
@@ -813,6 +846,7 @@ async function boot(){
   const cfg=await J('/api/config'); if(cfg.ok){ CFG.bot_username=cfg.bot_username||''; CFG.version=cfg.version||''; }
   restoreToggles();
   loadScan();
+  await authInit();
 }
 boot();
 </script>
