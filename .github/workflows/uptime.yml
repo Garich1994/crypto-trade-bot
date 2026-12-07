@@ -1,0 +1,35 @@
+# Бесплатный внешний мониторинг боевого сайта: каждые 15 минут проверяет доступность, версию,
+# свежесть сканера и что личные данные закрыты без входа. При провале задача падает —
+# GitHub присылает письмо владельцу репозитория (Settings → Notifications → Actions).
+#
+# Включается ТОЛЬКО после успешного деплоя: репозиторная переменная UPTIME_ENABLED=true
+# (иначе до деплоя письма о заведомо известных провалах шли бы каждые 15 минут).
+# Не использует секреты и не пишет ничего на сервер.
+name: uptime
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+    inputs:
+      expect_version:
+        description: "Ожидаемый хеш версии (необязательно)"
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    if: ${{ vars.UPTIME_ENABLED == 'true' || github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Проверка https://pilot.soario.ai
+        run: |
+          python scripts/uptime_check.py --url "${{ vars.UPTIME_URL || 'https://pilot.soario.ai' }}" ${{ github.event.inputs.expect_version && format('--expect-version {0}', github.event.inputs.expect_version) || '' }} | tee "$GITHUB_STEP_SUMMARY"
+          exit "${PIPESTATUS[0]}"

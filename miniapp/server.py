@@ -9,6 +9,7 @@ import asyncio
 import json
 import logging
 import os
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -17,6 +18,7 @@ from aiohttp import web
 from core import auth as core_auth
 from core import health as core_health
 from core import maintenance as core_maintenance
+from core import metrics as core_metrics
 from core import roles
 from core.audit import audit, recent as audit_recent
 from core.config import require_bot_token
@@ -205,6 +207,24 @@ async def healthz(request: web.Request) -> web.Response:
     healthy, detail = await asyncio.to_thread(core_health.liveness)
     return _resp({"ok": healthy, "version": APP_VERSION, **detail},
                  status=200 if healthy else 503)
+
+
+@web.middleware
+async def metrics_middleware(request: web.Request, handler):
+    """Задержки и 5xx по API для мониторинга (/healthz и статика не считаются)."""
+    track = request.path.startswith("/api/")
+    t0 = time.perf_counter()
+    status = 500
+    try:
+        resp = await handler(request)
+        status = resp.status
+        return resp
+    except web.HTTPException as exc:
+        status = exc.status
+        raise
+    finally:
+        if track:
+            core_metrics.observe(status, (time.perf_counter() - t0) * 1000)
 
 
 async def api_csp_report(request: web.Request) -> web.Response:
@@ -642,6 +662,14 @@ async def api_admin_health(request: web.Request) -> web.Response:
     return _resp({"ok": True, "health": data})
 
 
+async def api_admin_metrics(request: web.Request) -> web.Response:
+    """Сводка мониторинга стабильности за N дней (владелец/админ): ресурсы, перезапуски, ошибки, задержки."""
+    require_perm(request, "safety.read")
+    days = v_int(request.query.get("days"), "days", 1, 14, 7)
+    summ = await asyncio.to_thread(core_metrics.summary, days)
+    return _resp({"ok": True, "metrics": summ, "notes": core_metrics.verdict(summ)})
+
+
 async def api_admin_audit(request: web.Request) -> web.Response:
     require_perm(request, "audit.read")
     limit = v_int(request.query.get("limit"), "limit", 1, 500, 100)
@@ -657,7 +685,8 @@ async def api_admin_rejections(request: web.Request) -> web.Response:
 
 def create_app() -> web.Application:
     # Тело запроса — не больше 64 КБ (билеты и вход — маленькие JSON).
-    app = web.Application(middlewares=[security_middleware], client_max_size=64 * 1024)
+    app = web.Application(middlewares=[metrics_middleware, security_middleware],
+                          client_max_size=64 * 1024)
     app["csp_widget"] = lambda: bool(BOT_USERNAME)  # eval для Login Widget — только если он включён
     app.router.add_get("/", index)
     app.router.add_get("/healthz", healthz)
@@ -694,6 +723,7 @@ def create_app() -> web.Application:
     # Владелец/админ (основа без админ-панели).
     app.router.add_post("/api/csp-report", api_csp_report)
     app.router.add_get("/api/admin/health", api_admin_health)
+    app.router.add_get("/api/admin/metrics", api_admin_metrics)
     app.router.add_get("/api/admin/limits", api_admin_limits)
     app.router.add_get("/api/admin/audit", api_admin_audit)
     app.router.add_get("/api/admin/rejections", api_admin_rejections)

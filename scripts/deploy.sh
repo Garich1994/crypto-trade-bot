@@ -38,6 +38,8 @@ set -uo pipefail
 TOOLS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [ -n "${CP_PROJECT_DIR:-}" ]; then
   ROOT="$CP_PROJECT_DIR"
+elif [ -f "$TOOLS_DIR/project-dir" ] && [ -f "$(head -1 "$TOOLS_DIR/project-dir")/docker-compose.yml" ]; then
+  ROOT="$(head -1 "$TOOLS_DIR/project-dir")"   # запомнено bootstrap.sh: запускать можно из любой папки
 elif [ -f "$TOOLS_DIR/../docker-compose.yml" ]; then
   ROOT="$(cd "$TOOLS_DIR/.." && pwd)"
 else
@@ -78,29 +80,50 @@ is_secure_commit() {  # в коммите есть серверная автор
   git cat-file -e "$1:core/auth.py" 2>/dev/null
 }
 
-env_files() {  # файлы настроек, которые docker compose РЕАЛЬНО подключает (не предположение)
-  dc config 2>/dev/null | awk '
-    /^[[:space:]]+env_file:/ {f=1; next}
-    f && /^[[:space:]]+-[[:space:]]/ {l=$0; sub(/^[[:space:]]+-[[:space:]]+(path:[[:space:]]+)?/,"",l); print l; next}
-    f && /^[[:space:]]+path:/ {print $2; next}
-    f && /^[[:space:]]+(required|format):/ {next}
-    f {f=0}' | sort -u
+env_files() {  # env-файлы сервиса bot В ПОРЯДКЕ ПРИОРИТЕТА (позже в списке — важнее); не предположение
+  # Compose по умолчанию подставляет содержимое env-файлов в `config` и может не показывать ссылки на них,
+  # поэтому сначала просим не раскрывать env (--no-env-resolution), затем — читаем сам compose-файл.
+  local out files=""
+  _awk_env='
+    /^services:/ {ins=1; next}
+    ins && /^[^ #]/ {ins=0}
+    ins && /^  [A-Za-z0-9_.-]+:[[:space:]]*$/ {svc=$1; sub(/:$/,"",svc); f=0; next}
+    ins && /^    env_file:/ {
+      f=1; line=$0; sub(/^    env_file:[[:space:]]*/,"",line)
+      if (line != "" && line !~ /^\[/ && svc == want) {gsub(/["'"'"']/,"",line); print line; f=0}
+      next}
+    f && /^      -[[:space:]]/ {l=$0; sub(/^      -[[:space:]]+(path:[[:space:]]+)?/,"",l); gsub(/["'"'"']/,"",l); if (svc == want) print l; next}
+    f && /^        (path|required|format):/ {l=$0; if (l ~ /path:/) {sub(/^        path:[[:space:]]*/,"",l); gsub(/["'"'"']/,"",l); if (svc == want) print l}; next}
+    f && /^    [A-Za-z_]/ {f=0}
+    f && /^  [A-Za-z0-9_.-]+:/ {f=0}'
+  out=$(dc config --no-env-resolution 2>/dev/null) || out=""
+  [ -n "$out" ] || out=$(dc config 2>/dev/null) || out=""
+  files=$(printf '%s
+' "$out" | awk -v want=bot "$_awk_env")
+  if [ -z "$files" ] && [ -f docker-compose.yml ]; then
+    files=$(awk -v want=bot "$_awk_env" docker-compose.yml)
+  fi
+  printf '%s
+' "$files" | awk 'NF && !seen[$0]++' | while IFS= read -r f; do
+    case "$f" in /*|[A-Za-z]:*) echo "$f" ;; *) echo "$ROOT/${f#./}" ;; esac
+  done
 }
 
-env_has() {  # env_has ИМЯ — задано ли непустое значение хотя бы в одном файле (значение не печатается)
-  local k="$1" f
+env_value() {  # эффективное значение несекретной настройки: последний файл в порядке приоритета, последняя строка
+  local k="$1" f v res="" found=0
   for f in $ENV_FILES; do
-    grep -Eqs "^[[:space:]]*(export[[:space:]]+)?${k}=[\"']?[^\"'[:space:]]" "$f" && return 0
+    [ -f "$f" ] || continue
+    v=$(grep -E "^[[:space:]]*(export[[:space:]]+)?${k}=" "$f" 2>/dev/null | tail -1) || true
+    if [ -n "$v" ]; then
+      res=$(printf '%s' "$v" | sed -E "s/^[^=]*=//; s/^[\"']//; s/[\"'][[:space:]]*\$//; s/[[:space:]]+\$//"); found=1
+    fi
   done
-  return 1
+  [ "$found" = 1 ] && printf '%s' "$res"
+  return 0
 }
 
-env_value() {  # значение НЕсекретной настройки (BROKER_MODE, DOMAIN)
-  local k="$1" f v
-  for f in $ENV_FILES; do
-    v=$(grep -E "^[[:space:]]*(export[[:space:]]+)?${k}=" "$f" 2>/dev/null | tail -1 | sed -E "s/^[^=]*=//; s/^[\"']//; s/[\"']\$//; s/[[:space:]]+\$//")
-    [ -n "$v" ] && { echo "$v"; return; }
-  done
+env_has() {  # env_has ИМЯ — задано ли непустое ЭФФЕКТИВНОЕ значение (значение не печатается)
+  [ -n "$(env_value "$1")" ]
 }
 
 container_id() { dc ps -q bot 2>/dev/null | head -1; }
@@ -130,8 +153,9 @@ run_verify() {  # run_verify [--quick|...]; печатает отчёт, код 
 public_checks() {  # проверка снаружи, через Caddy (--resolve: на этот же сервер, без DNS)
   local domain code hdrs rc=0
   domain=$(env_value DOMAIN)
-  if [ -z "$domain" ]; then warn "DOMAIN не найден в настройках — внешняя проверка пропущена"; return 0; fi
-  command -v "$CURL" >/dev/null 2>&1 || { warn "curl не установлен — внешняя проверка пропущена"; return 0; }
+  # Внешняя проверка ОБЯЗАТЕЛЬНА: если её нельзя выполнить, деплой не считается успешным.
+  if [ -z "$domain" ]; then bad "DOMAIN не найден в настройках — внешнюю проверку выполнить нельзя"; return 1; fi
+  command -v "$CURL" >/dev/null 2>&1 || { bad "curl не установлен — внешнюю проверку выполнить нельзя (apt install curl)"; return 1; }
   local R=(--resolve "$domain:443:127.0.0.1" --max-time 20 -sS)
   code=$("$CURL" "${R[@]}" -o /dev/null -w '%{http_code}' "https://$domain/healthz" 2>/dev/null) || true; code="${code: -3}"; [ -n "$code" ] || code=000
   [ "$code" = "200" ] && ok "снаружи: https://$domain/healthz → 200" || { bad "снаружи: /healthz → $code"; rc=1; }
@@ -225,6 +249,33 @@ after_failed() {  # after_failed ПРИЧИНА — вернуть провер�
 
 # ---------------------------------------------------------------- предполётная проверка
 
+validate_caddy_files() {  # аварийные конфиги Caddy должны быть валидны ДО деплоя: иначе режим обслуживания не включится
+  local f rc=0
+  for f in "$CADDY_MAINT" "$CADDY_GUARD"; do
+    [ -n "$f" ] || { bad "нет аварийного конфига Caddy"; rc=1; continue; }
+    if docker run --rm -e DOMAIN=check.example.test -v "$f:/etc/caddy/Caddyfile:ro" caddy:2 caddy validate --config /etc/caddy/Caddyfile >/dev/null 2>&1; then
+      ok "аварийный конфиг Caddy $(basename "$f"): синтаксис проверен"
+    else
+      bad "аварийный конфиг Caddy $(basename "$f") не прошёл проверку (или образ caddy:2 недоступен)"; rc=1
+    fi
+  done
+  return $rc
+}
+
+# Соответствие развёртываемого коммита проверенному CI: берём результат GitHub Actions для ТОЧНОГО коммита.
+ci_green() {  # ci_green sha → 0 только если есть проверки и все успешны
+  local url repo json
+  [ "${CP_SKIP_CI:-0}" = "1" ] && { warn "проверка CI пропущена по CP_SKIP_CI=1 (на ответственности оператора)"; return 0; }
+  url=$(git remote get-url origin 2>/dev/null) || return 1
+  repo=$(printf '%s' "$url" | sed -E 's#^(git@github.com:|https://github.com/|ssh://git@github.com/)##; s#\.git$##')
+  json=$("$CURL" -sS -m 20 -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/$repo/commits/$1/check-runs" 2>/dev/null) || return 1
+  printf '%s' "$json" | "$PY" -c "
+import json,sys
+d=json.load(sys.stdin); runs=d.get('check_runs') or []
+ok=bool(runs) and all(r.get('status')=='completed' and r.get('conclusion')=='success' for r in runs)
+sys.exit(0 if ok else 1)" 2>/dev/null
+}
+
 preflight() {  # preflight [no-fetch] → 0 если всё готово; печатает блокеры
   local blockers=0 allow="${ALLOW_UNCONFIGURED:-0}" f m free
   step "Проверка готовности сервера"
@@ -251,7 +302,7 @@ preflight() {  # preflight [no-fetch] → 0 если всё готово; печ
   done
   local miss=0
   env_has OWNER_TELEGRAM_IDS && ok "OWNER_TELEGRAM_IDS задан" || { miss=$((miss+1)); bad "OWNER_TELEGRAM_IDS не задан"; }
-  if env_has SAFETY_MAX_DAILY_LOSS_USDT || grep -Eqs '^BROKER_MAX_DAILY_LOSS_USDT=[\"'"'"']?[1-9]' $ENV_FILES; then ok "дневной лимит убытка задан"; else miss=$((miss+1)); bad "SAFETY_MAX_DAILY_LOSS_USDT не задан"; fi
+  if env_has SAFETY_MAX_DAILY_LOSS_USDT || printf '%s' "$(env_value BROKER_MAX_DAILY_LOSS_USDT)" | grep -Eq '^[1-9]|^0*\.[0-9]*[1-9]'; then ok "дневной лимит убытка задан"; else miss=$((miss+1)); bad "SAFETY_MAX_DAILY_LOSS_USDT не задан"; fi
   for k in SAFETY_MAX_POSITION_USDT SAFETY_MAX_OPEN_POSITIONS SAFETY_MAX_DATA_AGE_SEC; do
     env_has "$k" && ok "$k задан" || { miss=$((miss+1)); bad "$k не задан"; }
   done
@@ -276,6 +327,7 @@ preflight() {  # preflight [no-fetch] → 0 если всё готово; печ
   if [ -n "$free" ]; then
     if [ "$free" -lt 1024 ]; then bad "свободно ${free} МБ — мало (нужно ≥ 1024 МБ для сборки)"; blockers=$((blockers+1)); else ok "свободно ${free} МБ"; fi
   fi
+  validate_caddy_files || blockers=$((blockers+1))
   if [ -f "$DB" ]; then
     if "$PY" "$BACKUP_PY" check-db --db "$DB" >/dev/null 2>&1; then ok "целостность базы ($DB) проверена"; else bad "база $DB повреждена (integrity)"; blockers=$((blockers+1)); fi
   else
@@ -299,6 +351,7 @@ cmd_envfile() {
       bad "$f — НЕ существует"
     fi
   done
+  [ "$(printf '%s\n' $ENV_FILES | wc -l)" -gt 1 ] && say "  Файлов несколько: они перечислены от менее важного к более важному — при совпадении имён побеждает ПОСЛЕДНИЙ."
   say "  Ещё в папке проекта лежат файлы *.env: $(ls -1 ./*.env .env 2>/dev/null | tr '\n' ' ')"
   say "  Важно: используется только то, что перечислено выше как «реально используется compose»."
 }
@@ -316,18 +369,6 @@ cmd_status() {
 cmd_backup() {
   [ -f "$DB" ] || die "нет файла $DB"
   "$PY" "$BACKUP_PY" create --db "$DB" --dir "$BK" --kind predeploy || die "копия не создана или не прошла проверку"
-}
-
-validate_caddy_files() {  # синтаксис аварийных конфигов Caddy (не блокирует, но предупреждает заранее)
-  local f
-  for f in "$CADDY_MAINT" "$CADDY_GUARD"; do
-    [ -n "$f" ] || continue
-    if docker run --rm -e DOMAIN=check.example.test -v "$f:/etc/caddy/Caddyfile:ro" caddy:2 caddy validate --config /etc/caddy/Caddyfile >/dev/null 2>&1; then
-      ok "конфиг Caddy $(basename "$f"): синтаксис верный"
-    else
-      warn "конфиг Caddy $(basename "$f") не прошёл проверку синтаксиса (или образ caddy:2 недоступен) — режим обслуживания может не включиться; сообщите разработчику"
-    fi
-  done
 }
 
 cmd_check() {
@@ -348,7 +389,7 @@ cmd_deploy() {
   PREV=$(git rev-parse HEAD)
   step "Шаг 1/8. Предполётная проверка"
   git fetch origin main >/dev/null 2>&1 || die "git fetch не удался (нет связи с GitHub?)"
-  preflight || die "Деплой остановлен: исправьте пункты [x]. Ничего не изменено."
+  preflight || { is_secure_commit HEAD || warn "Сервер по-прежнему работает на СТАРОЙ версии с известными уязвимостями (личные данные открыты без входа). Исправьте пункты [x] и повторите как можно скорее."; die "Деплой остановлен: исправьте пункты [x]. Ничего не изменено."; }
 
   step "Шаг 2/8. Копия базы и проверка копии"
   if [ -f "$DB" ]; then
@@ -359,9 +400,18 @@ cmd_deploy() {
   echo "$PREV" > "$BK/prev-commit"
 
   step "Шаг 3/8. Получение новой версии (git pull --ff-only)"
+  TARGET=$(git rev-parse origin/main 2>/dev/null)
+  if [ -n "${WANT_COMMIT:-}" ]; then
+    TARGET=$(git rev-parse --verify "${WANT_COMMIT}^{commit}" 2>/dev/null) || die "коммит $WANT_COMMIT не найден в origin (git fetch). Ничего не изменено."
+    git merge-base --is-ancestor "$TARGET" origin/main || die "коммит ${TARGET:0:9} не входит в origin/main. Ничего не изменено."
+    ok "запрошен точный коммит ${TARGET:0:9}"
+  fi
+  if ci_green "$TARGET"; then ok "GitHub Actions для коммита ${TARGET:0:9}: все проверки успешны"
+  else die "для коммита ${TARGET:0:9} нет успешного результата GitHub Actions (или GitHub недоступен). Деплой остановлен, ничего не изменено. (Крайний случай: CP_SKIP_CI=1)"; fi
   git checkout main >/dev/null 2>&1 || die "не удалось переключиться на main (локальные изменения?)"
-  git pull --ff-only origin main >/dev/null 2>&1 || { restore_prev; die "git pull --ff-only не удался (история разошлась). Ничего не изменено."; }
+  git merge --ff-only "$TARGET" >/dev/null 2>&1 || { restore_prev; die "не удалось перейти на ${TARGET:0:9} fast-forward (история разошлась). Ничего не изменено."; }
   NEW=$(git rev-parse HEAD)
+  [ "$NEW" = "$TARGET" ] || { restore_prev; die "после обновления HEAD ($NEW) не совпал с проверенным коммитом"; }
   is_secure_commit "$NEW" && ok "новая версия ${NEW:0:9}" || warn "новая версия ${NEW:0:9} не содержит серверной авторизации"
   if [ "$NEW" = "$PREV" ] && [ "$(cat "$BK/mode" 2>/dev/null || echo normal)" = normal ]; then
     warn "код не изменился (уже ${NEW:0:9}); выполняется пересборка и проверка"
@@ -372,7 +422,14 @@ cmd_deploy() {
   export APP_VERSION="$SHORT-$TS"
   if ! build_images; then
     restore_prev
-    bad "СБОРКА НЕ УДАЛАСЬ. Файлы проекта возвращены на ${PREV:0:9}; прежняя версия продолжает работать без изменений."
+    bad "СБОРКА НЕ УДАЛАСЬ. Файлы проекта возвращены на ${PREV:0:9}."
+    if is_secure_commit "$PREV"; then
+      say "  Прежняя проверенная версия продолжает работать без изменений."
+    else
+      warn "Работающая версия ${PREV:0:9} содержит известные критические уязвимости — оставлять её публичной нельзя."
+      enter_maintenance || true
+      say "  Что делать: пришлите разработчику этот вывод; после исправления снова: bash ~/cp-tools/deploy.sh"
+    fi
     exit 2
   fi
   ok "образ собран"
@@ -470,13 +527,16 @@ cmd_restore() {
 
 CMD="${1:-deploy}"
 case "$CMD" in --help) ;; --*) CMD=deploy ;; *) [ $# -gt 0 ] && shift ;; esac
-ALLOW_UNCONFIGURED=0; NO_RESTART_CHECK=0; REST=()
-for a in "$@"; do
-  case "$a" in
+ALLOW_UNCONFIGURED=0; NO_RESTART_CHECK=0; WANT_COMMIT="${CP_COMMIT:-}"; REST=()
+while [ $# -gt 0 ]; do
+  case "$1" in
     --allow-unconfigured) ALLOW_UNCONFIGURED=1 ;;
     --no-restart-check)   NO_RESTART_CHECK=1 ;;
-    *) REST+=("$a") ;;
+    --commit)             shift; WANT_COMMIT="${1:-}" ;;
+    --commit=*)           WANT_COMMIT="${1#--commit=}" ;;
+    *) REST+=("$1") ;;
   esac
+  shift
 done
 SHORT=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)
 

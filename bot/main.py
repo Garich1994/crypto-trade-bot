@@ -35,7 +35,7 @@ from bot.formatting import (
     format_push,
 )
 from bot.handlers import router
-from core import health, maintenance
+from core import health, maintenance, metrics as core_metrics
 from core.config import require_bot_token
 from miniapp import start_miniapp
 
@@ -157,6 +157,19 @@ async def _maintenance_loop() -> None:
         await asyncio.sleep(_MAINTENANCE_INTERVAL)
 
 
+async def _metrics_loop() -> None:
+    """Раз в 5 минут снимок метрик для наблюдения за стабильностью. Сбой не роняет бота."""
+    from miniapp import server as _srv
+    await asyncio.sleep(30)
+    while True:
+        try:
+            await asyncio.to_thread(core_metrics.record, _srv._SCAN_CACHE.get("updated_at"))
+            health.beat("metrics")
+        except Exception:
+            logging.exception("Ошибка записи метрик")
+        await asyncio.sleep(core_metrics.SAMPLE_INTERVAL_SEC)
+
+
 async def _polling_beat(polling_task: "asyncio.Task") -> None:
     """Пульс «приём сообщений жив» — только пока задача polling не завершилась."""
     while not polling_task.done():
@@ -187,6 +200,7 @@ async def main() -> None:
     brief_task = asyncio.create_task(_brief_loop(bot))    # Автодайджест
     push_task = asyncio.create_task(_push_loop(bot))      # Автопуш наблюдений
     maint_task = asyncio.create_task(_maintenance_loop())  # Копии БД, ограничение журналов
+    metrics_task = asyncio.create_task(_metrics_loop())    # Метрики для 7-дневного наблюдения
 
     miniapp_runner = None
     try:
@@ -205,6 +219,7 @@ async def main() -> None:
         brief_task.cancel()
         push_task.cancel()
         maint_task.cancel()
+        metrics_task.cancel()
         if miniapp_runner is not None:
             await miniapp_runner.cleanup()
         await bot.session.close()
