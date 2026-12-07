@@ -24,6 +24,7 @@ from typing import Any, Callable, Sequence
 
 import aiohttp
 
+from market_data import source_policy
 from market_data.errors import (BadRequest, MarketDataError, RateLimited, SourceRestricted,
                                 SourceUnavailable)
 
@@ -117,6 +118,8 @@ class SourceTransport:
                  classify: Callable[[int, Any, Any], MarketDataError | None] | None = None,
                  session_factory: Callable[[], aiohttp.ClientSession] | None = None):
         self.name = name
+        self.source, _, mk = name.partition(".")
+        self.market = mk or "spot"
         self.hosts = tuple(hosts)
         self.bucket = TokenBucket(capacity, rate)
         self.timeout = timeout
@@ -194,6 +197,7 @@ class SourceTransport:
         ttl — сколько держать в кэше; max_age — максимально допустимый возраст для ЭТОГО вызова
         (Safety Engine передаёт свой предел: кэш старше него не используется).
         """
+        source_policy.check(self.source, source_policy.current_purpose(), self.market)  # Source Policy — до кэша и сети
         params = dict(params or {})
         key = (path, tuple(sorted((k, str(v)) for k, v in params.items())))
         hit = self.cached(key)
@@ -225,7 +229,13 @@ class SourceTransport:
         if wait > 0:
             raise SourceUnavailable(f"{self.name}: источник на паузе ещё {wait:.0f} с")
         last: MarketDataError | None = None
-        hosts = [h for h in self.hosts if h not in self.stats.restricted_hosts] or list(self.hosts)
+        if self.stats.restricted_hosts:
+            # Ответ «недоступно из региона» окончателен для источника: другие хосты/зеркала не перебираются.
+            raise SourceRestricted(f"{self.name}: источник недоступен из региона оператора — не обходится")
+        purpose = source_policy.current_purpose()
+        hosts = [h for h in self.hosts if source_policy.allowed(self.source, purpose, self.market, h)]
+        if not hosts:
+            raise source_policy.PolicyDenied(f"{self.name}: нет разрешённых хостов")
         for host in hosts:
             for attempt in range(self.retries + 1):
                 await self.bucket.acquire(cost)
@@ -261,7 +271,7 @@ class SourceTransport:
                 last = err
                 if isinstance(err, SourceRestricted):
                     self.stats.restricted_hosts.add(host)
-                    break                      # следующий официальный хост этой биржи
+                    raise err                  # без перебора других хостов — это был бы обход ограничения
                 if attempt < self.retries:     # 5xx и прочие временные
                     await asyncio.sleep(backoff_delay(attempt))
                     continue

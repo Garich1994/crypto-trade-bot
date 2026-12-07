@@ -21,6 +21,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 
+from market_data import source_policy
 from market_data.models import Candle, Liquidation, OrderBook, Quote, Trade, _fin
 from market_data.symbols import split_symbol
 from market_data.transport import backoff_delay
@@ -135,7 +136,14 @@ class ManagedStream:
 
     async def run(self, max_sessions: int | None = None) -> None:
         attempt, sessions = 0, 0
+        src, _, mk = self.name.partition(":")
         while not self._stop.is_set():
+            # Source Policy проверяется перед КАЖДЫМ подключением (политика могла быть сужена на ходу).
+            ok, why = source_policy.decision(src, "collect", mk or None)
+            if not ok:
+                self.stats.last_error = f"SOURCE_POLICY: {why}"[:200]
+                self._state("disconnected", reason="source_policy", detail=why)
+                raise source_policy.PolicyDenied(why)
             sessions += 1
             t_try = time.time()
             conn = None

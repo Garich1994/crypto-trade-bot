@@ -154,9 +154,17 @@ def check_candles(candles: list[Candle], tf: str, *, expect_closed: bool = False
 def check_quote(q: Quote, *, max_age: float, min_quote_volume: float = 0.0, max_spread_pct: float = 1.0,
                 now: float | None = None) -> QualityReport:
     r = QualityReport(f"{q.source}:{q.market}:{q.symbol}:quote")
-    age = q.age_sec(now)
-    r.stats = {"age_sec": round(age, 3), "spread_pct": q.spread_pct, "fallback": q.fallback}
-    if q.last is None and (q.bid is None or q.ask is None):
+    # Возраст ЦЕНЫ, а не последнего сообщения: частичное WS-обновление (например, только объём) не делает
+    # старую цену свежей. bid/ask старше допустимого в проверки книги не берутся (и отмечаются).
+    age = q.price_age_sec(now)
+    bid, ask = q.bid, q.ask
+    stale_book = [n for n in ("bid", "ask") if getattr(q, n) is not None and q.field_age(n, now) > max_age]
+    if stale_book:
+        bid = ask = None
+    r.stats = {"age_sec": round(age, 3), "message_age_sec": round(q.age_sec(now), 3),
+               "spread_pct": q.spread_pct if not stale_book else None, "fallback": q.fallback,
+               "stale_fields": stale_book}
+    if q.last is None and (bid is None or ask is None):
         r.add("UNAVAILABLE", "нет цены")
         return r
     for name, v in (("last", q.last), ("bid", q.bid), ("ask", q.ask)):
@@ -166,9 +174,9 @@ def check_quote(q: Quote, *, max_age: float, min_quote_volume: float = 0.0, max_
         r.add("STALE", f"котировка устарела: {age:.1f} с > {max_age:.0f} с")
     if age < -5:
         r.add("FUTURE_TS", f"метка котировки в будущем на {-age:.1f} с")
-    if q.bid and q.ask and q.bid > q.ask:
-        r.add("CROSSED_BOOK", f"bid {q.bid} > ask {q.ask}")
-    sp = q.spread_pct
+    if bid and ask and bid > ask:
+        r.add("CROSSED_BOOK", f"bid {bid} > ask {ask}")
+    sp = r.stats["spread_pct"]
     if sp is not None and sp > max_spread_pct:
         r.add("WIDE_SPREAD", f"спред {sp:.3f}% > {max_spread_pct}%")
     if min_quote_volume and (q.quote_volume_24h or 0) < min_quote_volume:

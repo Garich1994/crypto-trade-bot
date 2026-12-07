@@ -1801,7 +1801,7 @@ def _check_index_html(errors: list[str]) -> None:
 
     if "Не финансовый совет. Наблюдения, не рекомендации" not in html:
         errors.append("index.html: нет футер-дисклеймера")
-    if "Скоринг — качество сетапа" not in html:
+    if "Скоринг — совпадение с формальными правилами" not in html:
         errors.append("index.html: нет оговорки про скоринг (качество, не вероятность)")
     if len(errors) == before:
         print(f"  {OK} 3 раздела + сетап ①–⑧, Lightweight Charts, WebSocket, честность на месте")
@@ -1930,7 +1930,7 @@ def _check_autopush(errors: list[str]) -> None:
         # Текст пуша нейтральный, без запрещённых слов.
         msg = format_push(brief["ideas"][0])
         _check_forbidden(msg, "autopush", errors)
-        if "Наблюдение, не рекомендация" not in msg or "Сила сетапа 82/100" not in msg:
+        if "Наблюдение, не рекомендация" not in msg or "Баллы правил 82/100" not in msg:
             errors.append("autopush: формат пуша неполный")
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
@@ -1981,7 +1981,7 @@ async def _check_autopush_source(errors: list[str]) -> None:
         if events:
             msg = format_push(events[0]["idea"])
             _check_forbidden(msg, "autopush-src", errors)
-            if "Сила сетапа 80/100" not in msg:
+            if "Баллы правил 80/100" not in msg:
                 errors.append(f"autopush-src: формат пуша неполный ({msg!r})")
 
         # Warming: кэш пуст — цикл пропускается, подписчик остаётся due (не помечен).
@@ -2076,8 +2076,12 @@ async def _run() -> int:
 
 
 def main() -> None:
+    # Живые запросы selftest — диагностика оператора (Source Policy: diagnostic): результаты видит только
+    # оператор в терминале, не хранятся и не показываются пользователям.
+    from market_data import source_policy
     try:
-        code = asyncio.run(_run())
+        with source_policy.purpose("diagnostic"):
+            code = asyncio.run(_run())
     except KeyboardInterrupt:
         code = 1
     sys.exit(code)

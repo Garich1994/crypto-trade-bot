@@ -38,7 +38,13 @@ __all__ = ["DataAgentError", "ALLOWED_INTERVALS", "get_klines", "get_klines_hist
 
 def _binance() -> BinanceAdapter:
     """Адаптер Binance из общего движка (тот же пул соединений, лимиты и кэш, что у остальных модулей)."""
+    from market_data import source_policy
     from market_data.engine import engine
+    # Фасад отдаёт данные пользовательским функциям (сканер, графики, бот) — это «показ» (display).
+    # Исключение — явная диагностика оператора (`with source_policy.purpose("diagnostic")`, например selftest):
+    # тогда транспорт проверяет разрешение diagnostic. Резервный адаптер подчиняется той же политике.
+    if source_policy.current_purpose() != "diagnostic":
+        source_policy.check("binance", "display", "spot")
     try:
         ad = engine().adapter("binance")
     except MarketDataError:

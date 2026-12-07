@@ -125,6 +125,26 @@ def candle(t, o=100.0, h=101.0, l=99.0, c=100.5, v=10.0, closed=True, tf="1h", s
     return Candle(source, "spot", sym, tf, t, o, h, l, c, v, v * c, closed)
 
 
+# Механика движка проверяется на РАЗРЕШАЮЩЕЙ тестовой политике; реальная политика источников —
+# в tests/test_source_policy.py.
+from market_data import source_policy as _sp  # noqa: E402
+
+_PERMISSIVE = [_sp.SourcePolicy(source=s, status="approved", permissions=frozenset(_sp.PURPOSES),
+                                markets=frozenset({"spot", "linear"}), basis="тест")
+               for s in ("binance", "bybit", "fake", "src", "a", "b", "t", "coinbase", "kraken")]
+_OVERRIDE = None
+
+
+def setUpModule():
+    global _OVERRIDE
+    _OVERRIDE = _sp.override(*_PERMISSIVE, replace=True)
+    _OVERRIDE.__enter__()
+
+
+def tearDownModule():
+    _OVERRIDE.__exit__(None, None, None)
+
+
 # =====================================================================
 
 class SymbolTests(unittest.TestCase):
@@ -332,12 +352,17 @@ class TransportTests(unittest.TestCase):
                     return FakeResp(451, {"code": 0, "msg": "Service unavailable from a restricted location"})
                 return FakeResp(200, {"ok": True})
             t, _ = transport(handler, hosts=("https://main", "https://mirror"))
-            body, _ = await t.get_json("/x")
-            await t.get_json("/y")
-            return body, hits, t.stats.restricted_hosts
-        body, hits, restricted = run(go())
-        self.assertEqual(body, {"ok": True})
-        self.assertEqual(hits, ["https://main/x", "https://mirror/x", "https://mirror/y"])  # без повторов на 451
+            errs = []
+            for path in ("/x", "/y"):
+                try:
+                    await t.get_json(path)
+                except SourceRestricted as exc:
+                    errs.append(exc)
+            return errs, hits, t.stats.restricted_hosts
+        errs, hits, restricted = run(go())
+        # Phase 04.1: ответ «недоступно из региона» окончателен — зеркала не перебираются, повторов нет.
+        self.assertEqual(len(errs), 2)
+        self.assertEqual(hits, ["https://main/x"])
         self.assertEqual(restricted, {"https://main"})
 
     def test_cloudfront_403_is_restricted(self):

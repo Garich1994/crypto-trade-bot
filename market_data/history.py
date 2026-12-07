@@ -22,6 +22,7 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
+from market_data import source_policy
 from market_data.errors import StorageLimit
 from market_data.models import TIMEFRAMES, Candle, now_ms, tf_ms
 from market_data.quality import SEVERITY, check_candles
@@ -106,6 +107,8 @@ class HistoryStore:
         """Записать закрытые свечи. Незакрытые и некорректные отбрасываются (с учётом в итогах)."""
         if self.size_mb() >= self.max_mb:
             raise StorageLimit(f"хранилище истории {self.size_mb():.0f} МБ ≥ лимита {self.max_mb:.0f} МБ")
+        for src, mk in {(c.source, c.market) for c in candles}:
+            source_policy.check(src, "store", mk)          # Source Policy: хранение разрешено явно
         closed = [c for c in candles if c.closed]
         report = check_candles(closed, closed[0].tf, expect_closed=True) if closed else None
         bad = {i.at for i in (report.issues if report else []) if i.severity == "rejected" and i.at is not None}
@@ -282,6 +285,7 @@ async def sync(store: HistoryStore, adapter, market: str, symbol: str, tf: str, 
     """Инкрементальная загрузка + дозагрузка пропусков в [start, end). end по умолчанию — последняя закрытая свеча."""
     if tf not in TIMEFRAMES:
         raise ValueError(f"таймфрейм {tf} не поддерживается")
+    source_policy.check(adapter.name, "store", market)      # до сети: хранить нельзя — и не запрашиваем
     step = tf_ms(tf)
     t0 = now_ms()
     end_ms = min(end_ms if end_ms is not None else t0, t0 - t0 % step)

@@ -8,6 +8,10 @@
 
 Выводит по каждому эндпоинту: HTTP-код, задержку и короткую причину отказа (если есть).
 Отказ по региону (403/451) — это ограничение, которое мы НЕ обходим.
+
+Phase 04.1: проверяются только эндпоинты, разрешённые Source Policy для диагностики (market_data/source_policy.py):
+Bybit, основной API Binance и фьючерсы Binance недоступны оператору из США и НЕ запрашиваются — в том числе
+с сервера в Германии (это был бы обход ограничения). Остальные строки выводятся как «пропущено политикой».
 """
 from __future__ import annotations
 
@@ -38,6 +42,19 @@ PROBES = [
     ("bybit", "linear funding history", "https://api.bybit.com/v5/market/funding/history?category=linear&symbol=BTCUSDT&limit=2"),
     ("bybit", "spot instruments", "https://api.bybit.com/v5/market/instruments-info?category=spot&symbol=BTCUSDT"),
 ]
+
+
+def _policy_filter():
+    """(источник, рынок, хост) → разрешено ли diagnostic. Без политики скрипт не работает."""
+    import os
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    from market_data import source_policy  # noqa: E402
+
+    def ok(src: str, url: str) -> tuple[bool, str]:
+        host = "/".join(url.split("/")[:3])
+        market = "linear" if ("fapi." in url or "category=linear" in url) else "spot"
+        return source_policy.decision(src, "diagnostic", market, host)
+    return ok
 
 
 def probe(url: str) -> dict:
@@ -77,7 +94,13 @@ def main() -> int:
         except Exception:  # noqa: BLE001
             pass
     out = []
+    allowed = _policy_filter()
     for src, what, url in PROBES:
+        ok, why = allowed(src, url)
+        if not ok:
+            out.append({"source": src, "what": what, "url": url, "code": None, "ms": 0,
+                        "note": f"пропущено Source Policy: {why}"[:160]})
+            continue
         r = probe(url)
         out.append({"source": src, "what": what, "url": url, **r})
     if "--json" in sys.argv:

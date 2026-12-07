@@ -198,7 +198,7 @@
     <div class="nav-item" data-s="s-alerts"><span class="ni">🔔</span>Алерты</div>
     <div class="side-sep">Флоу сетапа</div>
     <div class="side-flow">① <b>График</b> → ② <b>Новости</b> → ③ <b>Вход</b> → ④ <b>Выход</b> → ⑤ <b>Машина времени</b> → ⑥ <b>Бюджет</b> → ⑦ <b>Риск-гейт</b> → ⑧ <b>Билет</b></div>
-    <div class="side-foot">⚠️ Не финансовый совет.<br>Наблюдения, не рекомендации.<br>Скоринг — качество сетапа, не вероятность.</div>
+    <div class="side-foot">⚠️ Не финансовый совет.<br>Наблюдения, не рекомендации.<br>Скоринг — совпадение с формальными правилами, не прогноз и не вероятность.</div>
   </aside>
 
   <div class="main">
@@ -231,7 +231,7 @@
         <div class="muted" id="sc-upd" style="font-size:11.5px"></div>
       </div>
     </div>
-    <div class="srcnote">Вся вселенная USDT-пар Binance, отсортированы по силе сетапа (тренд/объём/RSI/уровни/структура по правилам). Цена и 24ч — вживую по WebSocket; RSI — по последнему проходу сканера. Скоринг — качество сетапа, НЕ вероятность. Это наблюдения, не рекомендации. Не финансовый совет.</div>
+    <div class="srcnote">Вся вселенная USDT-пар Binance, отсортированы по баллам совпадения с правилами (тренд/объём/RSI/уровни/структура). Цена и 24ч — вживую по WebSocket; RSI — по последнему проходу сканера. Скоринг — совпадение с формальными правилами, НЕ прогноз и НЕ вероятность: связь баллов с исходами сделок не подтверждена. Это наблюдения, не рекомендации. Не финансовый совет.</div>
     <div class="chips" id="sc-chips">
       <span class="chip on" data-f="all">Все</span>
       <span class="chip" data-f="long">Лонг</span>
@@ -337,7 +337,7 @@
   </section>
 
     </div><!-- /viewport -->
-    <div class="footbar">⚠️ Не финансовый совет. Наблюдения, не рекомендации. Скоринг — качество сетапа, не вероятность. Данные — Binance (публичные).</div>
+    <div class="footbar">⚠️ Не финансовый совет. Наблюдения, не рекомендации. Скоринг — совпадение с формальными правилами, не прогноз и не вероятность. Данные — Binance (публичные).</div>
   </div><!-- /main -->
 </div><!-- /shell -->
 
@@ -499,7 +499,7 @@ function renderScanList(){
     <th onclick="sortScan('symbol')">Пара ${ar('symbol')}</th>
     <th>Паттерн</th>
     <th class="hide-m">Сторона</th>
-    <th class="num" onclick="sortScan('score')">Сила ${ar('score')}</th>
+    <th class="num" onclick="sortScan('score')">Баллы правил ${ar('score')}</th>
     <th class="num" onclick="sortScan('price')">Цена ${ar('price')}</th>
     <th class="num" onclick="sortScan('change_24h')">24ч ${ar('change_24h')}</th>
     <th class="num hide-m" onclick="sortScan('rsi')">RSI ${ar('rsi')}</th>
@@ -665,7 +665,7 @@ async function stepEntry(){
   const sum=document.getElementById('en-sum'), fx=document.getElementById('en-factors'), rg=document.getElementById('en-ring');
   const d=await J(`/api/entry?symbol=${STATE.symbol}&tf=${STATE.tf}&side=${STATE.side}`);
   if(!(d.ok&&d.entry)){ fx.innerHTML='<div class="muted">Нет данных.</div>'; setVerdict('v-entry','warn','нет данных'); return; }
-  const e=d.entry; rg.innerHTML=ring(e.score,'сила входа');
+  const e=d.entry; rg.innerHTML=ring(e.score,'баллы правил');
   sum.textContent='Скоринг условий входа — качество момента по правилам, не вероятность успеха.';
   const fac=e.factors||[];
   fx.innerHTML=fac.map(f=>{ const mx=f.max||Math.max(Math.abs(f.points),1); const p=Math.max(0,Math.min(100,Math.round(100*f.points/mx))); const col=p>=66?'#0ecb81':p>=33?'#e8b33d':'#f6465d'; const lab=f.name||f.label||'';
