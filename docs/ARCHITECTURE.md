@@ -176,8 +176,15 @@ backoff), WebSocket-потоки, история закрытых свечей (
 
 ## 10. Дальше
 
-Следующий этап после Market Data Engine — Strategy Laboratory и Professional Quant Backtesting Engine (по отдельному
-заданию): опираются на `HistoryStore.query(as_of_ms=…)`, `create_snapshot`/`load_snapshot` и `chronological_splits`.
+**Strategy Laboratory (Phase 04, ветка `phase-04-strategy-lab`, на проде нет)** — пакет `strategy_lab/` поверх MDE:
+`HistoryStore.create_snapshot/load_snapshot` (dataset_id + SHA-256) → `features` (point-in-time) → `strategies`
+(условия как код, версия + хеш) → `simulator` (барная модель с издержками) → `stats` (блочный бутстреп, Holm/BH) →
+`registry` (SQLite `data/strategy_lab.db`, заморозка параметров, однократный OOS, неизменяемые прогоны) → `lab.run_study`
+(вердикты, калибровка score, события отдела `strategy_lab`). Не подключён к боту/сайту; запуск — `scripts/lab_study.py`.
+Подробно — `STRATEGY_LAB.md`.
+
+Следующий этап — Professional Quant Backtesting Engine (по отдельному заданию): событийный движок, walk-forward,
+стакан/ликвидность, funding и шорты, перенос выводов лаборатории в интерфейс.
 
 Продуктовая концепция — `PRODUCT_VISION.md`; 3D-штаб-квартира — `VIRTUAL_HEADQUARTERS.md`; формат событий агентов,
 хранение, изоляция и правила интерфейса — `AGENT_EVENT_ARCHITECTURE.md` (спецификация, код не написан).
