@@ -22,7 +22,7 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
-from market_data import source_policy
+from market_data import source_policy, transport
 from market_data.errors import StorageLimit
 from market_data.models import TIMEFRAMES, Candle, now_ms, tf_ms
 from market_data.quality import SEVERITY, check_candles
@@ -296,7 +296,8 @@ async def sync(store: HistoryStore, adapter, market: str, symbol: str, tf: str, 
     try:
         for a, b in store.gaps(adapter.name, market, sym, tf, start_ms, end_ms):
             totals["requests_ranges"] += 1
-            got = await adapter.candles_range(market, sym, tf, a, b)
+            with transport.no_cache():      # страницы истории нужны один раз — в кэш транспорта не кладём
+                got = await adapter.candles_range(market, sym, tf, a, b)
             if not got:
                 if b <= t0 - 2 * step:     # пустой интервал в прошлом — фиксируем, чтобы не долбить биржу
                     store.mark_empty(adapter.name, market, sym, tf, a, b)

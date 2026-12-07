@@ -266,6 +266,20 @@ class TransportTests(unittest.TestCase):
         self.assertEqual(st.dedup_hits, 19)
         self.assertEqual(st.cache_hits, 1)
 
+    def test_no_cache_context_keeps_cache_empty(self):
+        """Постраничная загрузка истории не кладёт страницы в кэш (иначе — гигабайты памяти при наполнении)."""
+        from market_data.transport import no_cache
+
+        async def go():
+            t, sess = transport(lambda u, p: FakeResp(200, [[1, "1"]]))
+            with no_cache():
+                await t.get_json("/k", {"s": "A"}, ttl=60)
+                await t.get_json("/k", {"s": "B"}, ttl=60)
+            inside = len(t._cache)
+            await t.get_json("/k", {"s": "C"}, ttl=60)      # вне контекста кэш работает как раньше
+            return inside, len(t._cache)
+        self.assertEqual(run(go()), (0, 1))
+
     def test_max_age_bypasses_old_cache(self):
         async def go():
             t, sess = transport(lambda u, p: FakeResp(200, {"x": 1}))
