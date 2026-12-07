@@ -423,7 +423,10 @@ def format_brief(brief: dict, auto: bool = False) -> str:
     lines.append(f"Рынок: {brief.get('market_summary', '')}")
 
     news = brief.get("news") or []
-    if news:
+    if brief.get("news_disabled"):
+        lines.append("")
+        lines.append("📰 Новости: лента временно отключена (Source Policy).")
+    elif news:
         lines.append("")
         lines.append("📰 Новости:")
         for it in news[:3]:
@@ -593,8 +596,18 @@ def _ago(dt: datetime) -> str:
     return f"{hours} ч назад"
 
 
-def format_news(items: list[dict]) -> str:
+def format_news_disabled(status: dict) -> str:
+    """/news при отключённых Source Policy лентах: статус и обычные ссылки на официальные сайты."""
+    lines = ["📰 " + (status.get("message") or "Новостная лента временно отключена (Source Policy)."), ""]
+    for link in status.get("links") or []:
+        lines.append(f"• {link['source']}: {link['url']}")
+    return "\n".join(lines).rstrip()
+
+
+def format_news(items: list[dict], status: dict | None = None) -> str:
     """Собрать текст ответа на /news."""
+    if status is not None and not status.get("enabled", True):
+        return format_news_disabled(status)
     if not items:
         return (
             "📰 Свежих новостей за последние 24 часа не нашлось "
