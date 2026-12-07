@@ -284,16 +284,30 @@ def position_risk(side: str, entry: float, qty: float, stop: float | None,
     return abs(entry - stop) * qty + notional * fee_rate + stop * qty * fee_rate
 
 
-async def _default_fetcher(symbol: str) -> tuple[float, float]:
-    from agents.data_agent import get_ticker_24h
-    t = await get_ticker_24h(symbol)
-    return float(t["lastPrice"]), float(t.get("closeTime") or 0) / 1000.0
+async def _mde_fetcher(symbol: str, max_age: float | None = None) -> tuple[float, float]:
+    """Котировка из Market Data Engine: только эталонный источник исполнения (Binance spot), без резерва,
+    свежее max_age и с проверкой качества (Phase 03). Раньше бралась 24ч-статистика из кэша до 60 с, а
+    «возрастом» считался closeTime окна статистики — он почти всегда «сейчас», даже если кэш старше."""
+    from market_data import engine
+    return await engine().safety_quote(symbol, max_age=float(max_age or 60))
+
+
+#: Точка подмены источника котировок (тесты подменяют функцией fetcher(symbol) → (цена, ts)).
+_default_fetcher = _mde_fetcher
 
 
 async def _market_price(symbol: str, lim: Limits, fetcher) -> float:
     from agents.data_agent import DataAgentError
+    from market_data.errors import DataStale
     try:
-        price, ts = await (fetcher or _default_fetcher)(symbol)
+        f = fetcher or _default_fetcher
+        if f is _mde_fetcher:
+            price, ts = await f(symbol, lim.max_data_age_sec)
+        else:
+            price, ts = await f(symbol)
+    except DataStale as exc:
+        raise Rejected(DATA_STALE, f"котировка не прошла проверку свежести: {exc}"[:200],
+                       {"error": type(exc).__name__})
     except (DataAgentError, asyncio.TimeoutError, OSError) as exc:
         raise Rejected(DATA_UNAVAILABLE, "источник котировок недоступен — операция отложена",
                        {"error": type(exc).__name__})

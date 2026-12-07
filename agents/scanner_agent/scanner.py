@@ -285,6 +285,18 @@ async def scan(timeframe: str = DEFAULT_TIMEFRAME, top_n: int = DEFAULT_TOP_N) -
     return findings
 
 
+def _emit_handoff(timeframe: str, requested: int, with_data: int, seconds: float) -> None:
+    """Одно событие на проход сканера (не на пару): Data Center передал данные сканеру (Phase 03)."""
+    try:
+        from market_data.events import BUS
+        BUS.emit("handoff_scanner", source="binance", agent_role="engine",
+                 payload={"to": "scanner.universe", "timeframe": timeframe, "pairs_requested": requested,
+                          "pairs_with_data": with_data, "duration_sec": round(seconds, 2)},
+                 handoff={"to_agent_id": "scanner.universe", "to_task_id": None, "payload_ref": None})
+    except Exception:  # noqa: BLE001 — события не должны ломать скан
+        pass
+
+
 def _select_all_universe(tickers: list[dict], cap: int) -> list[dict]:
     """Все торгуемые USDT-пары (без стейблов и leveraged), срез по объёму до cap."""
     usdt = [t for t in tickers if _is_tradable_usdt(str(t.get("symbol", "")))]
@@ -330,8 +342,10 @@ async def scan_all(
             except Exception:  # noqa: BLE001 — сбой по паре не валит весь скан
                 return None
 
+    t_start = time.monotonic()
     results = await asyncio.gather(*(_one(t) for t in universe))
     findings = [r for r in results if r is not None]
+    _emit_handoff(timeframe, len(universe), len(findings), time.monotonic() - t_start)
 
     # По силе сетапа (desc), затем по числу паттернов — слабые идут вниз сами.
     findings.sort(

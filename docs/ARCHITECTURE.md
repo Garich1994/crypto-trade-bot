@@ -109,14 +109,22 @@ SQLite `data/journal.db` (volume, переживает пересборку; `CR
 
 ## 6. Рыночные данные и реальное время
 
+**Phase 03 (ветка, на проде ещё нет):** все серверные запросы идут через Market Data Engine (`market_data/`,
+см. `MARKET_DATA_ENGINE.md`): адаптеры Binance и Bybit V5, общий транспорт (одна сессия, лимиты, single-flight,
+backoff), WebSocket-потоки, история закрытых свечей (`data/market_data.db`), Data Quality, реестр инструментов,
+события Data Center. `agents/data_agent` — совместимый фасад. Safety Engine берёт котировку через
+`engine().safety_quote()` (только Binance spot, без резерва, строгая свежесть).
+
 | Канал | Источник | Доступ из США |
 |---|---|---|
 | REST (сервер) | `data-api.binance.vision` → `api.binance.com` | mirror ✅ / основной ❌ 451 |
-| Funding (сервер) | `fapi.binance.com` | ❔ (при недоступности — None) |
+| Funding (сервер) | `fapi.binance.com` | ❌ 451 (проверено), на сервере (DE) ✅ |
+| Bybit V5 REST/WS (сервер, Phase 03) | `api.bybit.com`, `stream.bybit.com` | ❌ 403 geo-block, на сервере (DE) ✅ |
 | WS (браузер) | `data-stream.binance.vision` → `stream.binance.com:9443` | mirror ✅ / основной ❌ 451 |
 | Новости | RSS CoinDesk, Cointelegraph | ✅ (CoinDesk отвечал 429) |
 
-Свечи запрашиваются с последней **незакрытой** свечой — см. QUANT_AUDIT.
+Свечи для графиков и «живого» анализа запрашиваются с последней **незакрытой** свечой (помечена `closed=False`);
+бэктест, Монте-Карло и Market Index (объём) с Phase 03 используют только закрытые свечи — см. QUANT_AUDIT.
 
 ## 7. Кэши и фоновые задачи
 
@@ -167,6 +175,9 @@ SQLite `data/journal.db` (volume, переживает пересборку; `CR
 Подробно — `DEPLOY.md`.
 
 ## 10. Дальше
+
+Следующий этап после Market Data Engine — Strategy Laboratory и Professional Quant Backtesting Engine (по отдельному
+заданию): опираются на `HistoryStore.query(as_of_ms=…)`, `create_snapshot`/`load_snapshot` и `chronological_splits`.
 
 Продуктовая концепция — `PRODUCT_VISION.md`; 3D-штаб-квартира — `VIRTUAL_HEADQUARTERS.md`; формат событий агентов,
 хранение, изоляция и правила интерфейса — `AGENT_EVENT_ARCHITECTURE.md` (спецификация, код не написан).
