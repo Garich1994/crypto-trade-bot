@@ -133,15 +133,22 @@ _PERMISSIVE = [_sp.SourcePolicy(source=s, status="approved", permissions=frozens
                                 markets=frozenset({"spot", "linear"}), basis="тест")
                for s in ("binance", "bybit", "fake", "src", "a", "b", "t", "coinbase", "kraken")]
 _OVERRIDE = None
+_LEGACY = None
 
 
 def setUpModule():
-    global _OVERRIDE
+    # Также разрешающая подмена production-политики фасада (`core/data_policy.py`): её реальные запреты
+    # (показ и эталон Binance отключены) проверяются в tests/test_data_policy.py.
+    global _OVERRIDE, _LEGACY
+    from core import data_policy
     _OVERRIDE = _sp.override(*_PERMISSIVE, replace=True)
     _OVERRIDE.__enter__()
+    _LEGACY = data_policy.override(data_policy.permissive_for_tests())
+    _LEGACY.__enter__()
 
 
 def tearDownModule():
+    _LEGACY.__exit__(None, None, None)
     _OVERRIDE.__exit__(None, None, None)
 
 
