@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 """Реальная read-only проверка Market Data Engine на публичных данных (без ключей, без записи в боевые БД).
 
-  python scripts/mde_live_check.py [--sources binance,bybit] [--ws-seconds 30] [--json]
+  python scripts/mde_live_check.py [--sources binance,coinbase,kraken] [--ws-seconds 30] [--json]
 
 Что делает: для каждого источника и рынка — список инструментов, котировка, свечи + проверка качества, стакан,
 сделки, funding/OI; межбиржевое сравнение; WebSocket Bybit (тикеры + ликвидации) с принудительным разрывом
 для замера восстановления; загрузка истории во ВРЕМЕННУЮ базу (замер скорости и размера).
 Если источник недоступен из региона — это фиксируется как ограничение (обход не выполняется).
+
+Phase 04.1: все запросы идут с целью diagnostic и подчиняются Source Policy — источник или рынок без разрешения
+diagnostic не запрашивается (Bybit отключён полностью, Binance — только spot через data-api.binance.vision);
+загрузка истории — только для источников с разрешением store; межбиржевое сравнение — только при разрешении display.
 """
 from __future__ import annotations
 
@@ -21,6 +25,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("CRYPTOPILOT_NO_DOTENV", "1")
 
+from market_data import source_policy  # noqa: E402
 from market_data.engine import MarketDataEngine  # noqa: E402
 from market_data.errors import MarketDataError  # noqa: E402
 from market_data.events import EventBus  # noqa: E402
@@ -45,6 +50,13 @@ async def check_source(e: MarketDataEngine, name: str, out: dict) -> None:
     for market in ("spot", "linear"):
         r: dict = {}
         out[f"{name}:{market}"] = r
+        ok, why = source_policy.decision(name, "diagnostic", market)
+        if not ok:
+            r["skipped_by_policy"] = why
+            continue
+        if not ad.supports(market, "quote"):
+            r["not_supported"] = True
+            continue
         ins, ms, err = await timed(ad.instruments(market))
         r["instruments"] = {"ms": ms, "error": err, "count": len(ins or []),
                             "trading": sum(1 for i in ins or [] if i.status == "trading"),
@@ -117,6 +129,9 @@ async def history_check(e: MarketDataEngine, names: list[str]) -> dict:
         st = HistoryStore(os.path.join(d, "md.db"))
         start = now_ms() - 30 * 86_400_000
         for name in names:
+            if not source_policy.allowed(name, "store", "spot"):
+                out[name] = {"skipped_by_policy": source_policy.decision(name, "store", "spot")[1]}
+                continue
             for tf in ("1h", "5m"):
                 t0 = time.perf_counter()
                 try:
@@ -141,14 +156,21 @@ async def history_check(e: MarketDataEngine, names: list[str]) -> dict:
 async def main_async(sources: list[str], ws_seconds: float) -> dict:
     bus = EventBus(aggregate_sec=5)
     from market_data.engine import ADAPTERS
+    out: dict = {"checked_at": now_ms(), "sources": {}, "policy": source_policy.report()}
+    denied = {n: source_policy.decision(n, "diagnostic")[1] for n in sources
+              if not source_policy.allowed(n, "diagnostic")}
+    sources = [n for n in sources if n not in denied]
+    out["skipped_by_policy"] = denied
     e = MarketDataEngine({n: ADAPTERS[n]() for n in sources}, bus=bus)
-    out: dict = {"checked_at": now_ms(), "sources": {}}
     for n in sources:
         await check_source(e, n, out["sources"])
-    out["cross_check_spot"] = await e.cross_check("BTCUSDT", "spot", max_pct=0.5)
-    out["cross_check_linear"] = await e.cross_check("BTCUSDT", "linear", max_pct=0.5)
+    for mk in ("spot", "linear"):
+        if any(source_policy.allowed(n, "display", mk) for n in sources):
+            out[f"cross_check_{mk}"] = await e.cross_check("BTCUSDT", mk, max_pct=0.5)
+        else:
+            out[f"cross_check_{mk}"] = "не выполнено: показ/сравнение не разрешены Source Policy"
     reachable = [n for n in sources if not out["sources"].get(f"{n}:spot", {}).get("restricted")]
-    if "bybit" in reachable and ws_seconds > 0:
+    if "bybit" in reachable and ws_seconds > 0 and source_policy.allowed("bybit", "diagnostic", "linear"):
         out["ws_bybit"] = await ws_check(e, ws_seconds)
     out["history"] = await history_check(e, reachable)
     bus.flush()
@@ -171,10 +193,11 @@ def main() -> int:
     except Exception:  # noqa: BLE001
         pass
     ap = argparse.ArgumentParser()
-    ap.add_argument("--sources", default="binance,bybit")
+    ap.add_argument("--sources", default="binance,coinbase,kraken")
     ap.add_argument("--ws-seconds", type=float, default=30)
     a = ap.parse_args()
-    r = asyncio.run(main_async([s.strip() for s in a.sources.split(",") if s.strip()], a.ws_seconds))
+    with source_policy.purpose("diagnostic"):
+        r = asyncio.run(main_async([s.strip() for s in a.sources.split(",") if s.strip()], a.ws_seconds))
     print(json.dumps(r, ensure_ascii=False, indent=1, default=str))
     return 0
 

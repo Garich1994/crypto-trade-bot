@@ -475,7 +475,7 @@ def format_best(data: dict) -> str:
     for i, idea in enumerate(ideas, 1):
         side_ru = _SIDE_RU.get(idea["side"], idea["side"])
         sk = idea.get("skeptic") or {}
-        lines.append(f"{i}. {idea['pair']} · {side_ru} — сила {idea['score']}/100")
+        lines.append(f"{i}. {idea['pair']} · {side_ru} — баллы правил {idea['score']}/100")
         lines.append(
             f"   вход {_fmt_price(idea['entry'])}, стоп {_fmt_price(idea['stop'])}, "
             f"тейк1 {_fmt_price(idea['take1'])} (R:R {idea['rr1']:.2f}), "
@@ -499,7 +499,7 @@ def format_push(idea: dict) -> str:
     top_names = ", ".join(f["name"] for f in top2) if top2 else "—"
     return (
         f"🔔 {idea['symbol']} · {side_ru}\n"
-        f"Сила сетапа {score}/100 — {top_names}\n"
+        f"Баллы правил {score}/100 — {top_names}\n"
         f"Вход {_fmt_price(idea['entry'])}, стоп {_fmt_price(idea['stop'])}, "
         f"тейк {_fmt_price(idea['take1'])}\n"
         f"Скептик: пройдено {idea['skeptic_passed']}/{idea['skeptic_total']}\n"

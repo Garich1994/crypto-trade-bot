@@ -1,5 +1,5 @@
-"""Адаптеры бирж (только публичные рыночные данные). Подключены: Binance, Bybit.
+"""Адаптеры бирж (только публичные рыночные данные): Binance, Bybit, Coinbase, Kraken.
 
-Coinbase, Kraken, Binance.US — доступность проверена (`scripts/probe_sources.py`), адаптеры НЕ созданы на этом
-этапе: интерфейс `MarketDataAdapter` готов, фиктивных адаптеров нет (см. docs/DATA_SOURCES.md).
+Какие из них и для каких целей реально используются, решает Source Policy (`market_data/source_policy.py`,
+docs/DATA_SOURCES.md §0). Binance.US не подключён.
 """

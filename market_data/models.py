@@ -97,14 +97,37 @@ class Quote:
     funding_rate: float | None = None    # только linear
     open_interest: float | None = None   # только linear, в контрактах/базовом активе
     mark_price: float | None = None      # только linear
+    #: Момент актуальности ОТДЕЛЬНЫХ полей (epoch s, консервативно: старшая из меток биржа/получение).
+    #: Заполняется при слиянии частичных WS-обновлений: поле, не пришедшее в обновлении, сохраняет СВОЮ метку,
+    #: а не получает время нового сообщения. Пусто — все поля из одного ответа (REST).
+    field_ts: dict = field(default_factory=dict)
 
     def age_sec(self, now: float | None = None) -> float:
-        """Консервативный возраст: по более старой из меток (наша/биржевая)."""
+        """Консервативный возраст сообщения: по более старой из меток (наша/биржевая)."""
         now = time.time() if now is None else now
         ages = [now - self.received_at]
         if self.exchange_ts:
             ages.append(now - self.exchange_ts / 1000.0)
         return max(ages)
+
+    def asof(self) -> float:
+        """Момент актуальности всего сообщения (epoch s), консервативно."""
+        t = self.received_at
+        if self.exchange_ts:
+            t = min(t, self.exchange_ts / 1000.0)
+        return t
+
+    def field_age(self, name: str, now: float | None = None) -> float:
+        """Возраст конкретного поля (last, bid, ask, …)."""
+        now = time.time() if now is None else now
+        ts = self.field_ts.get(name)
+        return (now - ts) if ts is not None else self.age_sec(now)
+
+    def price_age_sec(self, now: float | None = None) -> float:
+        """Возраст цены: last, а если её нет — старшая из bid/ask."""
+        if self.last is not None:
+            return self.field_age("last", now)
+        return max(self.field_age("bid", now), self.field_age("ask", now))
 
     @property
     def spread_pct(self) -> float | None:
@@ -116,6 +139,7 @@ class Quote:
     def to_dict(self) -> dict:
         d = asdict(self)
         d["age_sec"] = round(self.age_sec(), 3)
+        d["price_age_sec"] = round(self.price_age_sec(), 3)
         d["spread_pct"] = self.spread_pct
         return d
 

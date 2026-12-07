@@ -299,6 +299,7 @@ _default_fetcher = _mde_fetcher
 async def _market_price(symbol: str, lim: Limits, fetcher) -> float:
     from agents.data_agent import DataAgentError
     from market_data.errors import DataStale
+    from market_data.source_policy import PolicyDenied
     try:
         f = fetcher or _default_fetcher
         if f is _mde_fetcher:
@@ -308,6 +309,9 @@ async def _market_price(symbol: str, lim: Limits, fetcher) -> float:
     except DataStale as exc:
         raise Rejected(DATA_STALE, f"котировка не прошла проверку свежести: {exc}"[:200],
                        {"error": type(exc).__name__})
+    except PolicyDenied as exc:
+        raise Rejected(DATA_UNAVAILABLE, f"эталонный источник котировок не разрешён Source Policy: {exc}"[:200],
+                       {"error": "PolicyDenied"})
     except (DataAgentError, asyncio.TimeoutError, OSError) as exc:
         raise Rejected(DATA_UNAVAILABLE, "источник котировок недоступен — операция отложена",
                        {"error": type(exc).__name__})
