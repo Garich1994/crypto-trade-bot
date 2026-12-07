@@ -25,7 +25,7 @@
 | `GET /api/events/stream[?since=N]` | все (с учётом видимости) | SSE-поток, правила в разделе 3 |
 | `GET /api/corp/overview` | `corp.read` | Очередь, workflow, источники, регуляторы, журнал, планировщик, AI-провайдеры, ресурсы, затраты |
 | `GET /api/corp/workflows/{id}` | владелец или автор | Задачи, попытки, CPU, результат |
-| `POST /api/corp/research` | `corp.manage` | Запуск `{"kind":"macro_brief"}`. Другие виды запрещены (400). `X-Idempotency-Key` защищает от повторного запуска |
+| `POST /api/corp/research` | `corp.manage` | Запуск `{"kind":"macro_brief"}` или `{"kind":"calendar"}`. Другие виды запрещены (400). `X-Idempotency-Key` защищает от повторного запуска. Переполненная очередь — 429 `queue_full` |
 | `POST /api/corp/workflows/{id}/cancel` | `corp.manage` | Отмена |
 | `POST /api/corp/agents/{id}/enabled` | `corp.manage` | `{"enabled": false}`. Критические службы (риск, валидатор, журнал, планировщик) отключить нельзя (409) |
 | `GET /owner/command` | страница | Owner Command Center. Данные загружаются только через API выше |
@@ -42,11 +42,14 @@ Last-Event-ID: N                  → то же, что since=N (так брау
 
 | Событие SSE | `id:` | Данные | Действие клиента |
 |---|---|---|---|
-| `snapshot` | server_seq снимка | `{server_seq, ts, agents[], state_basis}` | Заменить состояние целиком |
+| `hello` (07.1) | — | `{protocol: "cp-events/1", scope, since, heartbeat_s, max_stream_s, ts}` | Первое событие потока. `scope` = guest/user/owner: истёкшая сессия видна сразу |
+| `snapshot` | server_seq снимка | `{scope, server_seq, ts, agents[], state_basis}` | Заменить состояние целиком |
 | `agent_event` | server_seq события | Событие журнала (раздел 4) | Применить. Если `server_seq ≤ последнего применённого`, это дубль: пропустить |
-| `heartbeat` | — | `{server_seq, cursor, ts}` | Отметить соединение живым. Если сердцебиения нет больше `3 × HEARTBEAT_S`, считать поток устаревшим и переподключиться |
+| `heartbeat` | — | `{server_seq, cursor, scope, ts}` | Отметить соединение живым. Если сердцебиения нет больше `3 × HEARTBEAT_S`, считать поток устаревшим и переподключиться |
 | `resync` | — | `{reason, pruned_through_seq}` | События удалены по сроку хранения. Переподключиться без курсора (новый снимок) |
 | `reconnect` | — | `{cursor}` | Сервер закрывает поток через `CORP_SSE_MAX_S`. Переподключиться с `since=cursor` |
+
+Новые события доставляются сразу после записи в журнал (уведомление внутри процесса, Phase 07.1). Опрос раз в `CORP_SSE_POLL_S` — запасной путь.
 
 Гарантии:
 - `server_seq` монотонный и не переиспользуется. Его выдаёт SQLite AUTOINCREMENT, повтор по `event_id` номер не тратит.

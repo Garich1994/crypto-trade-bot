@@ -116,6 +116,33 @@ class Service(unittest.TestCase):
         self.assertIn("Недоступно", rep["text"])
 
 
+class Backup(unittest.TestCase):
+    def test_backup_of_live_corp_dir_is_consistent_and_restorable(self):
+        import os
+        import shutil
+        from scripts import db_backup
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+            src, dst, restored = (os.path.join(d, x) for x in ("corp", "bk", "restored"))
+            clock = Clock()
+            rt = Runtime(src, clock=clock, fetcher=Fetcher(clock=clock, sleep=lambda s: None, opener=FakeNet()))
+            wf = run(rt)
+            before = os.listdir(src)
+            r = db_backup.create(src, dst)                   # процесс «работает»: WAL не перенесён в .db
+            self.assertEqual(os.listdir(src), before)        # исходные файлы не тронуты
+            self.assertIn("orchestrator.db", r["files"])
+            self.assertGreater(r["files"]["agent_events.db"]["rows"]["agent_events"], 0)
+            self.assertEqual(db_backup.verify(r["dest"])["problems"], [])
+            os.makedirs(restored)
+            for f in r["files"]:
+                shutil.copy(os.path.join(r["dest"], f), restored)
+            rt2 = Runtime(restored, clock=clock, fetcher=Fetcher(clock=clock, sleep=lambda s: None, opener=FakeNet()))
+            self.assertEqual(rt2.orch.workflow(wf)["status"], "succeeded")
+            self.assertEqual(rt2.journal.head_seq(), rt.journal.head_seq())
+            with open(os.path.join(r["dest"], "orchestrator.db"), "ab") as fh:
+                fh.write(b"x")                               # порча копии обнаруживается
+            self.assertTrue(db_backup.verify(r["dest"])["problems"])
+
+
 class Robustness(unittest.TestCase):
     def test_queue_full_rejects_instead_of_growing(self):
         rt, net, clock = rt_mem()
