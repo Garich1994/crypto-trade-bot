@@ -262,6 +262,26 @@ class FrontendGateTests(unittest.TestCase):
         for word in ("покупай", "продавай", "входи", "сигнал"):
             self.assertNotIn(word, html[html.index("const SCAN_MSG"):html.index("function scanState")].lower())
 
+    def test_policy_clears_data_and_filters_cannot_resurface_it(self):
+        html = (ROOT / "miniapp" / "index.html").read_text(encoding="utf-8")
+        start = html.index("if(st==='policy_disabled'){")
+        branch = html[start:html.index("return;", start)]
+        self.assertIn("SCAN_BLOCKED=true", branch)
+        self.assertIn("STATE.findings=[]", branch)
+        self.assertIn("delete WS_LAST[k]", branch)        # кэш live-цен тоже очищается
+        # фильтры и сортировка идут через renderScanList, который при запрете показывает только сообщение
+        rs = html.index("function renderScanList(){")
+        render = html[rs:html.index("let list=", rs)]
+        self.assertIn("if(SCAN_BLOCKED){", render)
+        self.assertIn("scanMessage('policy_disabled')", render)
+        self.assertIn("renderScanList()", html[html.index("function sortScan"):html.index("function patBadge")])
+        self.assertIn("STATE.scanFilter=c.dataset.f; renderScanList();", html)
+        # единственный источник строк таблицы — STATE.findings
+        self.assertEqual(html.count("STATE.findings=d.findings"), 1)
+        # снятие блокировки — только при успешном ответе сервера
+        ok = html.index("if(st==='ok'||st==='stale'){")
+        self.assertIn("SCAN_BLOCKED=false", html[ok:html.index("return;", ok)])
+
 
 if __name__ == "__main__":
     unittest.main()

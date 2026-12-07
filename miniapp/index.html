@@ -491,6 +491,7 @@ function patBadge(f){ if(f.structure) return '<span class="badge pat">'+esc(f.st
   if(f.patterns&&f.patterns.length) return '<span class="badge">'+esc(f.patterns[0])+'</span>'; return '<span class="muted">—</span>'; }
 function renderScanList(){
   const el=document.getElementById('sc-list');
+  if(SCAN_BLOCKED){ STATE.findings=[]; scanMessage('policy_disabled'); return; }   // фильтр/сортировка не возвращают старые данные
   let list=STATE.findings.filter(f=>scanPred(f,STATE.scanFilter));
   const {key,dir}=STATE.scanSort;
   list.sort((a,b)=>{let av=a[key],bv=b[key]; if(key==='symbol')return av<bv?-dir:av>bv?dir:0; return ((av||0)-(bv||0))*dir;});
@@ -529,7 +530,7 @@ function renderScanList(){
    stale           — результаты старше 15 мин: показываются с пометкой, повтор через 60 с;
    unavailable     — прочие ошибки: нарастающая пауза 30 с → 5 мин.
    Успешный скан обновляется раз в 5 мин (как серверный пересчёт). Метка «обновлено N мин назад» тикает сама. */
-let SCAN_TIMER=null, SCAN_UPDATED=null, SCAN_FAILS=0;
+let SCAN_TIMER=null, SCAN_UPDATED=null, SCAN_FAILS=0, SCAN_BLOCKED=false;
 const SCAN_STALE_MS=15*60000;
 const SCAN_MSG={
   policy_disabled:'Рыночные данные временно недоступны. Подбирается разрешённый источник котировок.',
@@ -556,9 +557,10 @@ async function loadScan(){
   startTickerWS(); loadNewsStrip(); loadMarketIndex();
   const d=await J('/api/scan');
   const st=scanState(d);
-  if(st==='policy_disabled'){ clearTimeout(SCAN_TIMER); STATE.findings=[]; SCAN_UPDATED=null;
+  if(st==='policy_disabled'){ clearTimeout(SCAN_TIMER); SCAN_BLOCKED=true; STATE.findings=[]; SCAN_UPDATED=null;
+    for(const k in WS_LAST) delete WS_LAST[k];
     document.getElementById('sc-upd').textContent=''; scanMessage(st); return; }   // без повторов
-  if(st==='ok'||st==='stale'){ SCAN_FAILS=0; STATE.findings=d.findings; SCAN_UPDATED=d.updated_at;
+  if(st==='ok'||st==='stale'){ SCAN_FAILS=0; SCAN_BLOCKED=false; STATE.findings=d.findings; SCAN_UPDATED=d.updated_at;
     document.getElementById('sc-count').textContent=d.findings.length;
     document.getElementById('sc-upd').textContent=agoMin(d.updated_at)+(st==='stale'?' · данные устарели':'');
     renderScanList(); scheduleScan(st==='ok'?300000:60000); return; }
