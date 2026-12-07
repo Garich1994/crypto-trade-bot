@@ -53,7 +53,7 @@ from agents.entry_agent import score_entry
 from agents.exit_agent import plan_exit
 from agents.journal_agent import stats as journal_stats
 from agents.market_index import market_index
-from agents.news_agent import get_crypto_news, get_news_for_symbol
+from agents.news_agent import get_crypto_news, get_news_for_symbol, news_status
 from agents.paper_agent import PaperError, open_position
 from agents.paper_agent import portfolio as paper_portfolio
 from agents.scanner_agent import scan_all
@@ -376,6 +376,12 @@ async def api_news(request: web.Request) -> web.Response:
     if symbol:
         symbol = v_symbol(symbol)
     limit = v_int(request.query.get("limit"), "limit", 1, 20, 6)
+    st = news_status()
+    if not st["enabled"]:
+        # Source Policy: ленты отключены — без сетевых запросов и без материалов; только статус и обычные
+        # ссылки на официальные сайты издателей. Клиент не повторяет запрос (permanent=True).
+        return _resp({"ok": False, "policy_disabled": True, "permanent": True, "purpose": "display",
+                      "news": [], "error": st["message"], "links": st["links"]}, status=451)
     try:
         if symbol:
             items = await get_news_for_symbol(symbol, limit=limit)

@@ -2,6 +2,11 @@
 
 Данные не выдумываются: если лента недоступна, её новости просто не попадут
 в результат. Сбой одной ленты не ломает другую.
+
+Source Policy (core/data_policy.py): лента запрашивается, только если её источнику разрешены и получение,
+и показ. Сейчас CoinDesk и Cointelegraph отключены (права не подтверждены): сетевых запросов к ним нет,
+функции возвращают пустой список, статус для интерфейса — `news_status()`. Модуль сохранён для подключения
+после получения разрешения. Полученные материалы нигде не сохраняются (кэша и базы новостей нет).
 """
 from __future__ import annotations
 
@@ -13,6 +18,7 @@ from datetime import datetime, timedelta, timezone
 import aiohttp
 import feedparser
 
+from core import data_policy
 from core.config import HTTP_TIMEOUT
 
 logger = logging.getLogger(__name__)
@@ -31,10 +37,10 @@ COIN_NAMES: dict[str, tuple[str, ...]] = {
     "XLM": ("stellar",), "HBAR": ("hedera",), "ZEC": ("zcash",), "AAVE": ("aave",),
 }
 
-# (название источника, URL RSS-ленты)
-FEEDS: tuple[tuple[str, str], ...] = (
-    ("CoinDesk", "https://www.coindesk.com/arc/outboundfeeds/rss/?outputType=xml"),
-    ("Cointelegraph", "https://cointelegraph.com/rss"),
+# (название источника, URL RSS-ленты, ключ Source Policy)
+FEEDS: tuple[tuple[str, str, str], ...] = (
+    ("CoinDesk", "https://www.coindesk.com/arc/outboundfeeds/rss/?outputType=xml", "coindesk"),
+    ("Cointelegraph", "https://cointelegraph.com/rss", "cointelegraph"),
 )
 
 _FRESH_WINDOW = timedelta(hours=24)
@@ -42,8 +48,25 @@ _PER_FEED = 15
 _USER_AGENT = "crypto-trade-bot/1.0 (+rss reader)"
 
 
-async def _fetch_raw(url: str) -> bytes | None:
-    """Скачать содержимое ленты. При любой ошибке — None (не падаем)."""
+def _host(url: str) -> str:
+    m = re.match(r"^(https?://[^/]+)", url)
+    return m.group(1) if m else ""
+
+
+def _allowed_feeds() -> list[tuple[str, str, str]]:
+    """Ленты, которые Source Policy разрешает получать и показывать (проверка ДО сети)."""
+    return [f for f in FEEDS if data_policy.news_allowed(f[2], host=_host(f[1]))]
+
+
+def news_status() -> dict:
+    """Статус новостной ленты для сайта и бота (включена ли, текст, официальные ссылки)."""
+    return data_policy.news_status()
+
+
+async def _fetch_raw(url: str, source: str) -> bytes | None:
+    """Скачать содержимое ленты. При любой ошибке — None (не падаем). Запрещённую ленту не запрашиваем."""
+    if not data_policy.news_allowed(source, host=_host(url)):
+        return None
     timeout = aiohttp.ClientTimeout(total=HTTP_TIMEOUT)
     headers = {"User-Agent": _USER_AGENT}
     try:
@@ -93,11 +116,14 @@ async def get_crypto_news(limit: int = 5) -> list[dict]:
 
     Пустой список — допустимый результат (нет свежих или ленты недоступны).
     """
+    feeds = _allowed_feeds()
+    if not feeds:
+        return []                     # все ленты отключены Source Policy: без сетевых запросов
     now = datetime.now(timezone.utc)
-    raws = await asyncio.gather(*(_fetch_raw(url) for _, url in FEEDS))
+    raws = await asyncio.gather(*(_fetch_raw(url, key) for _, url, key in feeds))
 
     collected: list[dict] = []
-    for (source, _), raw in zip(FEEDS, raws):
+    for (source, _, _), raw in zip(feeds, raws):
         if not raw:
             continue
         try:
@@ -134,6 +160,8 @@ async def get_news_for_symbol(symbol: str, limit: int = 5) -> list[dict]:
     Пустой список — честный результат: по этой монете свежих новостей нет.
     """
     base = _base_of(symbol)
+    if not _allowed_feeds():
+        return []
     pool = await get_crypto_news(limit=50)
     hits = [it for it in pool if _matches_symbol(it["title"], base)]
     return hits[: max(0, limit)]

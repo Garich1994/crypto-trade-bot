@@ -74,7 +74,8 @@ import miniapp.server as miniapp_server
 from core import data_policy
 import agents.best_setups as best_setups
 from agents.market_index import compute as mi_compute
-from agents.news_agent import get_crypto_news
+from agents.news_agent import get_crypto_news, get_news_for_symbol, news_status
+import agents.news_agent.news as news_mod
 from agents.scanner_agent import score_setup
 from agents.paper_agent import (
     close_position,
@@ -268,31 +269,43 @@ async def _check_scan(errors: list[str]) -> None:
 
 
 async def _check_news(errors: list[str]) -> None:
-    """Новости: get_crypto_news возвращает список (>=0) без падения."""
-    print("\n— Проверяю новости …")
+    """Новости: при отключённых Source Policy лентах — ни одного сетевого запроса, пустой результат, понятный статус."""
+    print("\n— Проверяю новости (Source Policy) …")
+    before = len(errors)
+    st = news_status()
+    calls: list[str] = []
+
+    async def no_fetch(url, source):              # любая попытка запроса отключённой ленты — ошибка
+        calls.append(url)
+        return None
+
+    saved = news_mod._fetch_raw
+    news_mod._fetch_raw = no_fetch
     try:
         items = await get_crypto_news(limit=5)
+        sym_items = await get_news_for_symbol("BTCUSDT", limit=5)
     except Exception as exc:  # noqa: BLE001 — агент не должен падать
         errors.append(f"news: упал с ошибкой — {exc!r}")
         print(f"  {FAIL} упал: {exc!r}")
         return
+    finally:
+        news_mod._fetch_raw = saved
 
-    before = len(errors)
-    if not isinstance(items, list):
-        errors.append(f"news: ожидался список, получено {type(items).__name__}")
-    else:
-        for it in items:
-            if not it.get("title") or not it.get("url"):
-                errors.append("news: новость без заголовка или ссылки")
-
-    message = format_news(items)
+    if not isinstance(items, list) or not isinstance(sym_items, list):
+        errors.append("news: ожидался список")
+    if not st["enabled"]:
+        if items or sym_items or calls:
+            errors.append("news: лента отключена Source Policy, но материалы запрошены или возвращены")
+        if not st["message"] or not st["links"]:
+            errors.append("news: нет статуса или официальных ссылок для отключённой ленты")
+    message = format_news(items, st)
     if not message.strip():
         errors.append("news: сообщение не сформировалось")
     _check_forbidden(message, "news", errors)
 
     if len(errors) == before:
-        note = "" if items else " (сейчас свежих новостей/доступа нет — это ок)"
-        print(f"  {OK} новости: {len(items)} шт.{note}")
+        state = "отключены Source Policy, запросов нет" if not st["enabled"] else f"{len(items)} шт."
+        print(f"  {OK} новости: {state}")
 
 
 async def _check_entry(errors: list[str]) -> None:
@@ -1529,8 +1542,6 @@ async def _check_detail_apis(errors: list[str]) -> None:
             "/api/alerts/1",
             "/api/klines?symbol=BTCUSDT&tf=1h",
             "/api/config",
-            "/api/news?symbol=BTCUSDT",
-            "/api/news",
             "/api/timemachine?symbol=BTCUSDT&side=long&tf=1h&entry=80000&stop=78000&target=83000",
         ]
         for ep in eps:
@@ -1542,6 +1553,14 @@ async def _check_detail_apis(errors: list[str]) -> None:
                 errors.append(f"api {ep}: не 200/ok ({d})")
             if dt > 2.0:
                 errors.append(f"api {ep}: дольше 2с ({dt:.2f}s)")
+
+        # Новости: при отключённых лентах — 451 policy_disabled, без материалов, со ссылками на официальные сайты.
+        if not news_status()["enabled"]:
+            for ep in ("/api/news?symbol=BTCUSDT", "/api/news"):
+                r = await client.get(ep)
+                d = await r.json()
+                if r.status != 451 or not d.get("policy_disabled") or d.get("news") or not d.get("links"):
+                    errors.append(f"api {ep}: ожидался 451 policy_disabled без материалов ({r.status})")
 
         # Пресет выхода реально меняет уровни (mult 1.0 != 1.5).
         e15 = (await (await client.get(
@@ -2098,7 +2117,11 @@ def _check_source_policy() -> list[str]:
         errs.append("Source Policy: исследование через data-api.binance.vision должно быть разрешено")
     if data_policy.allowed("binance", "research", host="https://api.binance.com"):
         errs.append("Source Policy: основной api.binance.com не должен быть разрешён")
-    print(("✅" if not errs else "❌") + " Source Policy: показ и эталон отключены, исследование — только data-api")
+    for src in ("coindesk", "cointelegraph"):
+        if data_policy.news_allowed(src):
+            errs.append(f"Source Policy: новостная лента {src} включена без подтверждённых прав")
+    print(("✅" if not errs else "❌") + " Source Policy: показ и эталон отключены, исследование — только data-api, "
+          "новостные ленты отключены")
     return errs
 
 

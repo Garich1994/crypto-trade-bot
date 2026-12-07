@@ -567,8 +567,17 @@ async function loadScan(){
   scanMessage(st);
   scheduleScan(st==='warming'?10000:st==='rate_limited'?60000:scanBackoff());
 }
+let NEWS_BLOCKED=false, NEWS_BLOCK_INFO=null;    // Source Policy: ленты отключены — больше не запрашиваем
+function newsBlockedHtml(){ const i=NEWS_BLOCK_INFO||{};
+  const links=(i.links||[]).map(l=>`<a href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.source)}</a>`).join(' · ');
+  return '<span class="muted" style="font-size:12px">📰 '+esc(i.error||'Новостная лента временно отключена (Source Policy).')+(links?' Официальные сайты: '+links:'')+'</span>'; }
+function newsBlock(d){ NEWS_BLOCKED=true; NEWS_BLOCK_INFO={error:d.error,links:d.links};
+  const s=document.getElementById('news-strip'); if(s) s.innerHTML=newsBlockedHtml(); }   // очищает показанные ранее материалы
 async function loadNewsStrip(){
-  const el=document.getElementById('news-strip'); const d=await J('/api/news?limit=10');
+  const el=document.getElementById('news-strip');
+  if(NEWS_BLOCKED){ el.innerHTML=newsBlockedHtml(); return; }
+  const d=await J('/api/news?limit=10');
+  if(d.policy_disabled){ newsBlock(d); return; }
   if(d.ok&&d.news&&d.news.length){ el.innerHTML=d.news.map(n=>`<a class="newschip" href="${esc(n.url)}" target="_blank" rel="noopener">${esc(n.title)}<span class="src">${esc(n.source)}</span></a>`).join(''); }
   else el.innerHTML='<span class="muted" style="font-size:12px">Свежих новостей нет.</span>';
 }
@@ -711,7 +720,9 @@ async function stepEntry(){
 
 async function stepNews(){
   const el=document.getElementById('su-news');
+  if(NEWS_BLOCKED){ el.innerHTML=newsBlockedHtml(); setVerdict('v-news','info','отключено'); return; }
   const d=await J(`/api/news?symbol=${STATE.symbol}&limit=6`);
+  if(d.policy_disabled){ newsBlock(d); el.innerHTML=newsBlockedHtml(); setVerdict('v-news','info','отключено'); return; }
   if(d.ok&&d.news&&d.news.length){
     el.innerHTML=d.news.map(n=>{ const t=new Date(n.time); const hh=isNaN(t)?'':t.toLocaleString('ru-RU',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
       return `<a class="chk" style="cursor:pointer" href="${esc(n.url)}" target="_blank" rel="noopener"><span>${esc(n.title)}</span><span class="muted" style="white-space:nowrap">${esc(n.source)} · ${hh}</span></a>`; }).join('');
