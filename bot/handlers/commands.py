@@ -1198,7 +1198,7 @@ async def cmd_autopush(message: Message, command: CommandObject) -> None:
         await message.answer(
             f"🔔 Автопуш наблюдений: {txt}.\n"
             + src_line +
-            "Порог: сила сетапа ≥ 75, риск-гейт PASS, скептик без FAIL.\n"
+            "Порог: баллы правил ≥ 75, риск-гейт PASS, скептик без FAIL.\n"
             "Антиспам: пара+сторона раз в 12ч, ≤5 в сутки, тихий час 00:00–07:00 (NY).\n"
             "Включить: /autopush on [часы] · выключить: /autopush off"
         )
