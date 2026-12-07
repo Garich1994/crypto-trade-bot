@@ -137,3 +137,79 @@ def spearman(x, y) -> float | None:
     if rx.std() == 0 or ry.std() == 0:
         return None
     return float(np.corrcoef(rx, ry)[0, 1])
+
+
+# ------------------------------------------------------------------ v2: объединение монет и глобальное семейство
+
+def calendar_block_summary(entry_times, rs, symbols, *, block_ms: int, seed: int = 19, n_boot: int = 2000,
+                           ci: float = 0.95) -> dict:
+    """Интервалы и p-value для объединённых сделок многих монет с учётом их корреляции (методология v2).
+
+    Сделки группируются в календарные блоки (по времени входа, `block_ms`, например неделя). Бутстреп
+    переставляет ЦЕЛЫЕ блоки (все монеты одной недели вместе) движущимися окнами из ~m^(1/3) соседних
+    блоков — так сохраняется и одновременная корреляция монет, и автокорреляция во времени. В v1 сделки
+    разных монет считались независимыми, что занижало ширину интервала.
+
+    Дополнительно: средняя попарная корреляция недельных сумм R между монетами и «эффективное число
+    независимых монет» n_eff = k / (1 + (k − 1)·ρ̄).
+    """
+    t = np.asarray(entry_times, dtype=np.int64)
+    x = np.asarray(rs, dtype=float)
+    syms = np.asarray(symbols)
+    out = {"block_ms": int(block_ms), "trades": int(len(x)), "seed": seed, "n_boot": n_boot}
+    if len(x) == 0:
+        out.update({"blocks": 0, "ci_expectancy": None, "p_value": None, "mean_pair_corr": None, "n_eff": None})
+        return out
+    blk = t // int(block_ms)
+    keys = np.unique(blk)
+    sums = np.array([x[blk == k].sum() for k in keys])
+    cnts = np.array([(blk == k).sum() for k in keys], dtype=float)
+    m = len(keys)
+    out["blocks"] = int(m)
+    # корреляция монет по недельным суммам R (0, если в неделе у монеты нет сделок)
+    uniq = sorted(set(syms.tolist()))
+    corr = None
+    if len(uniq) >= 2 and m >= 3:
+        mat = np.zeros((len(uniq), m))
+        pos = {k: i for i, k in enumerate(keys)}
+        for s_i, s in enumerate(uniq):
+            sel = syms == s
+            for b, r in zip(blk[sel], x[sel]):
+                mat[s_i, pos[b]] += r
+        ok = mat.std(axis=1) > 0
+        if ok.sum() >= 2:
+            cm = np.corrcoef(mat[ok])
+            iu = np.triu_indices(cm.shape[0], 1)
+            corr = float(np.nanmean(cm[iu]))
+    out["mean_pair_corr"] = corr
+    k = len(uniq)
+    out["n_eff"] = (float(k / (1 + (k - 1) * max(corr, 0.0))) if corr is not None else float(k))
+    if m < 2 or n_boot <= 0:
+        out.update({"ci_expectancy": None, "p_value": None})
+        return out
+    b = block_len(m)
+    rng = np.random.default_rng(seed)
+    kk = int(math.ceil(m / b))
+    starts = rng.integers(0, m - b + 1, size=(n_boot, kk))
+    idx = (starts[:, :, None] + np.arange(b)[None, None, :]).reshape(n_boot, -1)[:, :m]
+    tot_r, tot_n = sums[idx].sum(axis=1), cnts[idx].sum(axis=1)
+    means = tot_r / np.maximum(tot_n, 1)
+    mu = x.mean()
+    null_sums = sums - mu * cnts                     # центрирование: H0 «средний R = 0»
+    null = null_sums[idx].sum(axis=1) / np.maximum(tot_n, 1)
+    a = (1 - ci) / 2
+    out["ci_expectancy"] = [float(np.quantile(means, a)), float(np.quantile(means, 1 - a))]
+    out["p_value"] = float((np.sum(null >= mu) + 1) / (n_boot + 1))
+    out["block_len"] = int(b)
+    return out
+
+
+def bonferroni_global(p: float | None, family_size: int) -> float | None:
+    """Поправка по ГЛОБАЛЬНОМУ семейству (все OOS-проверки в реестре, включая прошлые исследования).
+
+    Holm внутри одного исследования не учитывает, что повторные исследования наращивают семейство: каждая
+    новая проверка — ещё одна попытка найти «удачу». Бонферрони по глобальному числу проверок — консервативная
+    верхняя граница (FWER по всей истории лаборатории)."""
+    if p is None or family_size <= 0:
+        return None
+    return float(min(1.0, p * family_size))

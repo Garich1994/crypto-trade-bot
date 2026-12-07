@@ -1,5 +1,16 @@
 """Исследование гипотез: in-sample перебор → фиксация → однократная проверка на отложенной выборке (OOS).
 
+Методология v2 (Phase 04.1): см. simulator.METHODOLOGY. Дополнительно к шагам ниже:
+- Source Policy: данные источника должны быть разрешены для research;
+- глобальный журнал периодов: если отложенный период этих инструментов уже использовался (в любом
+  исследовании и на любом таймфрейме), OOS-проверка не считается независимой → статус «oos_reused»;
+- p-value и интервал — бутстрепом календарных блоков (корреляция монет), поправки: Holm внутри
+  исследования и Бонферрони по глобальному семейству всех OOS-проверок лаборатории;
+- сравнение с Buy & Hold и «без торговли», разбивка по режимам рынка, разложение издержек;
+- Strategy Skeptic: блокирующий флаг не даёт вердикта confirmed_oos;
+- жизненный цикл стратегии (draft → research → backtesting → validation → …/rejected); право торговли —
+  отдельно и только у владельца.
+
 Порядок (каждый шаг пишется в реестр):
 1. Для каждого символа — снимок данных Market Data Engine (dataset_id + SHA-256, только закрытые свечи на
    момент `as_of`), проверка качества, правило исключений и ликвидность point-in-time.
@@ -27,23 +38,28 @@ from pathlib import Path
 
 import numpy as np
 
+from market_data import source_policy
 from market_data.events import BUS, SCHEMA_VERSION
 from market_data.models import tf_ms
 from market_data.quality import check_candles
-from strategy_lab import calibration, eligibility
+from strategy_lab import benchmarks, calibration, eligibility, skeptic
 from strategy_lab import features as fx
 from strategy_lab import stats as st
 from strategy_lab import strategies as sx
-from strategy_lab.registry import Registry
-from strategy_lab.simulator import Costs, simulate
+from strategy_lab.registry import Registry, RegistryError
+from strategy_lab.simulator import METHODOLOGY, METHODOLOGY_VERSION, Costs, decomposition, simulate
+
+WEEK_MS = 7 * 86_400_000
 
 ALPHA = 0.05
 SURVIVORSHIP_NOTE = ("Список инструментов задан на момент исследования: делистингованные пары в выборку не "
                      "попали (survivorship bias не устранён, результаты могут быть завышены).")
 LIMITATIONS = [
-    "Барная модель: внутри бара порядок цен неизвестен — при касании стопа и тейка в одном баре берётся стоп.",
+    "Барная модель: внутри бара порядок цен неизвестен — при касании стопа и тейка в одном баре берётся стоп; "
+    "время выхода известно только с точностью до бара (exit_time_lo..exit_time_hi).",
+    "Спред — постоянный параметр исследования (снимок текущего спреда), исторический спред неизвестен.",
     "Ликвидность стакана и частичные исполнения не моделируются; размер позиции не ограничен объёмом.",
-    "Только long на споте; funding и займ не моделируются (шорт-гипотезы — этап Professional Backtesting).",
+    "Только long на споте; funding, займ, частичные исполнения и портфель — Phase 05.",
     "Комиссия и проскальзывание — параметры исследования, а не фактические условия конкретного счёта.",
     SURVIVORSHIP_NOTE,
 ]
@@ -60,6 +76,13 @@ def code_version() -> str | None:
         return None
 
 
+#: Логическая роль (для 3D) = реальный шаг программы, который породил событие (docs/STRATEGY_LAB_INTEGRATION.md).
+_ROLE_BY_EVENT = {"task.started": "strategy_director", "task.succeeded": "strategy_director",
+                  "hypothesis.created": "optimization_agent", "hypothesis.tested": "backtest_engineer",
+                  "skeptic.reviewed": "skeptic", "hypothesis.accepted": "quant_analyst",
+                  "hypothesis.rejected": "quant_analyst"}
+
+
 def _event(bus, etype: str, *, study_id: str, hypothesis_id: str | None = None, strategy: str | None = None,
            version: str | None = None, status: str = "succeeded", payload: dict | None = None) -> None:
     """Событие отдела strategy_lab в формате AGENT_EVENT_ARCHITECTURE (только по реальным действиям)."""
@@ -74,7 +97,8 @@ def _event(bus, etype: str, *, study_id: str, hypothesis_id: str | None = None, 
         "task_id": study_id, "workflow_id": study_id, "correlation_id": study_id, "parent_task_id": None,
         "strategy_id": strategy, "strategy_version": version, "hypothesis_id": hypothesis_id,
         "status": status, "data_sources": None, "handoff": None, "error": None,
-        "payload": {"schema_version": SCHEMA_VERSION, **(payload or {})},
+        "payload": {"schema_version": SCHEMA_VERSION, "family": sx.FAMILIES.get(strategy) if strategy else None,
+                    "role": _ROLE_BY_EVENT.get(etype), **(payload or {})},
     }
     bus._deliver(ev)
 
@@ -84,6 +108,18 @@ def _trades_sha(trades) -> str:
     for t in trades:
         h.update(f"{t.symbol},{t.entry_time},{t.exit_time},{t.entry!r},{t.exit!r},{t.r_net!r}\n".encode())
     return h.hexdigest()
+
+
+def _advance(reg: Registry, s, target: str, reason: str, ref: str | None = None) -> None:
+    """Перевести стратегию по жизненному циклу программой (только разрешённые программе переходы)."""
+    path = {"research": ["research"], "backtesting": ["research", "backtesting"],
+            "validation": ["research", "backtesting", "validation"]}
+    try:
+        for st_ in path.get(target, [target]):
+            if reg.lifecycle_status(s.name, s.version) != st_:
+                reg.transition(s.name, s.version, st_, actor="strategy_lab", reason=reason, ref=ref)
+    except RegistryError:
+        pass                      # стратегия отключена/одобрена владельцем — программа её не двигает
 
 
 def _pooled(feats, masks, params, costs, segs) -> tuple[list, dict]:
@@ -110,6 +146,7 @@ def run_study(store, *, symbols: list[str], tf: str, start_ms: int, end_ms: int,
               warmup: int = fx.DEFAULT_WARMUP) -> dict:
     """Провести исследование на данных хранилища истории `store` (market_data.history.HistoryStore)."""
     t_start = time.time()
+    source_policy.check(source, "research", market)     # Source Policy: исследование разрешено явно
     costs = costs or Costs()
     reg = registry or Registry()
     strat_list = [sx.get(n) for n in (strategies or list(sx.STRATEGIES))]
@@ -159,13 +196,22 @@ def run_study(store, *, symbols: list[str], tf: str, start_ms: int, end_ms: int,
         return {f.symbol: (int(np.searchsorted(f.open_time, lo_ms)), int(np.searchsorted(f.open_time, hi_ms)))
                 for f in feats}
     seg_is, seg_oos = seg(*split["in_sample"]), seg(*split["oos"])
-    config = {"strategies": [s.name for s in strat_list], "costs": {"fee_rate": costs.fee_rate,
-              "slippage_bps": costs.slippage_bps}, "seed": seed, "n_boot": n_boot, "alpha": ALPHA,
+    reuse = reg.overlaps(source=source, market=market, symbols=[f.symbol for f in feats],
+                         start_ms=split["oos"][0], end_ms=split["oos"][1])
+    config = {"strategies": [s.name for s in strat_list], "costs": costs.to_dict(), "seed": seed,
+              "n_boot": n_boot, "alpha": ALPHA, "methodology": METHODOLOGY, "skeptic_version": skeptic.VERSION,
+              "oos_reuse": [{k: r[k] for k in ("study_id", "symbol", "tf", "segment", "start_ms", "end_ms", "note")}
+                            for r in reuse],
               "selection": "max средний чистый R in-sample среди конфигураций с ≥ 30 сделками",
               "warmup_bars": warmup, "min_trades": st.MIN_TRADES, "excluded": excluded}
     study_id = reg.create_study(title=title, tf=tf, source=source, market=market,
                                 symbols=[f.symbol for f in feats], split=split, config=config,
-                                datasets=datasets, code_version=code_version())
+                                datasets=datasets, code_version=code_version(),
+                                methodology_version=METHODOLOGY_VERSION)
+    # Разведка на уже использованном отложенном периоде не меняет жизненный цикл стратегий (ни вверх, ни в rejected).
+    if not reuse:
+        for s in strat_list:
+            _advance(reg, s, "backtesting", f"исследование {study_id}", study_id)
     _event(bus, "task.started", study_id=study_id, payload={"symbols": len(feats), "strategies": len(strat_list),
                                                              "tf": tf})
 
@@ -213,38 +259,96 @@ def run_study(store, *, symbols: list[str], tf: str, start_ms: int, end_ms: int,
         tr_oos, agg_oos = _pooled(feats, masks, best_p, costs, seg_oos)
         m_oos = st.summarize([t.r_net for t in tr_oos], seed=seed, n_boot=n_boot)
         m_oos.update(agg_oos)
+        m_oos["pooled"] = st.calendar_block_summary([t.entry_time for t in tr_oos], [t.r_net for t in tr_oos],
+                                                    [t.symbol for t in tr_oos], block_ms=WEEK_MS, seed=seed,
+                                                    n_boot=n_boot)
+        m_oos["costs_decomposition"] = decomposition(tr_oos)
+        m_oos["benchmark"] = benchmarks.compare(feats, tr_oos, seg_oos, costs)
+        m_oos["regimes"] = benchmarks.by_regime(feats, tr_oos)
+        m_oos["exit_time_uncertainty_h"] = (round(float(np.mean([(t.exit_time_hi - t.exit_time_lo) / 3.6e6
+                                                                  for t in tr_oos])), 3) if tr_oos else None)
+        res["_trades"] = tr_oos
+        res["_grid"] = [m for _, m in rows]
         per_symbol = {}
         for f in feats:
             rs = [t.r_net for t in tr_oos if t.symbol == f.symbol]
             per_symbol[f.symbol] = {"trades": len(rs), "expectancy_r": (round(float(np.mean(rs)), 4) if rs else None)}
         m_oos["per_symbol"] = per_symbol
         m_oos["exit_reasons"] = {r: sum(1 for t in tr_oos if t.reason == r) for r in ("stop", "gap_stop", "take",
-                                                                                         "time")}
+                                                                                         "time", "segment_end")}
         reg.record_run(hid, "oos", seed, datasets, _strip(m_oos), _trades_sha(tr_oos))
+        if not reuse:             # разведка на уже использованном периоде не продвигает стратегию
+            _advance(reg, s, "validation", f"OOS-проверка {hid}", hid)
         _event(bus, "hypothesis.tested", study_id=study_id, hypothesis_id=hid, strategy=s.name, version=s.version,
                payload={"segment": "oos", "trades": m_oos["trades"], "expectancy_r": m_oos["expectancy_r"]})
         res.update({"hypothesis_id": hid, "params": best_p, "in_sample": _strip(is_full), "oos": _strip(m_oos)})
         results.append(res)
 
-    # 5. Поправка на множественное тестирование и вердикты
+    # 5. Поправки на множественное тестирование (в исследовании и глобально), скептик и вердикты
     tested = [r for r in results if r.get("oos")]
-    pv = [r["oos"]["p_value"] if r["oos"]["trades"] >= st.MIN_TRADES else None for r in tested]
+    pv = [(r["oos"]["pooled"]["p_value"] if r["oos"]["trades"] >= st.MIN_TRADES else None) for r in tested]
     p_holm, p_bh = st.holm(pv), st.benjamini_hochberg(pv)
-    for r, ph, pb in zip(tested, p_holm, p_bh):
+    family_global = reg.global_family_size()          # уже включает OOS-прогоны этого исследования
+    smap = {s.name: s for s in strat_list}
+    for r, ph, pb, p_raw in zip(tested, p_holm, p_bh, pv):
         o = r["oos"]
+        pg = st.bonferroni_global(p_raw, family_global)
         r["p_holm"], r["p_bh"], r["family_size"] = ph, pb, sum(p is not None for p in pv)
+        r["p_global"], r["family_size_global"] = pg, family_global
+        sk = skeptic.review(oos=o, in_sample=r.get("in_sample"), trades=r.pop("_trades"),
+                            per_symbol=o.get("per_symbol") or {}, regimes=o.get("regimes"),
+                            grid_metrics=r.pop("_grid"), benchmark=o.get("benchmark"), pooled=o.get("pooled"),
+                            reuse=reuse, alpha=ALPHA, p_global=pg)
+        r["skeptic"] = sk
+        ci = (o.get("pooled") or {}).get("ci_expectancy")
         if o["trades"] < st.MIN_TRADES:
             v, why = "insufficient_sample", f"OOS: {o['trades']} сделок < {st.MIN_TRADES}"
-        elif o["ci_expectancy"] and o["ci_expectancy"][0] > 0 and ph is not None and ph < ALPHA:
-            v, why = "confirmed_oos", "нижняя граница CI > 0 и p(Holm) < 0,05"
+        elif reuse:
+            v, why = "oos_reused", "отложенный период уже использовался — проверка не независимая (только разведка)"
+        elif ci and ci[0] > 0 and ph is not None and ph < ALPHA and pg is not None and pg < ALPHA and sk["passed"]:
+            v, why = "confirmed_oos", ("нижняя граница CI (календарные блоки) > 0, p(Holm) и p(глобально) < 0,05, "
+                                       "скептик не нашёл блокирующих причин")
         else:
-            v, why = "not_confirmed", ("CI среднего R включает 0 или отрицателен" if not o["ci_expectancy"] or
-                                       o["ci_expectancy"][0] <= 0 else "не прошла поправку Holm")
+            reasons = []
+            if not ci or ci[0] <= 0:
+                reasons.append("CI среднего R (календарные блоки) включает 0 или отрицателен")
+            if ph is None or ph >= ALPHA:
+                reasons.append("не прошла Holm в исследовании")
+            if pg is None or pg >= ALPHA:
+                reasons.append(f"не прошла поправку по {family_global} проверкам лаборатории")
+            reasons += [f["code"] for f in sk["flags"] if f["severity"] == "block"]
+            v, why = "not_confirmed", "; ".join(dict.fromkeys(reasons))
         r["verdict"], r["verdict_reason"] = v, why
         reg.set_status(r["hypothesis_id"], v, note=why)
+        if v != "confirmed_oos" and not reuse:   # разведка ни подтверждает, ни отклоняет стратегию
+            try:
+                reg.transition(r["strategy"], r["version"], "rejected", actor="strategy_lab",
+                               reason=f"{v}: {why}"[:300], ref=r["hypothesis_id"])
+            except RegistryError:
+                pass
+        _event(bus, "skeptic.reviewed", study_id=study_id, hypothesis_id=r["hypothesis_id"], strategy=r["strategy"],
+               version=r["version"], status="succeeded" if sk["passed"] else "failed",
+               payload={"blocking": sk["blocking"], "warnings": sk["warnings"],
+                        "codes": [f["code"] for f in sk["flags"]]})
         _event(bus, "hypothesis.accepted" if v == "confirmed_oos" else "hypothesis.rejected", study_id=study_id,
                hypothesis_id=r["hypothesis_id"], strategy=r["strategy"], version=r["version"],
-               payload={"verdict": v, "reason": why, "note": "не рекомендация и не прогноз"})
+               payload={"verdict": v, "reason": why, "note": "не рекомендация и не прогноз; права торговли нет"})
+    for r in results:
+        r.pop("_trades", None)
+        r.pop("_grid", None)
+        if r.get("verdict") == "insufficient_is" and not reuse:
+            try:
+                reg.transition(r["strategy"], r["version"], "rejected", actor="strategy_lab",
+                               reason="insufficient_is", ref=r["hypothesis_id"])
+            except RegistryError:
+                pass
+        r["lifecycle"] = reg.lifecycle_status(r["strategy"], r["version"])
+        r["trading_permission"] = reg.trading_permission(r["strategy"], r["version"])
+    # журнал периодов: и in-sample, и OOS этих инструментов теперь «увидены»
+    for f in feats:
+        for seg_name, (a_ms, b_ms) in (("in_sample", split["in_sample"]), ("oos", split["oos"])):
+            reg.record_usage(source=source, market=market, symbol=f.symbol, tf=tf, segment=seg_name,
+                             start_ms=a_ms, end_ms=b_ms, study_id=study_id, note=title[:120] or None)
 
     calib = None
     if calibrate_score:
@@ -254,16 +358,20 @@ def run_study(store, *, symbols: list[str], tf: str, start_ms: int, end_ms: int,
     core = {"split": split, "datasets": [{k: d[k] for k in ("symbol", "sha256", "rows")}
                                           for d in datasets], "costs": config["costs"], "seed": seed,
             "results": [{k: r.get(k) for k in ("strategy", "version", "code_hash", "params", "in_sample", "oos",
-                                               "verdict", "p_holm")} for r in results],
+                                               "verdict", "p_holm", "p_global", "skeptic")} for r in results],
+            "methodology_version": METHODOLOGY_VERSION,
             "calibration": calib}
     result_sha = hashlib.sha256(json.dumps(core, sort_keys=True, default=str).encode()).hexdigest()
     report = {"study_id": study_id, "title": title, "tf": tf, "source": source, "market": market,
               "symbols": [f.symbol for f in feats], "excluded": excluded, "split": split, "datasets": datasets,
               "costs": config["costs"], "seed": seed, "code_version": code_version(), "results": results,
+              "methodology_version": METHODOLOGY_VERSION, "oos_reuse": config["oos_reuse"],
+              "family_size_global": reg.global_family_size(),
               "calibration": calib, "summary": {
                   "hypotheses": len(results), "tested_oos": len(tested),
                   "confirmed_oos": sum(r["verdict"] == "confirmed_oos" for r in results),
                   "not_confirmed": sum(r["verdict"] == "not_confirmed" for r in results),
+                  "oos_reused": sum(r["verdict"] == "oos_reused" for r in results),
                   "insufficient": sum(r["verdict"] in ("insufficient_sample", "insufficient_is") for r in results)},
               "limitations": LIMITATIONS, "result_sha": result_sha,
               "disclaimer": "Исследование прошлых данных. Не прогноз, не рекомендация, не обещание прибыли.",

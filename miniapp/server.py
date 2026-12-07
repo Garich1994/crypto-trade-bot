@@ -727,6 +727,8 @@ def create_app() -> web.Application:
     app.router.add_get("/api/admin/limits", api_admin_limits)
     app.router.add_get("/api/admin/audit", api_admin_audit)
     app.router.add_get("/api/admin/rejections", api_admin_rejections)
+    from miniapp import lab_api              # Strategy Laboratory (Phase 04.1): только владелец
+    lab_api.setup(app)
     # Статика: локально поставленные библиотеки (TradingView Lightweight Charts).
     _vendor = _INDEX.parent / "vendor"
     if _vendor.is_dir():

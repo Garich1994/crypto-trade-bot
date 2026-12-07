@@ -74,11 +74,11 @@ def _confirmed_levels(high: np.ndarray, low: np.ndarray, close: np.ndarray, w: i
         if b < 0:
             continue
         p = close[t]
-        hs = high[hi_idx[(hi_idx >= a) & (hi_idx <= b)]]
+        hs = high[hi_idx[np.searchsorted(hi_idx, a):np.searchsorted(hi_idx, b, side="right")]]
         hs = hs[hs > p]
         if hs.size:
             res[t] = hs.min()
-        ls = low[lo_idx[(lo_idx >= a) & (lo_idx <= b)]]
+        ls = low[lo_idx[np.searchsorted(lo_idx, a):np.searchsorted(lo_idx, b, side="right")]]
         ls = ls[ls < p]
         if ls.size:
             sup[t] = ls.max()
@@ -193,3 +193,103 @@ def score_series(f: Features) -> np.ndarray:
             s[t] = scanner_score(f, int(t), "long")[0]
         f.extra["score_long"] = s
     return s
+
+
+# ------------------------------------------------------------------ v2 (Phase 04.1): классические индикаторы
+
+def _cached(f: Features, key: str, fn):
+    v = f.extra.get(key)
+    if v is None:
+        v = f.extra[key] = fn()
+    return v
+
+
+def sma(f: Features, n: int) -> np.ndarray:
+    return _cached(f, f"sma{n}", lambda: pd.Series(f.close).rolling(n, min_periods=n).mean().to_numpy())
+
+
+def ema(f: Features, n: int) -> np.ndarray:
+    if n == 20:
+        return f.ema20
+    if n == 50:
+        return f.ema50
+    if n == 200:
+        return f.ema200
+    return _cached(f, f"ema{n}", lambda: ind.ema(pd.Series(f.close), n).to_numpy())
+
+
+def rsi_n(f: Features, n: int) -> np.ndarray:
+    if n == 14:
+        return f.rsi
+    return _cached(f, f"rsi{n}", lambda: ind.rsi(pd.Series(f.close), n).to_numpy())
+
+
+def _prev(a: np.ndarray, k: int = 1) -> np.ndarray:
+    out = np.full(len(a), np.nan)
+    if k < len(a):
+        out[k:] = a[:-k]
+    return out
+
+
+def _cross_up(x: np.ndarray, level) -> np.ndarray:
+    """x[t−1] ≤ level[t−1] и x[t] > level[t] (уровень может быть рядом или числом)."""
+    lv = np.broadcast_to(np.asarray(level, float), x.shape)
+    with np.errstate(invalid="ignore"):
+        return np.nan_to_num((_prev(x) <= _prev(lv)) & (x > lv), nan=False).astype(bool)
+
+
+def ema_trend(f: Features, fast: int = 20, slow: int = 50) -> np.ndarray:
+    """Следование тренду: EMA(fast) > EMA(slow) и закрытие пересекло EMA(fast) снизу вверх (вход после отката)."""
+    ef, es = ema(f, fast), ema(f, slow)
+    with np.errstate(invalid="ignore"):
+        return _cross_up(f.close, ef) & np.nan_to_num(ef > es, nan=False).astype(bool)
+
+
+def ma_cross(f: Features, fast: int = 20, slow: int = 100) -> np.ndarray:
+    """Пересечение SMA(fast) снизу вверх через SMA(slow)."""
+    return _cross_up(sma(f, fast), sma(f, slow))
+
+
+def rsi_mean_reversion(f: Features, period: int = 2, level: float = 10.0, trend: int = 200) -> np.ndarray:
+    """Возврат к среднему: RSI(period) < level при закрытии выше SMA(trend) (откат внутри восходящего тренда)."""
+    r = rsi_n(f, period)
+    s = sma(f, trend)
+    with np.errstate(invalid="ignore"):
+        return np.nan_to_num((r < level) & (f.close > s), nan=False).astype(bool)
+
+
+def bollinger_reversion(f: Features, n: int = 20, k: float = 2.0) -> np.ndarray:
+    """Возврат к среднему по полосам Боллинджера: прошлое закрытие ниже нижней полосы, текущее — снова выше."""
+    def lower():
+        c = pd.Series(f.close)
+        return (c.rolling(n, min_periods=n).mean() - k * c.rolling(n, min_periods=n).std(ddof=0)).to_numpy()
+    lb = _cached(f, f"bb_lower{n}_{k}", lower)
+    with np.errstate(invalid="ignore"):
+        return np.nan_to_num((_prev(f.close) < _prev(lb)) & (f.close > lb), nan=False).astype(bool)
+
+
+def donchian(f: Features, n: int = 20) -> np.ndarray:
+    """Пробой канала Дончиана: закрытие выше максимума HIGH предыдущих n баров (не закрытий — см. breakout)."""
+    prev_hi = pd.Series(f.high).shift(1).rolling(n, min_periods=n).max().to_numpy()
+    with np.errstate(invalid="ignore"):
+        return np.nan_to_num(f.close > prev_hi, nan=False).astype(bool)
+
+
+def sr_breakout(f: Features) -> np.ndarray:
+    """Пробой подтверждённого сопротивления: на прошлом баре известное сопротивление R (свинг-максимум,
+    подтверждённый swing_window барами), текущее закрытие выше R."""
+    r_prev = _prev(f.resistance)
+    with np.errstate(invalid="ignore"):
+        return np.nan_to_num((f.close > r_prev) & (_prev(f.close) <= r_prev), nan=False).astype(bool)
+
+
+def momentum(f: Features, n: int = 20, thr: float = 0.05) -> np.ndarray:
+    """Моментум: доходность за n баров пересекла порог thr снизу вверх."""
+    roc = _cached(f, f"roc{n}", lambda: pd.Series(f.close).pct_change(n).to_numpy())
+    return _cross_up(roc, thr)
+
+
+def atr_expansion(f: Features, k: float = 1.5) -> np.ndarray:
+    """Волатильностный импульс: рост закрытия за бар больше k·ATR прошлого бара."""
+    with np.errstate(invalid="ignore"):
+        return np.nan_to_num(f.close - _prev(f.close) > k * _prev(f.atr), nan=False).astype(bool)

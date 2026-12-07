@@ -134,14 +134,17 @@ class SimulatorTests(unittest.TestCase):
         tr, _ = self.run_(flat)
         self.assertEqual((tr[0].reason, tr[0].exit_bar), ("time", 5))
         tr2, stats2 = self.run_(flat[:4])
-        self.assertEqual((tr2, stats2["open_at_end"]), ([], 1))
+        # v2: сделка, открытая на конце сегмента, закрывается по close последнего бара (а не отбрасывается)
+        self.assertEqual((stats2["open_at_end"], tr2[0].reason, tr2[0].exit_bar), (1, "segment_end", 3))
 
     def test_costs_reduce_r(self):
         rows = [(100, 100, 100, 100), (101, 101, 100.5, 101), (101, 103.5, 100.5, 103)]
         tr, _ = self.run_(rows, costs=Costs(0.001, 10))
         t = tr[0]
         self.assertAlmostEqual(t.entry, 101 * 1.001)
-        self.assertAlmostEqual(t.r_net, (t.exit - t.entry - 0.001 * (t.entry + t.exit)) / (t.entry - t.stop))
+        risk = 101.0 - t.stop                    # v2: плановый риск от эталонной цены открытия
+        self.assertAlmostEqual(risk, 1.0)
+        self.assertAlmostEqual(t.r_net, (t.exit - t.entry - 0.001 * (t.entry + t.exit)) / risk)
         self.assertLess(t.r_net, t.r_gross)
 
     def test_one_position_at_a_time(self):
@@ -282,7 +285,7 @@ class LabTests(unittest.TestCase):
         self.assertIn("hypothesis.tested", types)
         lab_events = [e for e in bus.buffer if e["department_id"] == "strategy_lab"]
         self.assertTrue(all(e["agent_kind"] == "research_process" for e in lab_events))
-        self.assertLess(len(lab_events), 40)   # события по действиям, не по барам
+        self.assertLess(len(lab_events), 5 * len(sx.STRATEGIES) + 5)   # события по действиям, не по барам
 
     def test_registry_records_everything(self):
         self.put("AAAUSDT", seed=4)
@@ -292,7 +295,8 @@ class LabTests(unittest.TestCase):
         self.assertEqual(st_["result_sha"], rep["result_sha"])
         self.assertEqual(len(reg.grid(rep["study_id"], "breakout")), len(sx.get("breakout").param_grid()))
         for h in reg.hypotheses(rep["study_id"]):
-            self.assertIn(h["status"], ("confirmed_oos", "not_confirmed", "insufficient_sample", "insufficient_is"))
+            self.assertIn(h["status"], ("confirmed_oos", "not_confirmed", "insufficient_sample", "insufficient_is",
+                                        "oos_reused"))
             if h["status"] != "insufficient_is":
                 segs = {r["segment"] for r in reg.runs(h["hypothesis_id"])}
                 self.assertEqual(segs, {"in_sample", "oos"})

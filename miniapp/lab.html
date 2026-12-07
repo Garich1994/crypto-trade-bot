@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CryptoPilot · Strategy Laboratory</title>
+<style>
+  body{font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;margin:0;background:#0f1216;color:#e6e9ee}
+  header{padding:14px 18px;border-bottom:1px solid #263040;background:#141922}
+  h1{font-size:18px;margin:0 0 4px} h2{font-size:15px;margin:18px 0 8px}
+  main{padding:0 18px 40px;max-width:1300px}
+  .note{color:#9aa6b8;font-size:12px}
+  table{border-collapse:collapse;width:100%;font-size:12.5px} th,td{border-bottom:1px solid #222b38;padding:5px 6px;text-align:left;vertical-align:top}
+  th{color:#9aa6b8;font-weight:600} tr.click{cursor:pointer} tr.click:hover{background:#18202b}
+  .pill{display:inline-block;padding:1px 7px;border-radius:9px;font-size:11.5px;background:#263040}
+  .ok{background:#1d3b2a;color:#8fe0a8} .bad{background:#3b1d22;color:#f09aa4} .warn{background:#3b331d;color:#f0d68f}
+  form{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:8px 14px;background:#141922;padding:12px;border-radius:8px}
+  label{display:flex;flex-direction:column;font-size:12px;color:#9aa6b8;gap:3px}
+  input,select{background:#0f1216;color:#e6e9ee;border:1px solid #2b3647;border-radius:5px;padding:5px}
+  button{background:#2b5bd7;color:#fff;border:0;border-radius:6px;padding:7px 12px;cursor:pointer}
+  button.sec{background:#2b3647} .strats{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:6px 14px}
+  .strats label{flex-direction:row;align-items:center;color:#e6e9ee}
+  #msg{margin:8px 0;min-height:18px} pre{white-space:pre-wrap;font-size:12px}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px} @media(max-width:900px){.grid2{grid-template-columns:1fr}}
+  .card{background:#141922;border-radius:8px;padding:10px 12px;margin:8px 0}
+</style>
+</head>
+<body>
+<header>
+  <h1>Strategy Laboratory</h1>
+  <div class="note">Только владелец. Исследование прошлых данных: не прогноз, не рекомендация, не обещание прибыли.
+    Статус гипотезы не даёт права торговли. Рабочий интерфейс, не итоговый дизайн.</div>
+</header>
+<main>
+  <div id="msg" class="note"></div>
+  <section id="ov"></section>
+
+  <h2>Новое исследование</h2>
+  <form id="f">
+    <label>Пары (через запятую, USDT)<input name="symbols" value="BTCUSDT,ETHUSDT,BNBUSDT,XRPUSDT,ADAUSDT"></label>
+    <label>Таймфрейм<select name="tf"><option>1h</option><option selected>4h</option><option>1d</option></select></label>
+    <label>Начало (UTC)<input name="start" type="date" value="2019-01-01"></label>
+    <label>Конец (UTC)<input name="end" type="date" value="2024-11-30"></label>
+    <label>Доля in-sample<input name="in_sample" type="number" step="0.05" min="0.3" max="0.9" value="0.7"></label>
+    <label>Комиссия на сторону<input name="fee_rate" type="number" step="0.0001" value="0.001"></label>
+    <label>Проскальзывание, б.п.<input name="slippage_bps" type="number" step="0.5" value="5"></label>
+    <label>Спред (полный), б.п.<input name="spread_bps" type="number" step="0.5" value="2"></label>
+    <label>Бутстреп-повторов<input name="n_boot" type="number" value="2000"></label>
+    <label>Seed<input name="seed" type="number" value="19"></label>
+    <label>Приоритет (−10…10)<input name="priority" type="number" value="0"></label>
+    <label>Название<input name="title" value=""></label>
+    <div class="strats" id="strats"></div>
+    <div><button type="submit">Поставить в очередь</button></div>
+  </form>
+
+  <h2>Очередь и история запусков</h2>
+  <div id="jobs"></div>
+
+  <h2>Исследования</h2>
+  <div id="studies"></div>
+  <div id="study"></div>
+
+  <h2>Журнал использованных периодов</h2>
+  <div class="note">Данные, однажды использованные в исследовании (in-sample или OOS, любой таймфрейм), больше не
+    считаются независимой проверочной выборкой для тех же пар.</div>
+  <div id="usage"></div>
+</main>
+<script>
+"use strict";
+const H = {"X-CP-Request": "1", "Content-Type": "application/json"};
+const $ = (s) => document.querySelector(s);
+function el(tag, attrs, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (k === "class") e.className = v; else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else e.setAttribute(k, v);
+  }
+  for (const k of kids) e.append(k instanceof Node ? k : document.createTextNode(k == null ? "—" : String(k)));
+  return e;
+}
+const fmt = (x, d = 3) => (x == null || x === "" ? "—" : (typeof x === "number" ? x.toFixed(d) : String(x)));
+const dt = (ms) => (ms ? new Date(ms).toISOString().slice(0, 10) : "—");
+const ts = (s) => (s ? new Date(s * 1000).toISOString().replace("T", " ").slice(0, 16) : "—");
+function table(cols, rows, onclick) {
+  const t = el("table", {}, el("tr", {}, ...cols.map((c) => el("th", {}, c[0]))));
+  for (const r of rows) {
+    const tr = el("tr", onclick ? {class: "click", onclick: () => onclick(r)} : {}, ...cols.map((c) => {
+      const v = c[1](r); return el("td", {}, v instanceof Node ? v : v);
+    }));
+    t.append(tr);
+  }
+  return t;
+}
+function pill(text, kind) { return el("span", {class: "pill " + (kind || "")}, text); }
+async function api(path, opts) {
+  const r = await fetch(path, {credentials: "same-origin", ...(opts || {})});
+  const j = await r.json().catch(() => ({ok: false, error: "некорректный ответ"}));
+  if (r.status === 401) throw new Error("Нужен вход: откройте главную страницу и войдите через Telegram.");
+  if (r.status === 403) throw new Error("Страница доступна только владельцу.");
+  if (!j.ok) throw new Error(j.error || ("ошибка " + r.status));
+  return j;
+}
+function msg(t, bad) { const m = $("#msg"); m.textContent = t || ""; m.style.color = bad ? "#f09aa4" : ""; }
+const verdictKind = (v) => (v === "confirmed_oos" ? "ok" : v === "not_confirmed" || v === "oos_reused" ? "bad" : "warn");
+
+async function loadOverview() {
+  const j = await api("/api/lab/overview");
+  const ov = $("#ov"); ov.replaceChildren();
+  ov.append(el("div", {class: "card"},
+    el("div", {}, "Методология v" + j.methodology.version + " · проверок OOS за всю историю лаборатории: " +
+      j.family_size_global + " · исполнитель очереди: " + (j.worker_enabled ? "включён" : "выключен (LAB_WORKER=1)") +
+      " · источники для исследований: " + (j.research_sources.join(", ") || "нет")),
+    el("div", {class: "note"}, j.note)));
+  ov.append(el("h2", {}, "Реестр стратегий"));
+  ov.append(table([
+    ["Стратегия", (s) => s.title + " (" + s.name + " " + s.version + ")"],
+    ["Семейство", (s) => s.family],
+    ["Правило", (s) => s.description],
+    ["Перебор", (s) => s.grid_size],
+    ["Статус", (s) => pill(s.lifecycle, s.lifecycle === "rejected" ? "bad" : s.lifecycle === "validation" ? "ok" : "")],
+    ["Право торговли", (s) => pill(s.trading_permission, s.trading_permission === "none" ? "" : "warn")],
+    ["Связь с другими", (s) => s.equivalence || ""],
+  ], j.strategies));
+  const box = $("#strats"); box.replaceChildren();
+  for (const s of j.strategies) {
+    box.append(el("label", {}, el("input", {type: "checkbox", name: "strategy", value: s.name, checked: ""}), " " + s.name));
+  }
+}
+async function loadJobs() {
+  const j = await api("/api/lab/jobs");
+  $("#jobs").replaceChildren(table([
+    ["Создано", (x) => ts(x.created_at)],
+    ["Статус", (x) => pill(x.status, x.status === "succeeded" ? "ok" : x.status === "failed" ? "bad" : "")],
+    ["Параметры", (x) => x.params.tf + " · " + x.params.symbols.length + " пар · " + dt(x.params.start_ms) + "…" + dt(x.params.end_ms)],
+    ["Попытки", (x) => x.attempts + "/" + x.max_attempts],
+    ["Приоритет", (x) => x.priority],
+    ["Итог", (x) => x.summary ? ("подтверждено " + x.summary.confirmed_oos + " из " + x.summary.hypotheses) : (x.error || "")],
+    ["", (x) => {
+      const d = el("span", {});
+      if (x.status === "queued" || x.status === "running") d.append(el("button", {class: "sec", onclick: (e) => { e.stopPropagation(); act(x.job_id, "cancel"); }}, "Отменить"));
+      if (x.status === "failed" && x.attempts < x.max_attempts) d.append(el("button", {class: "sec", onclick: (e) => { e.stopPropagation(); act(x.job_id, "retry"); }}, "Повторить"));
+      if (x.study_id) d.append(el("button", {class: "sec", onclick: (e) => { e.stopPropagation(); showStudy(x.study_id); }}, "Отчёт"));
+      return d;
+    }],
+  ], j.jobs));
+}
+async function act(id, a) {
+  try { await api("/api/lab/jobs/" + encodeURIComponent(id) + "/" + a, {method: "POST", headers: H, body: "{}"}); msg("Готово."); loadJobs(); }
+  catch (e) { msg(e.message, true); }
+}
+async function loadStudies() {
+  const j = await api("/api/lab/studies");
+  $("#studies").replaceChildren(table([
+    ["Создано", (s) => ts(s.created_at)], ["Название", (s) => s.title || s.study_id], ["ТФ", (s) => s.tf],
+    ["Методология", (s) => "v" + (s.methodology_version || "1")], ["result_sha", (s) => (s.result_sha || "").slice(0, 12)],
+  ], j.studies, (s) => showStudy(s.study_id)));
+}
+async function showStudy(id) {
+  const j = await api("/api/lab/studies/" + encodeURIComponent(id));
+  const rep = j.study.report || {}; const box = $("#study"); box.replaceChildren();
+  box.append(el("h2", {}, "Отчёт: " + (rep.title || id)));
+  box.append(el("div", {class: "note"}, "In-sample " + dt((rep.split || {}).in_sample?.[0]) + "…" + dt((rep.split || {}).in_sample?.[1]) +
+    " · OOS " + dt((rep.split || {}).oos?.[0]) + "…" + dt((rep.split || {}).oos?.[1]) + " · издержки " + JSON.stringify(rep.costs || {}) +
+    " · проверок в глобальном семействе: " + fmt(rep.family_size_global, 0) + (rep.oos_reuse && rep.oos_reuse.length ? " · ОТЛОЖЕННЫЙ ПЕРИОД УЖЕ ИСПОЛЬЗОВАЛСЯ" : "")));
+  for (const r of rep.results || []) {
+    const o = r.oos || {}; const p = o.pooled || {}; const d = o.costs_decomposition || {}; const b = o.benchmark || {};
+    const card = el("div", {class: "card"});
+    card.append(el("div", {}, el("b", {}, r.title || r.strategy), " ", pill(r.verdict || "—", verdictKind(r.verdict)), " ", el("span", {class: "note"}, r.verdict_reason || "")));
+    card.append(el("div", {class: "grid2"},
+      table([["Показатель", (x) => x[0]], ["In-sample", (x) => x[1]], ["OOS", (x) => x[2]]], [
+        ["Сделок", fmt((r.in_sample || {}).trades, 0), fmt(o.trades, 0)],
+        ["Средний чистый R", fmt((r.in_sample || {}).expectancy_r), fmt(o.expectancy_r)],
+        ["95% CI (календарные блоки)", "—", p.ci_expectancy ? fmt(p.ci_expectancy[0]) + " … " + fmt(p.ci_expectancy[1]) : "—"],
+        ["p (Holm в исследовании)", "—", fmt(r.p_holm)], ["p (все проверки лаборатории)", "—", fmt(r.p_global)],
+        ["Доля прибыльных", fmt((r.in_sample || {}).win_rate), fmt(o.win_rate)],
+        ["Макс. просадка, R", fmt((r.in_sample || {}).max_drawdown_r, 1), fmt(o.max_drawdown_r, 1)],
+        ["Эффективно независимых монет", "—", fmt(p.n_eff, 1)],
+      ]),
+      table([["До и после издержек (OOS, средний R)", (x) => x[0]], ["", (x) => x[1]]], [
+        ["Теория, без издержек", fmt(d.r_theory)], ["Спред", fmt(d.r_spread)], ["Проскальзывание", fmt(d.r_slippage)],
+        ["Комиссия", fmt(d.r_fee)], ["Чистый результат", fmt(d.r_net)],
+        ["Стратегия, % (ср. по парам)", fmt(b.mean_strategy_pct, 2)], ["Buy & Hold, %", fmt(b.mean_buy_hold_pct, 2)],
+        ["B&H × экспозиция, %", fmt(b.mean_buy_hold_x_exposure_pct, 2)], ["Без торговли, %", "0.00"],
+        ["Экспозиция", fmt(b.mean_exposure, 3)],
+      ])));
+    const sk = r.skeptic;
+    if (sk) card.append(el("div", {}, el("b", {}, "Скептик: "), pill(sk.passed ? "блокирующих причин нет" : "заблокировано: " + sk.blocking, sk.passed ? "ok" : "bad"),
+      el("ul", {}, ...sk.flags.map((f) => el("li", {}, pill(f.severity, f.severity === "block" ? "bad" : "warn"), " " + f.code + ": " + f.detail)))));
+    card.append(el("div", {class: "note"}, "Статус стратегии: " + (r.lifecycle || "—") + " · право торговли: " + (r.trading_permission || "none") + " · параметры: " + JSON.stringify(r.params || {})));
+    box.append(card);
+  }
+  box.append(el("div", {class: "note"}, (rep.limitations || []).join(" ")));
+  box.scrollIntoView({behavior: "smooth"});
+}
+async function loadUsage() {
+  const j = await api("/api/lab/usage");
+  $("#usage").replaceChildren(table([["Пара", (u) => u.symbol], ["ТФ", (u) => u.tf], ["Сегмент", (u) => u.segment],
+    ["С", (u) => dt(u.start_ms)], ["По", (u) => dt(u.end_ms)], ["Записей", (u) => u.records]], j.usage));
+}
+$("#f").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const f = new FormData(ev.target);
+  const body = {
+    symbols: String(f.get("symbols")).split(",").map((s) => s.trim().toUpperCase()).filter(Boolean),
+    tf: f.get("tf"), start_ms: Date.parse(f.get("start") + "T00:00:00Z"), end_ms: Date.parse(f.get("end") + "T00:00:00Z"),
+    strategies: f.getAll("strategy"), in_sample: +f.get("in_sample"), fee_rate: +f.get("fee_rate"),
+    slippage_bps: +f.get("slippage_bps"), spread_bps: +f.get("spread_bps"), n_boot: +f.get("n_boot"),
+    seed: +f.get("seed"), priority: +f.get("priority"), title: f.get("title"),
+  };
+  try {
+    const j = await api("/api/lab/jobs", {method: "POST", headers: H, body: JSON.stringify(body)});
+    msg(j.job.deduplicated ? "Такое исследование уже есть — повтор не создан." : "Поставлено в очередь: " + j.job.job_id);
+    loadJobs();
+  } catch (e) { msg(e.message, true); }
+});
+(async () => {
+  try { await loadOverview(); await Promise.all([loadJobs(), loadStudies(), loadUsage()]); }
+  catch (e) { msg(e.message, true); }
+  setInterval(() => loadJobs().catch(() => {}), 15000);
+})();
+</script>
+</body>
+</html>

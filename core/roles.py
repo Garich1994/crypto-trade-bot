@@ -31,6 +31,9 @@ PERMISSIONS: dict[str, frozenset[str]] = {
     "killswitch.reset": frozenset({OWNER}),
     "limits.manage": frozenset({OWNER}),
     "system.settings": frozenset({OWNER}),
+    # Strategy Laboratory (Phase 04.1) — только владелец: просмотр и запуск исследований.
+    "lab.read": frozenset({OWNER}),
+    "lab.manage": frozenset({OWNER}),
     # Наблюдение за системой — владелец и админ.
     "audit.read": frozenset({OWNER, ADMIN}),
     "safety.read": frozenset({OWNER, ADMIN}),

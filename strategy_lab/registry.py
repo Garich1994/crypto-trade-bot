@@ -19,8 +19,10 @@ from pathlib import Path
 
 _ROOT = Path(__file__).resolve().parent.parent
 
-STATUSES = ("registered", "insufficient_is", "confirmed_oos", "not_confirmed", "insufficient_sample")
-_TRANSITIONS = {"registered": {"confirmed_oos", "not_confirmed", "insufficient_sample"}}
+STATUSES = ("registered", "insufficient_is", "confirmed_oos", "not_confirmed", "insufficient_sample",
+            "oos_reused")
+#: oos_reused (Phase 04.1): отложенный период уже использовался — проверка не независимая, только разведка.
+_TRANSITIONS = {"registered": {"confirmed_oos", "not_confirmed", "insufficient_sample", "oos_reused"}}
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS studies (
@@ -52,11 +54,75 @@ CREATE TRIGGER IF NOT EXISTS grid_no_update BEFORE UPDATE ON is_grid
     BEGIN SELECT RAISE(ABORT, 'перебор неизменяем'); END;
 CREATE TRIGGER IF NOT EXISTS grid_no_delete BEFORE DELETE ON is_grid
     BEGIN SELECT RAISE(ABORT, 'перебор неизменяем'); END;
+CREATE TRIGGER IF NOT EXISTS hyp_no_delete BEFORE DELETE ON hypotheses
+    BEGIN SELECT RAISE(ABORT, 'гипотезы не удаляются (отрицательные результаты сохраняются)'); END;
+CREATE TRIGGER IF NOT EXISTS studies_no_delete BEFORE DELETE ON studies
+    BEGIN SELECT RAISE(ABORT, 'исследования не удаляются'); END;
+
+-- Phase 04.1: глобальный журнал использованных периодов (защита отложенных данных от повторного использования)
+CREATE TABLE IF NOT EXISTS period_usage (
+    usage_id TEXT PRIMARY KEY, study_id TEXT, hypothesis_id TEXT, source TEXT NOT NULL, market TEXT NOT NULL,
+    symbol TEXT NOT NULL, tf TEXT NOT NULL, segment TEXT NOT NULL, start_ms INTEGER NOT NULL,
+    end_ms INTEGER NOT NULL, note TEXT, created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS period_usage_sym ON period_usage (source, market, symbol, tf);
+CREATE TRIGGER IF NOT EXISTS usage_no_update BEFORE UPDATE ON period_usage
+    BEGIN SELECT RAISE(ABORT, 'журнал периодов неизменяем'); END;
+CREATE TRIGGER IF NOT EXISTS usage_no_delete BEFORE DELETE ON period_usage
+    BEGIN SELECT RAISE(ABORT, 'журнал периодов неизменяем'); END;
+-- проверки вне этого реестра (например, Phase 04 в другой базе) — входят в глобальное семейство
+CREATE TABLE IF NOT EXISTS external_tests (
+    ext_id TEXT PRIMARY KEY, oos_tests INTEGER NOT NULL, note TEXT NOT NULL, created_at REAL NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS ext_no_change BEFORE UPDATE ON external_tests
+    BEGIN SELECT RAISE(ABORT, 'журнал неизменяем'); END;
+CREATE TRIGGER IF NOT EXISTS ext_no_delete BEFORE DELETE ON external_tests
+    BEGIN SELECT RAISE(ABORT, 'журнал неизменяем'); END;
+
+-- Phase 04.1: жизненный цикл стратегии (версии) и ОТДЕЛЬНОЕ право торговли
+CREATE TABLE IF NOT EXISTS lifecycle (
+    strategy TEXT NOT NULL, version TEXT NOT NULL, status TEXT NOT NULL, updated_at REAL NOT NULL,
+    PRIMARY KEY (strategy, version)
+);
+CREATE TABLE IF NOT EXISTS lifecycle_log (
+    log_id TEXT PRIMARY KEY, strategy TEXT NOT NULL, version TEXT NOT NULL, from_status TEXT,
+    to_status TEXT NOT NULL, actor TEXT NOT NULL, reason TEXT, ref TEXT, created_at REAL NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS lclog_no_update BEFORE UPDATE ON lifecycle_log
+    BEGIN SELECT RAISE(ABORT, 'журнал жизненного цикла неизменяем'); END;
+CREATE TRIGGER IF NOT EXISTS lclog_no_delete BEFORE DELETE ON lifecycle_log
+    BEGIN SELECT RAISE(ABORT, 'журнал жизненного цикла неизменяем'); END;
+CREATE TABLE IF NOT EXISTS trading_permission (
+    strategy TEXT NOT NULL, version TEXT NOT NULL, mode TEXT NOT NULL, granted_by TEXT, granted_at REAL,
+    note TEXT, PRIMARY KEY (strategy, version)
+);
 """
+
+#: Жизненный цикл (Phase 04.1 §6). Статус гипотезы НЕ даёт права торговли (отдельная таблица).
+LIFECYCLE = ("draft", "research", "backtesting", "validation", "paper_trading", "review", "approved",
+             "rejected", "disabled")
+LC_TRANSITIONS = {
+    "draft": {"research", "disabled"},
+    "research": {"backtesting", "rejected", "disabled"},
+    "backtesting": {"validation", "research", "rejected", "disabled"},
+    "validation": {"paper_trading", "research", "rejected", "disabled"},
+    "paper_trading": {"review", "disabled"},
+    "review": {"approved", "rejected", "disabled"},
+    "approved": {"disabled"},
+    "rejected": {"research"},           # повторное исследование НОВОЙ версией; история не удаляется
+    "disabled": {"research"},
+}
+#: Переходы, которые программа НЕ может сделать сама — только владелец вручную.
+OWNER_ONLY = {"paper_trading", "review", "approved"}
+PERMISSION_MODES = ("none", "paper")    # live в Phase 04.1 не предусмотрен вовсе
 
 
 class RegistryError(Exception):
     pass
+
+
+def _overlap(a0: int, a1: int, b0: int, b1: int) -> bool:
+    return a0 < b1 and b0 < a1
 
 
 def default_path() -> Path:
@@ -74,6 +140,9 @@ class Registry:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._db() as con:
             con.executescript(SCHEMA)
+            cols = {r[1] for r in con.execute("PRAGMA table_info(studies)")}
+            if "methodology_version" not in cols:        # исследования v1 сохраняются как есть
+                con.execute("ALTER TABLE studies ADD COLUMN methodology_version TEXT DEFAULT '1'")
 
     @contextmanager
     def _db(self):
@@ -87,13 +156,14 @@ class Registry:
 
     # ---------------------------------------------------------------- исследования
     def create_study(self, *, title: str, tf: str, source: str, market: str, symbols: list[str], split: dict,
-                     config: dict, datasets: list[dict], code_version: str | None) -> str:
+                     config: dict, datasets: list[dict], code_version: str | None,
+                     methodology_version: str = "1") -> str:
         sid = "st_" + uuid.uuid4().hex[:16]
         with self._db() as con:
             con.execute("INSERT INTO studies (study_id, created_at, title, tf, source, market, symbols, split, "
-                        "config, datasets, code_version) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                        "config, datasets, code_version, methodology_version) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                         (sid, time.time(), title, tf, source, market, _j(symbols), _j(split), _j(config),
-                         _j(datasets), code_version))
+                         _j(datasets), code_version, methodology_version))
         return sid
 
     def finish_study(self, study_id: str, report: dict, result_sha: str) -> None:
@@ -116,7 +186,8 @@ class Registry:
 
     def studies(self, limit: int = 50) -> list[dict]:
         with self._db() as con:
-            rows = con.execute("SELECT study_id, created_at, title, tf, symbols, result_sha FROM studies "
+            rows = con.execute("SELECT study_id, created_at, title, tf, symbols, result_sha, methodology_version "
+                               "FROM studies "
                                "ORDER BY created_at DESC LIMIT ?", (int(limit),)).fetchall()
         return [dict(r) for r in rows]
 
@@ -200,6 +271,104 @@ class Registry:
         with self._db() as con:
             rows = con.execute("SELECT status, COUNT(*) FROM hypotheses GROUP BY status").fetchall()
         by = {r[0]: r[1] for r in rows}
-        tested = sum(by.get(s, 0) for s in ("confirmed_oos", "not_confirmed", "insufficient_sample"))
+        tested = sum(by.get(s, 0) for s in ("confirmed_oos", "not_confirmed", "insufficient_sample", "oos_reused"))
         return {"by_status": by, "tested_oos": tested, "confirmed_oos": by.get("confirmed_oos", 0),
                 "rejected_share": (round(1 - by.get("confirmed_oos", 0) / tested, 4) if tested else None)}
+
+
+    # ---------------------------------------------------------------- Phase 04.1: журнал периодов
+    def record_usage(self, *, source: str, market: str, symbol: str, tf: str, segment: str, start_ms: int,
+                     end_ms: int, study_id: str | None = None, hypothesis_id: str | None = None,
+                     note: str | None = None) -> str:
+        uid = "pu_" + uuid.uuid4().hex[:16]
+        with self._db() as con:
+            con.execute("INSERT INTO period_usage VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (uid, study_id, hypothesis_id, source, market, symbol.upper(), tf, segment, int(start_ms),
+                         int(end_ms), note, time.time()))
+        return uid
+
+    def usage(self, source: str | None = None, symbol: str | None = None) -> list[dict]:
+        q, a = "SELECT * FROM period_usage WHERE 1=1", []
+        if source:
+            q, a = q + " AND source=?", a + [source]
+        if symbol:
+            q, a = q + " AND symbol=?", a + [symbol.upper()]
+        with self._db() as con:
+            return [dict(r) for r in con.execute(q + " ORDER BY created_at", a)]
+
+    def overlaps(self, *, source: str, market: str, symbols: list[str], start_ms: int, end_ms: int) -> list[dict]:
+        """Записи журнала, пересекающиеся с [start, end) по этим инструментам (ЛЮБОЙ таймфрейм и сегмент:
+        увиденные однажды данные — уже не независимая проверка, даже на другом таймфрейме)."""
+        out = []
+        syms = {s.upper() for s in symbols}
+        with self._db() as con:
+            for r in con.execute("SELECT * FROM period_usage WHERE source=? AND market=?", (source, market)):
+                if r["symbol"] in syms and _overlap(start_ms, end_ms, r["start_ms"], r["end_ms"]):
+                    out.append(dict(r))
+        return out
+
+    def record_external_tests(self, oos_tests: int, note: str) -> str:
+        eid = "ex_" + uuid.uuid4().hex[:16]
+        with self._db() as con:
+            con.execute("INSERT INTO external_tests VALUES (?,?,?,?)", (eid, int(oos_tests), note, time.time()))
+        return eid
+
+    def global_family_size(self) -> int:
+        """Сколько OOS-проверок выполнено за всю историю лаборатории (включая внешние)."""
+        with self._db() as con:
+            n = con.execute("SELECT COUNT(*) FROM runs WHERE segment='oos'").fetchone()[0]
+            ext = con.execute("SELECT COALESCE(SUM(oos_tests), 0) FROM external_tests").fetchone()[0]
+        return int(n) + int(ext)
+
+    # ---------------------------------------------------------------- Phase 04.1: жизненный цикл
+    def lifecycle_status(self, strategy: str, version: str) -> str:
+        with self._db() as con:
+            r = con.execute("SELECT status FROM lifecycle WHERE strategy=? AND version=?",
+                            (strategy, version)).fetchone()
+        return r[0] if r else "draft"
+
+    def transition(self, strategy: str, version: str, to: str, *, actor: str, reason: str = "",
+                   ref: str | None = None) -> None:
+        if to not in LIFECYCLE:
+            raise RegistryError(f"неизвестный статус {to}")
+        cur = self.lifecycle_status(strategy, version)
+        if to == cur:
+            return
+        if to not in LC_TRANSITIONS.get(cur, set()):
+            raise RegistryError(f"переход {cur} → {to} запрещён")
+        if to in OWNER_ONLY and actor != "owner":
+            raise RegistryError(f"переход в {to} выполняет только владелец вручную (не программа)")
+        now = time.time()
+        with self._db() as con:
+            con.execute("INSERT INTO lifecycle VALUES (?,?,?,?) ON CONFLICT(strategy, version) DO UPDATE SET "
+                        "status=excluded.status, updated_at=excluded.updated_at", (strategy, version, to, now))
+            con.execute("INSERT INTO lifecycle_log VALUES (?,?,?,?,?,?,?,?,?)",
+                        ("lc_" + uuid.uuid4().hex[:16], strategy, version, cur, to, actor, reason, ref, now))
+
+    def lifecycle_log(self, strategy: str | None = None) -> list[dict]:
+        q, a = "SELECT * FROM lifecycle_log", []
+        if strategy:
+            q, a = q + " WHERE strategy=?", [strategy]
+        with self._db() as con:
+            return [dict(r) for r in con.execute(q + " ORDER BY created_at", a)]
+
+    def trading_permission(self, strategy: str, version: str) -> str:
+        with self._db() as con:
+            r = con.execute("SELECT mode FROM trading_permission WHERE strategy=? AND version=?",
+                            (strategy, version)).fetchone()
+        return r[0] if r else "none"
+
+    def set_trading_permission(self, strategy: str, version: str, mode: str, *, actor: str, note: str = "") -> None:
+        """Право торговли — отдельно от статуса гипотезы. Только владелец, только «paper» и только для
+        стратегии в статусе paper_trading/approved. Live в Phase 04.1 не предусмотрен вовсе."""
+        if actor != "owner":
+            raise RegistryError("право торговли выдаёт только владелец")
+        if mode not in PERMISSION_MODES:
+            raise RegistryError(f"режим {mode} недоступен (live не предусмотрен)")
+        if mode != "none" and self.lifecycle_status(strategy, version) not in ("paper_trading", "approved"):
+            raise RegistryError("право paper — только для стратегии в статусе paper_trading или approved")
+        with self._db() as con:
+            con.execute("INSERT INTO trading_permission VALUES (?,?,?,?,?,?) ON CONFLICT(strategy, version) DO "
+                        "UPDATE SET mode=excluded.mode, granted_by=excluded.granted_by, "
+                        "granted_at=excluded.granted_at, note=excluded.note",
+                        (strategy, version, mode, actor, time.time(), note))
