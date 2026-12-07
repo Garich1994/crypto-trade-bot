@@ -248,6 +248,20 @@ class FrontendGateTests(unittest.TestCase):
         self.assertIn("if(!CFG.market_display)", html.replace(" ", ""))
         self.assertIn("policy-banner", html)
 
+    def test_scanner_states_and_no_retry_on_policy(self):
+        html = (ROOT / "miniapp" / "index.html").read_text(encoding="utf-8")
+        self.assertNotIn("Скан недоступен — повтор через 10 с.", html)
+        self.assertIn("Рыночные данные временно недоступны. Подбирается разрешённый источник котировок.", html)
+        for state in ("policy_disabled", "rate_limited", "network_error", "warming", "stale", "unavailable"):
+            self.assertIn(f"'{state}'", html, state)
+        # ветка policy_disabled завершает loadScan без планирования повтора
+        start = html.index("if(st==='policy_disabled'){")
+        branch = html[start:html.index("return;", start)]
+        self.assertIn("clearTimeout(SCAN_TIMER)", branch)
+        self.assertNotIn("scheduleScan(", branch)
+        for word in ("покупай", "продавай", "входи", "сигнал"):
+            self.assertNotIn(word, html[html.index("const SCAN_MSG"):html.index("function scanState")].lower())
+
 
 if __name__ == "__main__":
     unittest.main()
