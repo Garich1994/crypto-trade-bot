@@ -6,6 +6,8 @@ services:
     environment:
       MINIAPP_HOST: 0.0.0.0
       MINIAPP_PORT: "8080"
+      # Версия для /api/config: scripts/deploy.sh подставляет git-хеш коммита.
+      APP_VERSION: ${APP_VERSION:-}
     volumes:
       - ./data:/app/data
     expose:

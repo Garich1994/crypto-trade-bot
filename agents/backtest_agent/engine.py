@@ -315,11 +315,14 @@ def _simulate(
         above = terminal >= entry
     else:
         above = terminal <= entry
-    green_n = int(((first == 1) | above).sum())
+    # «Зелёный» путь: тейк первым ИЛИ (ни стопа, ни тейка и цена на конец в плюс).
+    # Пути, выбитые стопом, не считаются зелёными, даже если цена потом вернулась.
+    green_n = int(((first == 1) | ((first == 0) & above)).sum())
 
-    # R: тейк +1, стоп -1, иначе — расстояние от входа на конец / риск (со знаком).
+    # R: тейк +R:R (награда/риск), стоп -1, иначе — расстояние от входа на конец / риск.
     direction = 1.0 if side == "long" else -1.0
-    r = np.where(first == 1, 1.0,
+    reward_r = abs(target - entry) / risk
+    r = np.where(first == 1, reward_r,
                  np.where(first == 2, -1.0,
                           direction * (terminal - entry) / risk))
     avg_r = float(r.mean())

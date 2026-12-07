@@ -368,7 +368,8 @@ const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;',
 
 let WS=null, WS_OK='', WS_LAST={}, WS_DIRTY=false, KWS=null;
 function setConn(mode){ const d=document.getElementById('conn'),t=document.getElementById('conn-txt'); if(!d)return;
-  d.className='conn '+mode; if(t)t.textContent=mode==='live'?'live':mode==='ok'?'онлайн':'нет данных'; }
+  d.className='conn '+mode; if(t)t.textContent=mode==='live'?'live':mode==='ok'?'кэш (без live)':'нет данных';
+  d.title=mode==='live'?'Цены идут потоком Binance WebSocket':mode==='ok'?'Live-поток недоступен — цены из серверного кэша, время обновления указано у таблицы':'Сервер не ответил'; }
 async function J(u,opt){ try{const r=await (await fetch(u,Object.assign({cache:'no-store'},opt||{}))).json(); if(WS_OK!=='live')setConn('ok'); return r;}catch(e){ setConn('bad'); return {ok:false,error:String(e)};} }
 function agoMin(iso){ if(!iso)return''; const m=(Date.now()-new Date(iso))/60000; return m<1?'обновлено только что':'обновлено '+Math.floor(m)+' мин назад'; }
 
@@ -420,10 +421,18 @@ function restoreToggles(){ document.querySelectorAll('.sw[data-key]').forEach(el
   el.classList.toggle('off', v==='0'); }); }
 
 /* ===== SCANNER (whole universe, live) ===== */
+/* Хосты рыночных WS-потоков. data-stream.binance.vision — публичное market-data
+   зеркало Binance (доступно и из США, где stream.binance.com отдаёт 451);
+   основной хост — запасной. При обрыве переключаемся на следующий. */
+const WS_HOSTS=['wss://data-stream.binance.vision','wss://stream.binance.com:9443'];
+let WS_HOST_I=0, KWS_HOST_I=0;
 function startTickerWS(){
   if(WS) return;
   try{
-    WS=new WebSocket('wss://stream.binance.com:9443/ws/!miniTicker@arr');
+    const opened={v:false};
+    WS=new WebSocket(WS_HOSTS[WS_HOST_I%WS_HOSTS.length]+'/ws/!miniTicker@arr');
+    WS.addEventListener('open',()=>{opened.v=true;});
+    WS.addEventListener('close',()=>{ if(!opened.v) WS_HOST_I++; });
     WS.onopen=()=>{WS_OK='live';setConn('live');};
     WS.onmessage=ev=>{ let arr; try{arr=JSON.parse(ev.data);}catch(e){return;}
       if(!Array.isArray(arr))return;
@@ -489,14 +498,19 @@ function renderScanList(){
   el.innerHTML=h+'</tbody></table>';
   patchLiveCells();
 }
+/* Скан: при прогреве/ошибке — повтор через 10 с; иначе обновление раз в 5 мин
+   (как серверный пересчёт). Метка «обновлено N мин назад» тикает сама. */
+let SCAN_TIMER=null, SCAN_UPDATED=null;
+function scheduleScan(ms){ clearTimeout(SCAN_TIMER); SCAN_TIMER=setTimeout(()=>{ if(document.getElementById('s-scanner').classList.contains('active')) loadScan(); else scheduleScan(ms); },ms); }
+setInterval(()=>{ if(SCAN_UPDATED){ const e=document.getElementById('sc-upd'); if(e) e.textContent=agoMin(SCAN_UPDATED); } },30000);
 async function loadScan(){
   startTickerWS(); loadNewsStrip(); loadMarketIndex();
   const d=await J('/api/scan');
   const el=document.getElementById('sc-list');
-  if(d.warming){ el.innerHTML='<div class="muted" style="padding:20px">Сканирование вселенной USDT-пар… первый проход считается (до ~3 мин).</div>'; document.getElementById('sc-count').textContent='…'; return; }
-  if(d.ok&&d.findings){ STATE.findings=d.findings; document.getElementById('sc-count').textContent=d.findings.length;
-    document.getElementById('sc-upd').textContent=agoMin(d.updated_at); renderScanList(); }
-  else el.innerHTML='<div class="muted" style="padding:20px">Скан недоступен.</div>';
+  if(d.warming){ if(!(STATE.findings&&STATE.findings.length)){ el.innerHTML='<div class="muted" style="padding:20px">Сканирование вселенной USDT-пар… первый проход считается (до ~3 мин).</div>'; document.getElementById('sc-count').textContent='…'; } scheduleScan(10000); return; }
+  if(d.ok&&d.findings){ STATE.findings=d.findings; SCAN_UPDATED=d.updated_at; document.getElementById('sc-count').textContent=d.findings.length;
+    document.getElementById('sc-upd').textContent=agoMin(d.updated_at); renderScanList(); scheduleScan(300000); }
+  else { if(!(STATE.findings&&STATE.findings.length)) el.innerHTML='<div class="muted" style="padding:20px">Скан недоступен — повтор через 10 с.</div>'; scheduleScan(10000); }
 }
 async function loadNewsStrip(){
   const el=document.getElementById('news-strip'); const d=await J('/api/news?limit=10');
@@ -538,9 +552,21 @@ async function openSetup(symbol){
   stepBudget();
   stepRisk();
 }
-document.querySelectorAll('#su-tfs .tf').forEach(t=>t.onclick=()=>{
+/* Смена таймфрейма пересчитывает весь флоу на новом ТФ: график → вход → выход
+   (новые стоп/тейк) → Машина времени → бюджет → риск-гейт → билет. */
+document.querySelectorAll('#su-tfs .tf').forEach(t=>t.onclick=async()=>{
+  if(STATE.tf===t.dataset.tf) return;
   document.querySelectorAll('#su-tfs .tf').forEach(x=>x.classList.toggle('on',x===t));
-  STATE.tf=t.dataset.tf; buildChart();
+  STATE.tf=t.dataset.tf;
+  ['su-budget','su-risk','su-ticket'].forEach(id=>{const e=document.getElementById(id);if(e)e.innerHTML='<div class="muted">Пересчёт на '+STATE.tf+'…</div>';});
+  document.getElementById('su-tm').innerHTML='<div class="muted">Монте-Карло пересчитывается (до ~10 c)…</div>';
+  buildChart();
+  stepEntry();
+  await stepExit();
+  if(CHART) drawLevels();
+  stepTimeMachine();
+  stepBudget();
+  stepRisk();
 });
 
 /* --- chart via Lightweight Charts --- */
@@ -576,7 +602,9 @@ async function buildChart(){
 function drawLevels(){
   if(!SERIES)return;
   const LC=window.LightweightCharts, f=STATE.finding;
-  const pl=(price,color,title)=>{ if(price==null)return; SERIES.createPriceLine({price:Number(price),color,lineWidth:1,lineStyle:LC.LineStyle.Dashed,axisLabelVisible:true,title}); };
+  // Перерисовка (напр. после смены ТФ) — сначала снимаем прежние линии уровней.
+  (SERIES._cpLines||[]).forEach(l=>{try{SERIES.removePriceLine(l);}catch(e){}}); SERIES._cpLines=[];
+  const pl=(price,color,title)=>{ if(price==null)return; SERIES._cpLines.push(SERIES.createPriceLine({price:Number(price),color,lineWidth:1,lineStyle:LC.LineStyle.Dashed,axisLabelVisible:true,title})); };
   pl(STATE.entry,'#e8b33d','вход');
   pl(STATE.stop,'#f6465d','стоп');
   pl(STATE.take1,'#0ecb81','тейк1');
@@ -586,7 +614,10 @@ function drawLevels(){
 function openKlineWS(){
   closeKlineWS();
   try{
-    KWS=new WebSocket(`wss://stream.binance.com:9443/ws/${STATE.symbol.toLowerCase()}@kline_${STATE.tf}`);
+    const host=WS_HOSTS[KWS_HOST_I%WS_HOSTS.length], sock=new WebSocket(`${host}/ws/${STATE.symbol.toLowerCase()}@kline_${STATE.tf}`);
+    let opened=false; KWS=sock;
+    sock.addEventListener('open',()=>{opened=true;});
+    sock.addEventListener('close',()=>{ if(!opened && KWS===sock){ KWS_HOST_I++; if(KWS_HOST_I<WS_HOSTS.length*2) setTimeout(()=>{ if(KWS===sock) openKlineWS(); },1500); } });
     KWS.onmessage=ev=>{ let m;try{m=JSON.parse(ev.data);}catch(e){return;} const k=m.k; if(!k||!SERIES)return;
       SERIES.update({time:Math.floor(k.t/1000),open:+k.o,high:+k.h,low:+k.l,close:+k.c}); };
     KWS.onerror=()=>{try{KWS.close();}catch(e){}};
@@ -639,9 +670,11 @@ async function stepTimeMachine(){
   const d=await J(`/api/timemachine?symbol=${STATE.symbol}&tf=${STATE.tf}&side=${STATE.side}&entry=${STATE.entry}&stop=${STATE.stop}&target=${STATE.take1}`);
   if(!(d.ok&&d.timemachine)){ el.innerHTML='<div class="muted">'+esc(d.error||'Машина времени недоступна')+'.</div>'; setVerdict('v-tm','warn','нет данных'); return; }
   const mc=d.timemachine.mc, h=d.timemachine.history;
-  const cls=/тейк/.test(mc.verdict)?'pass':/стоп/.test(mc.verdict)?'block':'warn';
+  // Класс — по КРАТКОМУ вердикту (до «:»): в детальной части «тейк первым» есть всегда.
+  const vshort=String(mc.verdict||'').split(':')[0];
+  const cls=/тейк/.test(vshort)?'pass':/стоп/.test(vshort)?'block':'warn';
   let hist='';
-  if(h&&h.ok){ hist=`<div class="hint">История (replay правила на ${h.candles_analyzed} свечах ${STATE.tf}): входов ${h.trades}, до тейка ${h.wins}, до стопа ${h.losses}, средний R ${Number(h.avg_R).toFixed(2)}.</div>`; }
+  if(h&&h.ok){ hist=`<div class="hint">История (replay правила на ${h.candles_analyzed} свечах ${STATE.tf}): входов ${h.trades}, в плюс ${h.wins}, в минус ${h.losses}, средний R ${Number(h.avg_R).toFixed(2)}${h.trades<30?' · мало сделок (<30), статистически не значимо':''}.</div>`; }
   else if(h){ hist=`<div class="hint">История: ${esc(h.reason||'нет касаний входа')}.</div>`; }
   el.innerHTML=`
     <div class="tiles"><div class="tile"><div class="k">Тейк первым</div><div class="v up">${mc.target_first_pct}%</div></div>

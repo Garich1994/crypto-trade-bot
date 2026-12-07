@@ -1605,6 +1605,12 @@ async def _check_timemachine(errors: list[str]) -> None:
                 errors.append(f"timemachine: нет поля {k}")
         if "учтены" not in mc.get("fees_note", ""):
             errors.append("timemachine: нет оговорки про комиссии/проскальзывание")
+        # «Зелёные» не включают пути, выбитые стопом: green ≤ тейк + ни-то-ни-другое.
+        if mc["green_pct"] > mc["target_first_pct"] + mc["neither_pct"] + 0.15:
+            errors.append("timemachine: green_pct учитывает пути, выбитые стопом")
+        # Средний R: тейк = +R:R (здесь 1.5), стоп = -1 → R в [-1, 1.5].
+        if not (-1.0 - 1e-9 <= mc.get("avg_r", 0) <= 1.5 + 1e-9):
+            errors.append(f"timemachine: avg_r вне [-1, R:R] ({mc.get('avg_r')})")
         if not (tm.get("history") or {}).get("ok"):
             errors.append("timemachine: история (replay) не посчиталась")
         # Повторяемость: тот же seed → те же числа.
@@ -1659,6 +1665,11 @@ def _check_index_html(errors: list[str]) -> None:
     # Реальное время — WebSocket Binance.
     if "wss://stream.binance.com" not in html:
         errors.append("index.html: нет WebSocket Binance для живых данных")
+    # Из США stream.binance.com отдаёт 451 — первым должен идти market-data mirror.
+    if "wss://data-stream.binance.vision" not in html:
+        errors.append("index.html: нет WS-зеркала data-stream.binance.vision (США)")
+    if "кэш (без live)" not in html:
+        errors.append("index.html: нет честной метки «кэш (без live)» при недоступном WS")
     # Клик по строке сканера ведёт в сетап; билет открывается только по подтверждению.
     if "openSetup(" not in html:
         errors.append("index.html: клик по строке сканера не открывает сетап")

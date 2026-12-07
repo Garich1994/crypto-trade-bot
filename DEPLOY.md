@@ -49,6 +49,17 @@ docker compose restart bot       # перезапустить бота
 docker compose pull && docker compose up -d --build   # обновить после git pull
 ```
 
+## Шаг 6. Обновление и откат (рекомендуемый способ)
+На сервере, из папки проекта:
+```
+bash scripts/deploy.sh                  # бэкап БД → git pull --ff-only → сборка → /healthz → авто-откат при сбое
+bash scripts/deploy.sh rollback         # вернуть коммит, бывший до последнего деплоя
+bash scripts/deploy.sh rollback <hash>  # вернуть конкретный коммит
+```
+- Бэкапы SQLite кладутся в `data/backups/journal-<UTC>.db` (онлайн-копия через sqlite backup API).
+- Точка отката хранится в `data/backups/prev-commit`.
+- `.env`, ключи и режим брокера скрипт не трогает. Проверка версии: `https://DOMAIN/api/config` → поле `version`.
+
 ---
 
 ## Важное
