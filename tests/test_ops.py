@@ -88,6 +88,79 @@ class BackupTests(unittest.TestCase):
         self.assertEqual(backup.list_backups(self.dest), [])
         self.assertEqual(list(self.dest.glob(".*.partial")), [])
 
+    # ------------------------------------------------------------ наборы всех остальных баз (Phase 07.2)
+    def _live_wal_db(self, path: Path, rows: int) -> sqlite3.Connection:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        con = sqlite3.connect(path, isolation_level=None)
+        con.execute("PRAGMA journal_mode=WAL")
+        con.execute("PRAGMA wal_autocheckpoint=0")              # свежие записи остаются только в WAL
+        con.execute("create table e (id integer primary key, v text)")
+        con.executemany("insert into e (v) values (?)", [(f"x{i}",) for i in range(rows)])
+        return con
+
+    def test_set_covers_all_other_dbs_consistently_including_wal(self):
+        live = self._live_wal_db(self.d / "corp" / "agent_events.db", 50)   # «работающий процесс»
+        _mkdb(self.d / "market_data.db", 7)
+        (self.d / "notes.db").write_bytes(b"not sqlite" * 10)            # не SQLite — пропускается
+        self.dest.mkdir()
+        _mkdb(self.dest / "predeploy-old.db", 1)                          # сами копии — исключены
+        info = backup.create_set(self.d, self.dest, "predeploy", exclude=(self.db, self.dest), now=T0)
+        live.close()
+        src = {f["source"]: f for f in info["files"]}
+        self.assertEqual(set(src), {"corp/agent_events.db", "market_data.db"})
+        self.assertEqual(src["corp/agent_events.db"]["tables"], {"e": 50})  # данные из WAL попали в копию
+        self.assertEqual(src["market_data.db"]["tables"], {"t": 7})
+        d = Path(info["dir"])
+        self.assertFalse(list(d.glob("*-wal")))
+        con = sqlite3.connect(d / "corp__agent_events.db")
+        self.assertEqual(con.execute("PRAGMA journal_mode").fetchone()[0], "delete")
+        con.close()
+        self.assertTrue(backup.verify_set(d)["ok"])
+
+    def test_set_corruption_detected_and_restore_roundtrip(self):
+        live = self._live_wal_db(self.d / "lab" / "lab.db", 5)
+        info = backup.create_set(self.d, self.dest, "predeploy", exclude=(self.db, self.dest), now=T0)
+        live.execute("insert into e (v) values ('after-backup')")
+        live.close()
+        restored = backup.restore_set(info["dir"], self.d)
+        self.assertEqual(restored, ["lab/lab.db"])
+        con = sqlite3.connect(self.d / "lab" / "lab.db")
+        self.assertEqual(con.execute("select count(*) from e").fetchone()[0], 5)   # состояние набора
+        self.assertEqual(con.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+        con.close()
+        f = Path(info["dir"]) / "lab__lab.db"
+        data = bytearray(f.read_bytes())
+        data[len(data) // 2] ^= 0xFF
+        f.write_bytes(bytes(data))
+        v = backup.verify_set(info["dir"])
+        self.assertFalse(v["ok"])
+        self.assertIn("контрольная сумма", v["problems"][0])
+        with self.assertRaises(backup.BackupError):
+            backup.restore_set(info["dir"], self.d)                       # битый набор не восстанавливается
+
+    def test_set_retention_and_daily_set_status(self):
+        _mkdb(self.d / "mi.db", 2)
+        for i in range(5):
+            backup.create_set(self.d, self.dest, "predeploy", exclude=(self.db, self.dest),
+                              now=T0 + timedelta(hours=i))
+        r = backup.apply_set_retention(self.dest, keep=3)
+        self.assertEqual(len(backup.list_sets(self.dest, "predeploy")), 3)
+        self.assertEqual(len(r["deleted"]), 2)
+        out = backup.run_daily_set(self.d, self.dest, exclude=(self.db, self.dest), now=T0)
+        self.assertTrue(out["ran"])
+        self.assertFalse(backup.run_daily_set(self.d, self.dest, exclude=(self.db, self.dest),
+                                              now=T0 + timedelta(hours=1))["ran"])    # ещё не пора
+        st = backup.read_status(self.dest)
+        self.assertIsNone(st["sets"]["last_error"])
+        self.assertTrue(st["sets_last_verify_ok"])
+
+    def test_set_with_no_other_dbs_is_empty_but_valid(self):
+        info = backup.create_set(self.d, self.dest, "predeploy", exclude=(self.db, self.dest), now=T0)
+        self.assertEqual(info["files"], [])
+        self.assertTrue(backup.verify_set(info["dir"])["ok"])
+        self.assertEqual(backup.run_daily_set(self.d, self.dest, exclude=(self.db, self.dest))["note"],
+                         "других баз нет")
+
     def test_missing_source_and_bad_kind(self):
         with self.assertRaises(backup.BackupError):
             backup.create_backup(self.d / "nope.db", self.dest, "daily", T0)
