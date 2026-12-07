@@ -220,7 +220,7 @@ def compute(result: dict, *, n_boot: int = 1000, seed: int = 11, ruin_drawdown: 
         "cost_of_trading": {"fees": fees, "spread": spread, "slippage": slip, "impact": impact, "total": costs,
                             "pct_of_capital": costs / e0,
                             "pct_of_gross": (costs / gross) if gross > 0 else None},
-        "risk_of_ruin": risk_of_ruin(tr_eq, ruin_drawdown=ruin_drawdown),
+        "risk_of_ruin": risk_of_ruin(tr_eq, ruin_drawdown=ruin_drawdown, seed=seed + 2),
         "ci": ci_daily(r, n_boot=n_boot, seed=seed),
         "warnings": sample_warnings(len(pnl), days, len(r)),
         "daily_returns": len(r),

@@ -467,13 +467,15 @@ class ProtocolAndStore(unittest.TestCase):
         s = self.hist
         start = int(min(x.open_time[0] for x in s))
         end = int(max(x.open_time[-1] for x in s)) + H
-        return px.Protocol(title="t", strategies=px.strategies_spec(strategies), source="binance", market="spot",
-                           symbols=tuple(sorted(x.symbol for x in s)), tf="1h", start_ms=start, end_ms=end,
-                           execution=FEE.to_dict(), risk=RiskConfig().to_dict(),
-                           success_criteria={"sharpe_min": 1.0}, **kw)
+        args = dict(title="t", strategies=strategies, source="binance", market="spot", symbols=[x.symbol for x in s],
+                    tf="1h", start_ms=start, end_ms=end, success_criteria={"sharpe_min": 1.0}, execution=FEE,
+                    risk=RiskConfig(), n_boot=100, robustness=False)
+        args.update(kw)
+        return px.make_protocol(**args)
 
     def _run(self, mode, strategies, protocol=None, owner=1, claims=None):
-        return run_workflow(self.hist, strategies, mode=mode, owner_user_id=owner, store=self.store, registry=self.reg,
+        data = (lambda: self.hist) if mode == "confirmatory" else self.hist     # подтверждение — только загрузчиком
+        return run_workflow(data, strategies, mode=mode, owner_user_id=owner, store=self.store, registry=self.reg,
                             protocol=protocol, execution=FEE, source="binance", market="spot", robustness=False,
                             claims=claims, n_boot=100)
 

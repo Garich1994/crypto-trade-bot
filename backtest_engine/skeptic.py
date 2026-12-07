@@ -21,6 +21,10 @@
 - STRESS_COMBINED — при одновременном ухудшении всех условий результат ≤ 0;
 - OVERFITTING — лучшие параметры заметно лучше медианы соседей (Sharpe +0.5 и больше) или IS ≫ OOS;
 - PARAM_INSTABILITY — меньше половины соседних параметров прибыльны;
+- EXECUTION_RECONCILIATION — сверка учёта не прошла (капитал ≠ Σ сделок, комиссии, Sharpe/просадка) → отклонение;
+- COMMON_FACTOR_OVERLAP — подтверждающий период уже использовался для ДРУГИХ активов (общий рыночный фактор);
+- WF_INSTABILITY — walk-forward: меньше половины окон проверки прибыльны или Sharpe вне выборки ≤ 0;
+- VALIDATION_NOT_RUN — walk-forward/purged k-fold не выполнены (мало данных или выключены) — так и пишется;
 - WRONG_CONCLUSION — утверждение не следует из данных (например, «лучше B&H» при интервале, содержащем 0,
   «стратегия плохая» только из-за меньшей доходности при меньшем риске, «подтверждено» без подтверждающего режима).
 """
@@ -60,8 +64,33 @@ def _symbol_returns_corr(series, symbols) -> float | None:
 
 def review(result: dict, metrics: dict, *, mode: str, usage: dict | None = None, benchmarks: dict | None = None,
            stress: dict | None = None, sensitivity: dict | None = None, regimes: dict | None = None,
-           in_sample: dict | None = None, series=None, claims: list[str] | None = None) -> dict:
+           in_sample: dict | None = None, series=None, claims: list[str] | None = None,
+           validation: dict | None = None, reconciliation: dict | None = None) -> dict:
     flags: list[dict] = []
+    if reconciliation is not None and not reconciliation.get("ok", True):
+        bad = [c["check"] for c in reconciliation.get("checks", []) if not c["ok"]]
+        flags.append(_flag("EXECUTION_RECONCILIATION", "high", f"сверка учёта не прошла: {', '.join(bad)}"))
+    indep = (usage or {}).get("independence") or {}
+    if mode == "confirmatory" and indep.get("common_factor_overlap"):
+        flags.append(_flag("COMMON_FACTOR_OVERLAP", "low", f"период использовался для других активов "
+                                                           f"({indep.get('other_asset_overlaps')} записей): общий "
+                                                           "рыночный фактор, независимость неполная"))
+    if validation:
+        wf = validation.get("walk_forward") or {}
+        statuses = {k: (validation.get(k) or {}).get("status") for k in ("walk_forward", "purged_kfold")}
+        miss = [k for k, v in statuses.items() if v != "RUN"]
+        if miss:
+            flags.append(_flag("VALIDATION_NOT_RUN", "low", ", ".join(f"{k}: {statuses[k]}" for k in miss)))
+        if wf.get("status") == "RUN":
+            oos_sh = (wf.get("oos") or {}).get("sharpe")
+            share = wf.get("share_positive_folds") or 0.0
+            if share < 0.5 or (oos_sh is not None and oos_sh <= 0):
+                flags.append(_flag("WF_INSTABILITY", "medium", f"прибыльных окон {share:.0%}, "
+                                                               f"Sharpe вне выборки {oos_sh}"))
+            ism = wf.get("in_sample_sharpe_mean")
+            if wf.get("selection") and ism and ism > 0 and oos_sh is not None and oos_sh < 0.5 * ism:
+                flags.append(_flag("OVERFITTING", "high", f"walk-forward: Sharpe вне выборки {oos_sh:.2f} < половины "
+                                                          f"in-sample {ism:.2f}"))
     trades = result["trades"]
     n = len(trades)
     labels = result.get("labels") or []
@@ -143,7 +172,8 @@ def review(result: dict, metrics: dict, *, mode: str, usage: dict | None = None,
                                                        f"in-sample {in_sample['sharpe']:.2f}"))
     flags += check_claims(claims or [], metrics=metrics, benchmarks=benchmarks, mode=mode, usage=usage)
     worst = max((SEV[f["severity"]] for f in flags), default=0)
-    critical = {"NO_EDGE_AFTER_COSTS", "UNREALISTIC_EXECUTION", "WRONG_CONCLUSION", "FEE_SENSITIVITY", "OVERFITTING"}
+    critical = {"NO_EDGE_AFTER_COSTS", "UNREALISTIC_EXECUTION", "WRONG_CONCLUSION", "FEE_SENSITIVITY", "OVERFITTING",
+                "EXECUTION_RECONCILIATION"}
     if any(f["code"] in critical and f["severity"] == "high" for f in flags):
         verdict = "rejected"
     elif worst >= 2:

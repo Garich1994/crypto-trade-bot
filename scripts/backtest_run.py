@@ -5,9 +5,12 @@
       демонстрация на синтетике (метка synthetic; о реальном рынке ничего не говорит)
 
   python scripts/backtest_run.py research --symbols BTCUSDT,ETHUSDT --tf 4h --start 2021-01-01 --end 2023-01-01 \
-      [--strategies donchian,rsi_mr] [--out report.json]
+      [--strategies donchian,rsi_mr] [--grid neighbors] [--out report.json]
       исследование на разрешённой истории (Source Policy: binance spot, research). Период почти наверняка уже
-      использовался — отчёт так и подписывается; это НЕ независимая проверка.
+      использовался — отчёт так и подписывается; это НЕ независимая проверка. Увиденный период записывается в
+      журнал периодов (сегмент phase05_research). --grid neighbors — заранее заданные соседние параметры
+      (rr 1.5/2.0/2.5 × stop_atr 1.0/1.5/2.0 для всех стратегий): чувствительность, walk-forward и purged k-fold
+      с выбором варианта только на окнах обучения. Это проверка устойчивости, а не подбор параметров.
 
   python scripts/backtest_run.py list
       история прогонов оператора (неизменяемая).
@@ -29,6 +32,8 @@ from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("CRYPTOPILOT_NO_DOTENV", "1")
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8")       # консоль Windows (cp1252) не падает на русском тексте
 
 from backtest_engine import resources, scenarios as sc  # noqa: E402
 from backtest_engine.data import series_from_candles  # noqa: E402
@@ -62,7 +67,15 @@ def summary(rep: dict) -> dict:
             "costs": round(m["cost_of_trading"]["total"], 2), "warnings": m["warnings"],
             "benchmarks": rep["portfolio"]["benchmarks"]["table"],
             "skeptic": {"verdict": rep["skeptic"]["verdict"], "flags": [f["code"] for f in rep["skeptic"]["flags"]]},
+            "validation": {k: {kk: vv for kk, vv in (rep["validation"].get(k) or {}).items() if kk != "folds"}
+                           for k in ("walk_forward", "purged_kfold")},
+            "assessment": {k: v for k, v in rep["assessment"].items() if k != "execution"} |
+                          {"execution_ok": rep["assessment"]["execution"]["ok"]},
             "trading_permission": rep["trading_permission"], "resources": rep["resources"]}
+
+
+NEIGHBORS = [{"rr": rr, "stop_atr": sa} for rr in (1.5, 2.0, 2.5) for sa in (1.0, 1.5, 2.0)
+             if not (rr == 2.0 and sa == 1.5)]          # базовый вариант (2.0, 1.5) прогоняется отдельно
 
 
 def main() -> int:
@@ -78,6 +91,7 @@ def main() -> int:
     r.add_argument("--end", required=True)
     r.add_argument("--strategies", default="donchian,rsi_mr")
     r.add_argument("--spread-bps", type=float, default=10.0)
+    r.add_argument("--grid", choices=("none", "neighbors"), default="none")
     r.add_argument("--out")
     sub.add_parser("list")
     a = ap.parse_args()
@@ -111,11 +125,15 @@ def main() -> int:
             if not ser:
                 print("нет данных")
                 return 1
-            strategies = [LabStrategy(n) for n in a.strategies.split(",")]
+            names = a.strategies.split(",")
+            strategies = [LabStrategy(n) for n in names]
+            grid = NEIGHBORS if a.grid == "neighbors" else None
             t0 = time.time()
             rep = run_workflow(ser, strategies, mode="research", owner_user_id=owner_id(), store=store, registry=reg,
                                execution=ExecutionConfig(spread_bps=a.spread_bps), risk=RiskConfig(),
-                               source="binance", market="spot", n_boot=500)
+                               source="binance", market="spot", n_boot=500,
+                               strategy_factory=(lambda p: [LabStrategy(n, p) for n in names]) if grid else None,
+                               sensitivity_grid=grid)
             print(f"время прогона: {time.time() - t0:.1f} с")
     if a.out:
         with open(a.out, "w", encoding="utf-8") as fh:

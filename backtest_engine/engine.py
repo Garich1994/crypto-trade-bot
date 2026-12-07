@@ -419,6 +419,7 @@ class Engine:
             "initial_capital": self.pf.initial,
             "traded_notional": self.pf.traded_notional,
             "open_at_end": open_at_end,
+            "open_after_close": len(self.pf.positions),
             "unfilled_orders_at_end": unfilled,
             "counters": dict(self.counters),
             "risk_rejections": dict(self.rm.state.rejections),
