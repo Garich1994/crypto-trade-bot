@@ -71,6 +71,7 @@ from agents.journal_agent import (
     stats,
 )
 import miniapp.server as miniapp_server
+from core import data_policy
 import agents.best_setups as best_setups
 from agents.market_index import compute as mi_compute
 from agents.news_agent import get_crypto_news
@@ -1094,15 +1095,15 @@ async def _check_broker(errors: list[str]) -> None:
               "BROKER_MAX_DAILY_LOSS_USDT"):
         os.environ.pop(k, None)
 
-    saved_price = broker.get_ticker_24h
+    saved_price = broker.get_reference_price
     saved_fetcher = se._default_fetcher
 
     async def fake_ticker(symbol):
-        return {"lastPrice": "80000"}
+        return 80000.0
 
     try:
         _use_db(f"{tmp_dir}/broker.db")
-        broker.get_ticker_24h = fake_ticker
+        broker.get_reference_price = fake_ticker
         se._default_fetcher = _fresh_quote
 
         # 0) Обычный пользователь не управляет брокером и killswitch.
@@ -1175,7 +1176,7 @@ async def _check_broker(errors: list[str]) -> None:
         if res_paper2.get("code") != se.KILLSWITCH:
             errors.append(f"broker: paper не заблокирован аварийной остановкой ({res_paper2})")
     finally:
-        broker.get_ticker_24h = saved_price
+        broker.get_reference_price = saved_price
         se._default_fetcher = saved_fetcher
         for k in ("BROKER_MODE", "BINANCE_API_KEY", "BINANCE_API_SECRET"):
             os.environ.pop(k, None)
@@ -1195,11 +1196,11 @@ async def _check_limit_orders(errors: list[str]) -> None:
 
     for k in ("BROKER_MODE", "BINANCE_API_KEY", "BINANCE_API_SECRET"):
         os.environ.pop(k, None)
-    saved_price = broker.get_ticker_24h
+    saved_price = broker.get_reference_price
     saved_validate = broker._validate_lot
 
     async def fake_ticker(symbol):
-        return {"lastPrice": "80000"}
+        return 80000.0
 
     async def fake_validate(mode, symbol, qty):  # без сети
         return None
@@ -1211,7 +1212,7 @@ async def _check_limit_orders(errors: list[str]) -> None:
 
     try:
         _use_db(f"{tmp_dir}/limit.db")
-        broker.get_ticker_24h = fake_ticker
+        broker.get_reference_price = fake_ticker
         broker._validate_lot = fake_validate
         broker.set_mode("paper", actor_id=SELFTEST_OWNER)
 
@@ -1267,7 +1268,7 @@ async def _check_limit_orders(errors: list[str]) -> None:
         if res_live["status"] != "needs_confirmation":
             errors.append(f"limit live: ордер выставлен без подтверждения ({res_live})")
     finally:
-        broker.get_ticker_24h = saved_price
+        broker.get_reference_price = saved_price
         broker._validate_lot = saved_validate
         for k in ("BROKER_MODE", "BINANCE_API_KEY", "BINANCE_API_SECRET"):
             os.environ.pop(k, None)
@@ -1785,6 +1786,9 @@ def _check_index_html(errors: list[str]) -> None:
     # Из США stream.binance.com отдаёт 451 — первым должен идти market-data mirror.
     if "wss://data-stream.binance.vision" not in html:
         errors.append("index.html: нет WS-зеркала data-stream.binance.vision (США)")
+    # Source Policy: браузер подключается к Binance WS только если показ разрешён (/api/config → market_data).
+    if "if(!CFG.market_display)" not in html.replace(" ", "") or "policy-banner" not in html:
+        errors.append("index.html: WebSocket Binance не закрыт условием CFG.market_display (Source Policy)")
     if "кэш (без live)" not in html:
         errors.append("index.html: нет честной метки «кэш (без live)» при недоступном WS")
     # Клик по строке сканера ведёт в сетап; билет открывается только по подтверждению.
@@ -1816,7 +1820,7 @@ async def _check_paper_limit_no_network(errors: list[str]) -> None:
     for k in ("BROKER_MODE", "BINANCE_API_KEY", "BINANCE_API_SECRET"):
         os.environ.pop(k, None)
 
-    saved_ticker = broker.get_ticker_24h
+    saved_ticker = broker.get_reference_price
     saved_lot = broker._get_lot_size
     saved_validate = broker._validate_lot
 
@@ -1824,7 +1828,7 @@ async def _check_paper_limit_no_network(errors: list[str]) -> None:
         raise AssertionError("СЕТЕВОЙ ВЫЗОВ exchangeInfo В PAPER!")
 
     async def fake_ticker(symbol):
-        return {"lastPrice": "80000"}
+        return 80000.0
 
     async def price_at(val):
         async def f(symbol):
@@ -1833,7 +1837,7 @@ async def _check_paper_limit_no_network(errors: list[str]) -> None:
 
     try:
         _use_db(f"{tmp_dir}/pn.db")
-        broker.get_ticker_24h = fake_ticker
+        broker.get_reference_price = fake_ticker
         from agents.safety_agent import engine as _se
         _saved_fetcher = _se._default_fetcher
         _se._default_fetcher = _fresh_quote
@@ -1867,7 +1871,7 @@ async def _check_paper_limit_no_network(errors: list[str]) -> None:
             _se._default_fetcher = _saved_fetcher
         except NameError:
             pass
-        broker.get_ticker_24h = saved_ticker
+        broker.get_reference_price = saved_ticker
         broker._get_lot_size = saved_lot
         broker._validate_lot = saved_validate
         shutil.rmtree(tmp_dir, ignore_errors=True)
@@ -2075,14 +2079,42 @@ async def _run() -> int:
     return 0
 
 
+#: Selftest — диагностика оператора (вывод только в консоль, пользователям ничего не показывается).
+#: Чтобы проверить старую функциональность, временно разрешаются все виды использования, но ТОЛЬКО через
+#: публичное зеркало data-api.binance.vision и только спот (основной API и фьючерсы не запрашиваются).
+_SELFTEST_POLICY = data_policy.Policy(
+    source="binance", status="approved", permissions=frozenset(data_policy.PURPOSES),
+    hosts=("https://data-api.binance.vision",), basis="selftest: диагностика оператора", reviewed="selftest")
+
+
+def _check_source_policy() -> list[str]:
+    """Боевая политика (вне подмены selftest): показ и эталон Binance запрещены, исследование разрешено."""
+    errs = []
+    if data_policy.display_allowed():
+        errs.append("Source Policy: показ данных Binance разрешён, а решение владельца — запрещён")
+    if data_policy.reference_allowed():
+        errs.append("Source Policy: эталонная цена Binance разрешена, а решение владельца — запрещена")
+    if not data_policy.allowed("binance", "research", host="https://data-api.binance.vision"):
+        errs.append("Source Policy: исследование через data-api.binance.vision должно быть разрешено")
+    if data_policy.allowed("binance", "research", host="https://api.binance.com"):
+        errs.append("Source Policy: основной api.binance.com не должен быть разрешён")
+    print(("✅" if not errs else "❌") + " Source Policy: показ и эталон отключены, исследование — только data-api")
+    return errs
+
+
 def main() -> None:
+    policy_errors = _check_source_policy()
     # Живые запросы selftest — диагностика оператора (Source Policy: diagnostic): результаты видит только
     # оператор в терминале, не хранятся и не показываются пользователям.
     from market_data import source_policy
     try:
-        with source_policy.purpose("diagnostic"):
+        with data_policy.override(_SELFTEST_POLICY), source_policy.purpose("diagnostic"):
             code = asyncio.run(_run())
     except KeyboardInterrupt:
+        code = 1
+    if policy_errors:
+        for err in policy_errors:
+            print(f"   - {err}")
         code = 1
     sys.exit(code)
 
