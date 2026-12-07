@@ -75,7 +75,10 @@ def run(base: str, expect_version: str | None) -> dict:
     code, _, data, ms = fetch(base + "/api/scan")
     lat.append(ms)
     sc = js(data) or {}
-    if code == 200 and sc.get("ok"):
+    if code == 451 and sc.get("policy_disabled") is True:
+        # Показ рыночных данных отключён Source Policy (решение владельца) — это ожидаемое состояние, не сбой.
+        add("scan", "ok", "показ рыночных данных отключён Source Policy (ожидаемо)")
+    elif code == 200 and sc.get("ok"):
         n = len(sc.get("findings") or [])
         upd = sc.get("updated_at")
         age = None

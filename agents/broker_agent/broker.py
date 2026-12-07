@@ -29,7 +29,7 @@ from pathlib import Path
 import aiohttp
 
 # Функции других агентов — на уровень модуля (патчатся в тестах).
-from agents.data_agent import get_ticker_24h
+from agents.data_agent import get_reference_price
 from agents.journal_agent import add_trade as journal_add_trade
 from agents.paper_agent import (
     add_limit_order as paper_add_limit,
@@ -272,8 +272,7 @@ def status() -> dict:
 # ---------------------------------------------------------------- исполнение
 
 async def _price(symbol: str) -> float:
-    ticker = await get_ticker_24h(symbol)
-    return float(ticker["lastPrice"])
+    return await get_reference_price(symbol)   # Source Policy: вид использования «reference»
 
 
 async def place_order(

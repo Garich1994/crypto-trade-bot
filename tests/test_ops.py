@@ -19,7 +19,7 @@ from agents.alerts_agent import alerts as al
 from agents.broker_agent import broker
 from agents.paper_agent import paper
 from agents.safety_agent import engine as se
-from core import audit, auth, backup, health, maintenance
+from core import audit, auth, backup, data_policy, health, maintenance
 from core.db import CORE_DB
 from miniapp import security, server
 
@@ -315,6 +315,9 @@ class HealthTests(unittest.IsolatedAsyncioTestCase):
 
 class CspTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
+        # Источники страницы при разрешённом показе; запрет показа проверяется в tests/test_data_policy.py.
+        self._policy = data_policy.override(data_policy.permissive_for_tests())
+        self._policy.__enter__()
         fresh_env()
         os.environ.pop("CSP_MODE", None)
         self._bot = server.BOT_USERNAME
@@ -325,6 +328,7 @@ class CspTests(unittest.IsolatedAsyncioTestCase):
         server.BOT_USERNAME = self._bot
         os.environ.pop("CSP_MODE", None)
         await self.client.close()
+        self._policy.__exit__(None, None, None)
 
     async def test_page_has_enforced_csp_with_real_sources_only(self):
         server.BOT_USERNAME = ""
