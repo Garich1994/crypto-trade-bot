@@ -76,8 +76,20 @@ class StagingScriptTests(unittest.TestCase):
 
     @unittest.skipUnless(BASH, "нет bash")
     def test_bash_syntax(self):
-        r = subprocess.run([BASH, "-n", str(ROOT / "scripts" / "staging.sh")], capture_output=True, text=True)
-        self.assertEqual(r.returncode, 0, r.stderr)
+        for name in ("staging.sh", "monitor24.sh"):
+            r = subprocess.run([BASH, "-n", str(ROOT / "scripts" / name)], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, f"{name}: {r.stderr}")
+
+    def test_monitor_is_read_only_and_bounded(self):
+        mon = (ROOT / "scripts" / "monitor24.sh").read_text(encoding="utf-8")
+        # Наблюдение только читает: никаких перезапусков, остановок, деплоя и правок настроек.
+        for forbidden in ("docker restart", "docker stop", "docker rm", "compose up", "compose down", "deploy.sh",
+                          ".env >", "sed -i"):
+            self.assertNotIn(forbidden, mon)
+        self.assertIn("cron_remove", mon.split("cmd_sample()", 1)[1])  # после окончания окна задание снимается
+        for col in ("healthz", "bot_cpu", "bot_mem", "disk_free_mb", "db_bytes", "http5xx", "restarts",
+                    "source_err", "policy_violation"):
+            self.assertIn(col, mon)
 
 
 if __name__ == "__main__":
