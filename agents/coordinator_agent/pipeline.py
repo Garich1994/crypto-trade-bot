@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 # Имена импортируются на уровень модуля, чтобы их можно было подменять в тестах.
 from agents.entry_agent import score_entry
 from agents.exit_agent import plan_exit
-from agents.news_agent import get_crypto_news
+from agents.news_agent import get_crypto_news, news_status
 from agents.scanner_agent import scan
 from agents.skeptic_agent import skeptic
 from agents.ta_agent import analyze
@@ -33,8 +33,9 @@ async def build_brief(
     Цепочка на каждую пару: ta-анализ + entry-скоринг + exit-план + skeptic.
     Риск-гейт отсеивает идеи с FAIL по стопу или RSI.
     """
+    news_disabled = not news_status()["enabled"]   # Source Policy: отключённые ленты не запрашиваются
     try:
-        news = await get_crypto_news(3)
+        news = [] if news_disabled else await get_crypto_news(3)
     except Exception:  # noqa: BLE001 — новости не должны валить бриф
         news = []
 
@@ -105,6 +106,7 @@ async def build_brief(
         "scanned": scanned,
         "market_summary": f"наблюдается {scanned} ситуаций по топ-парам",
         "news": news,
+        "news_disabled": news_disabled,
         "ideas": ideas,
         "filtered_out": filtered,
     }
