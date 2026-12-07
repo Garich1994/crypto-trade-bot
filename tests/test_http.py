@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
 import unittest
 
@@ -18,7 +19,7 @@ from agents.alerts_agent import alerts
 from agents.journal_agent import journal
 from agents.paper_agent import paper
 from agents.safety_agent import engine as se
-from core import audit, auth
+from core import audit, auth, data_policy
 from miniapp import server
 
 server.AUTO_REFRESH = False
@@ -40,8 +41,13 @@ TICKET = {"symbol": "BTCUSDT", "side": "long", "qty": 0.01, "entry": 80000,
 
 class HttpBase(unittest.IsolatedAsyncioTestCase):
     extra_env: dict = {}
+    #: Старая функциональность проверяется при «разрешающей» политике (фикстуры, без сети); реальная политика
+    #: прода (показ и эталон запрещены) проверяется отдельно в tests/test_data_policy.py.
+    permissive_policy: bool = True
 
     async def asyncSetUp(self):
+        self._policy = data_policy.override(data_policy.permissive_for_tests()) if self.permissive_policy             else contextlib.nullcontext()
+        self._policy.__enter__()
         fresh_env(OWNER_TELEGRAM_IDS=str(OWNER), ADMIN_TELEGRAM_IDS=str(ADMIN),
                   **self.extra_env)
         self._orig_fetcher = se._default_fetcher
@@ -53,6 +59,7 @@ class HttpBase(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         await self.client.close()
         se._default_fetcher = self._orig_fetcher
+        self._policy.__exit__(None, None, None)
 
     async def login(self, uid: int) -> str:
         r = await self.client.post("/api/auth/webapp", json={"init_data": sign_init_data(uid)},

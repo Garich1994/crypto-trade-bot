@@ -19,10 +19,45 @@ from typing import Any
 from market_data.adapters.binance import BinanceAdapter
 from market_data.errors import BadRequest, DataAgentError, MarketDataError
 
+from core import data_policy
+from market_data import source_policy
+
 #: Таймфреймы, доступные через этот фасад (как раньше; 5m — для Монте-Карло Машины времени).
 #: 1m доступен только через Market Data Engine (`market_data`) — пользовательский интерфейс не меняется.
 ALLOWED_INTERVALS = ("5m", "15m", "1h", "4h", "1d")
 
+
+class DataPolicyError(source_policy.PolicyDenied):
+    """Использование данных запрещено Source Policy. Текст — для пользователя.
+
+    Подкласс `PolicyDenied` (а значит и `DataAgentError`): ловится и прежним кодом фасада, и кодом MDE."""
+
+    def __init__(self, message: str, purpose: str, detail: str = ""):
+        super().__init__(message)
+        self.purpose = purpose
+        self.detail = detail
+
+
+def _gate(market: str = "spot") -> None:
+    """Source Policy фасада — ДО кэша и сети. Проверяются ОБЕ политики:
+    1) `core/data_policy.py` (решение владельца для production: показ и эталон Binance запрещены);
+    2) `market_data/source_policy.py` (политика MDE) — по тому же виду использования.
+    Диагностика оператора (`purpose("diagnostic")` любой из политик) не является показом пользователям;
+    транспорт MDE при этом сам проверяет разрешение на запрос (collect/diagnostic) и хосты."""
+    pu = data_policy.current_purpose()
+    try:
+        data_policy.check("binance", market=market)
+    except data_policy.DataPolicyDenied as exc:
+        raise DataPolicyError(str(exc), exc.purpose, exc.detail) from None
+    if pu == "diagnostic" or source_policy.current_purpose() == "diagnostic":
+        return
+    ok, why = source_policy.decision("binance", pu if pu in source_policy.PURPOSES else "display", market)
+    if not ok:
+        msg = data_policy.REFERENCE_MESSAGE if pu == "reference" else data_policy.USER_MESSAGE
+        raise DataPolicyError(msg, pu, why)
+
+
+#: Длительность интервала в миллисекундах (для оконной выборки истории).
 _INTERVAL_MS = {
     "1m": 60_000,
     "5m": 5 * 60_000,
@@ -32,19 +67,17 @@ _INTERVAL_MS = {
     "1d": 24 * 60 * 60_000,
 }
 
-__all__ = ["DataAgentError", "ALLOWED_INTERVALS", "get_klines", "get_klines_history", "get_klines_range",
+__all__ = ["DataAgentError", "DataPolicyError", "ALLOWED_INTERVALS", "get_reference_price", "get_klines", "get_klines_history", "get_klines_range",
            "get_ticker_24h", "get_agg_trades", "get_all_tickers_24h", "get_funding_rate", "drop_unclosed"]
 
 
 def _binance() -> BinanceAdapter:
     """Адаптер Binance из общего движка (тот же пул соединений, лимиты и кэш, что у остальных модулей)."""
-    from market_data import source_policy
     from market_data.engine import engine
-    # Фасад отдаёт данные пользовательским функциям (сканер, графики, бот) — это «показ» (display).
-    # Исключение — явная диагностика оператора (`with source_policy.purpose("diagnostic")`, например selftest):
-    # тогда транспорт проверяет разрешение diagnostic. Резервный адаптер подчиняется той же политике.
-    if source_policy.current_purpose() != "diagnostic":
-        source_policy.check("binance", "display", "spot")
+    # Фасад отдаёт данные пользовательским функциям (сканер, графики, бот) — это «показ» (display), эталонная
+    # цена — «reference». Исключение — явная диагностика оператора (selftest, verify_deploy): тогда транспорт
+    # проверяет разрешение diagnostic/collect. Резервный адаптер подчиняется той же политике.
+    _gate("spot")
     try:
         ad = engine().adapter("binance")
     except MarketDataError:
@@ -128,6 +161,9 @@ async def get_klines_range(symbol: str, interval: str, total: int, concurrency: 
     step = _INTERVAL_MS[interval]
     symbol = symbol.upper()
     total = max(1, int(total))
+    _gate("spot")   # запрет политики — честная ошибка, а не «пустой набор свечей»
+    # Якорь — последний ДОСТУПНЫЙ бар пары, а не стенные часы: для пар с
+    # замороженной/прекращённой историей окна по «сейчас» были бы пустыми.
     try:
         probe = await _klines(symbol, interval, 1)
         anchor_ms = int(probe[-1][0]) + step if probe else int(time.time() * 1000)
@@ -173,6 +209,21 @@ async def get_ticker_24h(symbol: str) -> dict:
     return data
 
 
+async def get_reference_price(symbol: str) -> float:
+    """Эталонная цена для Paper Trading (вид использования «reference»).
+
+    Проверяются обе политики (`_gate`); при разрешении цена берётся из эталонного источника исполнения
+    MDE с проверкой качества и свежести (`engine().safety_quote`), а не из 24ч-статистики."""
+    with data_policy.purpose("reference"):
+        _gate("spot")
+    from market_data.engine import engine
+    try:
+        price, _ = await engine().safety_quote(symbol.upper(), max_age=60.0)
+    except MarketDataError as exc:
+        raise _friendly(exc) from exc
+    return float(price)
+
+
 async def get_agg_trades(symbol: str, limit: int = 1000) -> list[dict]:
     """Агрегированные сделки (aggTrades): p — цена, q — объём, T — время, m — buyer is maker."""
     limit = max(1, min(int(limit), 1000))
@@ -193,6 +244,7 @@ async def get_all_tickers_24h() -> list[dict]:
 async def get_funding_rate(symbol: str) -> float | None:
     """Текущий funding rate (USDT-M), в долях. Нет фьючерса/недоступен из региона → None (не ошибка)."""
     try:
+        _gate("linear")          # фьючерсы политикой не разрешены → None (без запроса), как и при гео-блоке
         body, _ = await _binance().lt.get_json("/fapi/v1/premiumIndex", {"symbol": symbol.upper()}, ttl=60, cost=1)
     except MarketDataError:
         return None

@@ -358,7 +358,7 @@ let AUTH_TOKEN = null; try{ AUTH_TOKEN = sessionStorage.getItem('cp_token'); loc
 function setAuth(me, token){
   if(token!==undefined){ AUTH_TOKEN=token||null; try{ token?sessionStorage.setItem('cp_token',token):sessionStorage.removeItem('cp_token'); }catch(e){} }
   UID = me&&me.user_id!=null ? me.user_id : null; GUEST = UID==null; ROLE = (me&&me.role)||'guest'; }
-let CFG = {bot_username:'', version:''};
+let CFG = {bot_username:'', version:'', market_display:false};  // показ данных — только если сервер разрешил (Source Policy)
 
 const STATE={symbol:null,side:'long',finding:null,findings:[],tf:'1h',
   entry:null,stop:null,take1:null,take2:null,rr1:null,qty:null,risk:null,balance:10000,
@@ -448,7 +448,7 @@ function restoreToggles(){ document.querySelectorAll('.sw[data-key]').forEach(el
 const WS_HOSTS=['wss://data-stream.binance.vision','wss://stream.binance.com:9443'];
 let WS_HOST_I=0, KWS_HOST_I=0;
 function startTickerWS(){
-  if(WS) return;
+  if(WS || !CFG.market_display) return;   // Source Policy: без разрешения на показ поток не открывается
   try{
     const opened={v:false};
     WS=new WebSocket(WS_HOSTS[WS_HOST_I%WS_HOSTS.length]+'/ws/!miniTicker@arr');
@@ -634,6 +634,7 @@ function drawLevels(){
 }
 function openKlineWS(){
   closeKlineWS();
+  if(!CFG.market_display) return;          // Source Policy: без разрешения на показ поток не открывается
   try{
     const host=WS_HOSTS[KWS_HOST_I%WS_HOSTS.length], sock=new WebSocket(`${host}/ws/${STATE.symbol.toLowerCase()}@kline_${STATE.tf}`);
     let opened=false; KWS=sock;
@@ -843,7 +844,13 @@ document.querySelectorAll('#sc-chips .chip').forEach(c=>c.onclick=()=>{
 
 /* ===== boot ===== */
 async function boot(){
-  const cfg=await J('/api/config'); if(cfg.ok){ CFG.bot_username=cfg.bot_username||''; CFG.version=cfg.version||''; }
+  const cfg=await J('/api/config'); if(cfg.ok){ CFG.bot_username=cfg.bot_username||''; CFG.version=cfg.version||'';
+    const md=cfg.market_data||{}; CFG.market_display=md.display===true;
+    if(!CFG.market_display){ const b=document.createElement('div');
+      b.id='policy-banner'; b.setAttribute('role','status');
+      b.style.cssText='margin:8px 12px;padding:10px 12px;border-radius:10px;background:rgba(240,185,11,.12);border:1px solid rgba(240,185,11,.4);font-size:13px;line-height:1.4';
+      b.textContent=md.message||'Показ рыночных данных временно отключён (Source Policy).';
+      const tb=document.querySelector('.topbar'); if(tb) tb.after(b); else document.body.prepend(b); } }
   restoreToggles();
   loadScan();
   await authInit();

@@ -57,7 +57,10 @@ def build_csp(widget: bool) -> str:
         "style-src 'self' 'unsafe-inline'",
         "img-src 'self' data: blob:",
         "font-src 'self' data:",
-        "connect-src 'self' wss://data-stream.binance.vision wss://stream.binance.com:9443",
+        # Браузер подключается к WS-потокам Binance напрямую — это показ данных источника пользователю.
+        # Пока Source Policy не разрешает показ, CSP запрещает такие подключения на уровне браузера.
+        "connect-src 'self'" + (" wss://data-stream.binance.vision wss://stream.binance.com:9443"
+                                if _display_allowed() else ""),
         "frame-src " + ("https://oauth.telegram.org https://telegram.org" if widget else "'none'"),
         "frame-ancestors 'self' https://web.telegram.org https://*.telegram.org",
         "base-uri 'none'",
@@ -66,6 +69,11 @@ def build_csp(widget: bool) -> str:
         f"report-uri {CSP_REPORT_PATH}",
     ]
     return "; ".join(d)
+
+
+def _display_allowed() -> bool:
+    from core import data_policy  # noqa: PLC0415 — без цикла импорта при старте
+    return data_policy.display_allowed()
 
 
 def apply_security_headers(request: web.Request, resp: web.StreamResponse) -> None:

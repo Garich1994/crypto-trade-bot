@@ -35,7 +35,7 @@ from bot.formatting import (
     format_push,
 )
 from bot.handlers import router
-from core import health, maintenance, metrics as core_metrics
+from core import data_policy, health, maintenance, metrics as core_metrics
 from core.config import require_bot_token
 from miniapp import start_miniapp
 
@@ -81,11 +81,15 @@ async def _alerts_loop(bot: Bot) -> None:
     """
     while True:
         try:
+            # Source Policy: подписки — это показ данных (display); исполнение лимиток и автозакрытие —
+            # эталонная цена (reference). Без разрешения шаг пропускается: подписки и позиции сохраняются,
+            # ничего не срабатывает и не закрывается по неподтверждённой цене.
+            display_ok, reference_ok = data_policy.display_allowed(), data_policy.reference_allowed()
             # 1) Пользовательские подписки: «fired» только после подтверждённой отправки.
-            for event in await run_check():
+            for event in (await run_check() if display_ok else []):
                 await _deliver_alert(bot, event)
             # 2) Исполнение лимитных ордеров (paper) по касанию цены.
-            for event in await run_limit_check():
+            for event in (await run_limit_check() if reference_ok else []):
                 try:
                     await bot.send_message(
                         event["user_id"], format_paper_limit_fill(event)
@@ -93,7 +97,7 @@ async def _alerts_loop(bot: Bot) -> None:
                 except Exception:
                     logging.exception("Не удалось отправить уведомление лимитного ордера")
             # 3) Автозакрытие виртуальных позиций по стоп/тейк.
-            for event in await run_paper_check():
+            for event in (await run_paper_check() if reference_ok else []):
                 try:
                     await bot.send_message(
                         event["user_id"], format_paper_closed(event)
@@ -110,7 +114,7 @@ async def _brief_loop(bot: Bot) -> None:
     """Фоновая авторассылка дайджеста подписчикам. Работает пока жив процесс бота."""
     while True:
         try:
-            due = due_subscriptions()
+            due = due_subscriptions() if data_policy.display_allowed() else []   # Source Policy: показ
             if due:
                 brief = await build_brief(top=5)
                 text = format_brief(brief, auto=True)
@@ -130,7 +134,7 @@ async def _push_loop(bot: Bot) -> None:
     """Фоновый автопуш сильных наблюдений подписчикам. Работает пока жив бот."""
     while True:
         try:
-            for event in await run_push_cycle():
+            for event in (await run_push_cycle() if data_policy.display_allowed() else []):  # Source Policy
                 try:
                     await bot.send_message(event["user_id"], format_push(event["idea"]))
                 except Exception:
