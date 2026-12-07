@@ -69,6 +69,13 @@ class Calendar(unittest.TestCase):
         self.assertEqual(rep["trading_permission"], "none")
 
 
+    def test_registry_declares_every_workflow_its_agents_run(self):
+        rt, net, clock = rt_mem()
+        for kind in ("macro_brief", "calendar"):
+            w = rt.orch.workflow(run(rt, kind))
+            for t in w["tasks"]:
+                self.assertIn(kind, rt.registry.get(t["agent_id"]).supported_workflows, (kind, t["agent_id"]))
+
     def test_ics_crlf_and_lf_parse_the_same(self):
         from corp.collectors import bls
         from tests.corp_fixtures import BLS_ICS

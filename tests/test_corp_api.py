@@ -153,9 +153,9 @@ class Stream(CorpApiBase):
     async def test_snapshot_then_events_and_resume_without_duplicates(self):
         self.emit(A)
         ta = await self.login(A)
-        got = await self.read_sse("/api/events/stream", bearer(ta), until=lambda o: len(o) >= 1)
-        self.assertEqual(got[0]["event"], "snapshot")
-        snap_seq = got[0]["id"]
+        got = await self.read_sse("/api/events/stream", bearer(ta), until=lambda o: len(o) >= 2)
+        self.assertEqual([e["event"] for e in got[:2]], ["hello", "snapshot"])
+        snap_seq = got[1]["id"]
         self.emit(A, "task.succeeded")
         self.emit(B)                                                    # чужое не должно прийти
         self.emit(A, "task.started")
@@ -190,14 +190,51 @@ class Stream(CorpApiBase):
         hb = [e for e in got if e["event"] == "heartbeat"][0]["data"]
         self.assertGreaterEqual(hb["cursor"], 1)                          # курсор продвинулся через пропуски
 
+    async def test_new_event_wakes_stream_before_poll_interval(self):
+        """Запись в журнал будит поток сразу; опрос раз в POLL_S — только запасной путь."""
+        import threading
+        import time as _t
+        corp_api.POLL_S = 5.0
+        corp_api.HEARTBEAT_S = 30
+        ta = await self.login(A)
+        head = self.rt.journal.head_seq()
+        sent = {}
+
+        def later():
+            _t.sleep(0.5)
+            sent["t"] = _t.monotonic()
+            self.emit(A)
+        threading.Thread(target=later).start()
+        got = await self.read_sse(f"/api/events/stream?since={head}", bearer(ta),
+                                  until=lambda o: any(e["event"] == "agent_event" for e in o), timeout=4)
+        self.assertTrue(any(e["event"] == "agent_event" for e in got))
+        self.assertLess(_t.monotonic() - sent["t"], 2.0)
+
+    async def test_hello_reports_protocol_and_scope(self):
+        """Первое событие потока — hello: версия протокола и уровень доступа (истёкшая сессия = guest, видно сразу)."""
+        self.client.session.cookie_jar.clear()
+        got = await self.read_sse("/api/events/stream", until=lambda o: True)
+        self.assertEqual(got[0]["event"], "hello")
+        self.assertEqual(got[0]["data"]["protocol"], "cp-events/1")
+        self.assertEqual(got[0]["data"]["scope"], "guest")
+        self.assertIsNone(got[0]["data"]["since"])
+        ta = await self.login(A)
+        got = await self.read_sse("/api/events/stream?since=0", bearer(ta), until=lambda o: True)
+        self.assertEqual((got[0]["data"]["scope"], got[0]["data"]["since"]), ("user", 0))
+        to = await self.login(OWNER)
+        got = await self.read_sse("/api/events/stream", bearer(to), until=lambda o: len(o) >= 2)
+        self.assertEqual(got[0]["data"]["scope"], "owner")
+        self.assertEqual((got[1]["event"], got[1]["data"]["scope"]), ("snapshot", "owner"))
+
     async def test_resync_after_retention(self):
         for _ in range(3):
             self.emit(A)
         self.rt.journal.max_rows = 1
         self.assertEqual(self.rt.journal.prune(), 2)
         ta = await self.login(A)
-        got = await self.read_sse("/api/events/stream?since=1", bearer(ta), until=lambda o: True)
-        self.assertEqual(got[0]["event"], "resync")
+        got = await self.read_sse("/api/events/stream?since=1", bearer(ta), until=lambda o: o[-1]["event"] != "hello")
+        self.assertEqual(got[0]["event"], "hello")
+        self.assertEqual(got[1]["event"], "resync")
 
     async def test_stream_connection_limit(self):
         ta = await self.login(A)

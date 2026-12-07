@@ -41,6 +41,11 @@ POLL_S = float(os.environ.get("CORP_SSE_POLL_S", 1.0))
 MAX_STREAM_S = float(os.environ.get("CORP_SSE_MAX_S", 1800))
 MAX_STREAMS_PER_KEY = int(os.environ.get("CORP_SSE_PER_USER", 2))
 MAX_STREAMS_TOTAL = int(os.environ.get("CORP_SSE_TOTAL", 50))
+STREAM_PROTOCOL = "cp-events/1"           # версия протокола потока (docs/3d/SPEC_v1.md)
+
+
+def _scope(v: Viewer) -> str:
+    return "owner" if v.is_owner else ("user" if v.user_id is not None else "guest")
 
 
 def _viewer(request: web.Request) -> Viewer:
@@ -95,7 +100,7 @@ def snapshot(rt, viewer: Viewer) -> dict:
 
 async def api_agents(request: web.Request) -> web.Response:
     v = _viewer(request)
-    return json_resp({"ok": True, **(await asyncio.to_thread(snapshot, _rt(request), v))})
+    return json_resp({"ok": True, "scope": _scope(v), **(await asyncio.to_thread(snapshot, _rt(request), v))})
 
 
 async def api_events(request: web.Request) -> web.Response:
@@ -130,14 +135,19 @@ async def api_events_stream(request: web.Request) -> web.StreamResponse:
     if sum(streams.values()) >= MAX_STREAMS_TOTAL or streams.get(key, 0) >= MAX_STREAMS_PER_KEY:
         raise ApiError(429, "Слишком много открытых потоков.", "too_many_streams")
     streams[key] = streams.get(key, 0) + 1
+    wake = asyncio.Event()                                    # будится журналом при новых событиях в этом процессе
+    request.app["corp_waiters"].add(wake)
     _audit_owner_read(request, v, "stream")
     resp = web.StreamResponse(headers={"Content-Type": "text/event-stream; charset=utf-8",
                                        "Cache-Control": "no-cache, no-store", "X-Accel-Buffering": "no"})
     try:
         await resp.prepare(request)
         await resp.write(f"retry: 5000\n\n".encode())
+        await resp.write(_sse("hello", {"protocol": STREAM_PROTOCOL, "scope": _scope(v),
+                                        "since": None if want_snapshot else since, "heartbeat_s": HEARTBEAT_S,
+                                        "max_stream_s": MAX_STREAM_S, "ts": now_iso()}))
         if want_snapshot:
-            snap = await asyncio.to_thread(snapshot, rt, v)
+            snap = {"scope": _scope(v), **(await asyncio.to_thread(snapshot, rt, v))}
             await resp.write(_sse("snapshot", snap, snap["server_seq"]))
             cursor = snap["server_seq"]
         else:
@@ -155,16 +165,21 @@ async def api_events_stream(request: web.Request) -> web.StreamResponse:
             now = time.monotonic()
             if now - last_beat >= HEARTBEAT_S:
                 await resp.write(_sse("heartbeat", {"server_seq": page["server_seq"], "cursor": cursor,
-                                                    "ts": now_iso()}))
+                                                    "scope": _scope(v), "ts": now_iso()}))
                 last_beat = now
             if now - started >= MAX_STREAM_S:
                 await resp.write(_sse("reconnect", {"cursor": cursor}))
                 break
             if not page["more"]:
-                await asyncio.sleep(POLL_S)
+                try:                                          # опрос — запасной путь (запись другим процессом)
+                    await asyncio.wait_for(wake.wait(), POLL_S)
+                except asyncio.TimeoutError:
+                    pass
+                wake.clear()
     except (ConnectionResetError, asyncio.CancelledError):
         pass
     finally:
+        request.app["corp_waiters"].discard(wake)
         streams[key] = streams.get(key, 1) - 1
         if streams[key] <= 0:
             streams.pop(key, None)
@@ -202,7 +217,8 @@ def _storage(rt) -> dict:
     d = getattr(rt, "data_dir", None)
     if not d or not os.path.isdir(d):
         return {"measured": False}
-    files = {f: os.path.getsize(os.path.join(d, f)) for f in sorted(os.listdir(d)) if f.endswith(".db")}
+    files = {f: os.path.getsize(os.path.join(d, f)) for f in sorted(os.listdir(d))
+             if f.endswith((".db", ".db-wal"))}                  # WAL: свежие записи ещё не перенесены в .db
     return {"measured": True, "files_bytes": files, "total_mb": round(sum(files.values()) / 2 ** 20, 2)}
 
 
@@ -311,12 +327,24 @@ async def command_center(request: web.Request) -> web.StreamResponse:
 
 
 async def _startup(app: web.Application) -> None:
+    loop = asyncio.get_running_loop()
+
+    def _wake_all():
+        for ev in list(app["corp_waiters"]):
+            ev.set()
+
+    def _on_append():                                 # вызывается из потоков исполнителей и из цикла событий
+        loop.call_soon_threadsafe(_wake_all)
+    app["corp_on_append"] = _on_append
+    app["corp"].journal.listeners.append(_on_append)
     if enabled_by_env():                              # по умолчанию выключено; в production — только с разрешения
         app["corp_stop"] = asyncio.Event()
         app["corp_loop"] = asyncio.create_task(app["corp_service"].loop(app["corp_stop"]))
 
 
 async def _cleanup(app: web.Application) -> None:
+    if app.get("corp_on_append") in app["corp"].journal.listeners:
+        app["corp"].journal.listeners.remove(app["corp_on_append"])
     if app.get("corp_stop") is not None:
         app["corp_stop"].set()
     for t in list(app["corp_bg"]) + ([app["corp_loop"]] if app.get("corp_loop") else []):
@@ -337,6 +365,7 @@ def setup(app: web.Application, runtime=None) -> None:
     app["corp"] = runtime
     app["corp_service"] = CorpService(runtime)
     app["corp_streams"] = {}
+    app["corp_waiters"] = set()
     app["corp_bg"] = set()
     app.router.add_get("/api/agents", api_agents)
     app.router.add_get("/api/events", api_events)

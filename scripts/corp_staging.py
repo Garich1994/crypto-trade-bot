@@ -102,7 +102,7 @@ async def main(data_dir: str, out_path: str | None) -> int:
                 break
             await asyncio.sleep(0.2)
         live = await live_task
-        snap = live[0]
+        snap = next(e for e in live if e["event"] == "snapshot")       # первым идёт hello
         live_ev = [e for e in live if e["event"] == "agent_event"]
         res["workflow"] = {"id": wf, "status": w["status"],
                            "tasks": [{k: t[k] for k in ("name", "agent_id", "status", "attempts", "cpu_ms")}

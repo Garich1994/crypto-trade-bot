@@ -1,0 +1,74 @@
+{
+ "mode": "локально, фикстуры без сети",
+ "python": "3.14.5",
+ "platform": "win32",
+ "rss_mb_start": 102.3,
+ "soak": {
+  "workflows": 300,
+  "statuses": {
+   "succeeded": 300
+  },
+  "samples": [
+   {
+    "workflows": 100,
+    "rss_mb": 108.5,
+    "db_mb": 23.58,
+    "journal_rows": 4550,
+    "elapsed_s": 6.4
+   },
+   {
+    "workflows": 200,
+    "rss_mb": 108.7,
+    "db_mb": 36.92,
+    "journal_rows": 9100,
+    "elapsed_s": 12.9
+   },
+   {
+    "workflows": 300,
+    "rss_mb": 109.1,
+    "db_mb": 49.41,
+    "journal_rows": 13650,
+    "elapsed_s": 19.6
+   }
+  ],
+  "seconds_per_workflow": 0.0653,
+  "rss_growth_second_half_mb": 0.4,
+  "events_per_workflow": 45.5,
+  "db_files_bytes_excl_wal": 39301120,
+  "bytes_per_event_all_dbs": 2879
+ },
+ "sse": {
+  "user_streams": 20,
+  "owner_streams": 1,
+  "events": 600,
+  "rate_per_s": 50.0,
+  "poll_s": 1.0,
+  "latency_ms": {
+   "p50": 4,
+   "p95": 5,
+   "max": 35
+  },
+  "all_streams_complete": true,
+  "foreign_events_delivered": 0,
+  "owner_received": 600,
+  "process_cpu_s": 3.95,
+  "wall_s": 21.0
+ },
+ "rss_mb_after_sse": 116.2,
+ "prune": {
+  "rows_inserted": 100000,
+  "insert_s": 4.73,
+  "db_mb": 61.8,
+  "pruned_rows": 100000,
+  "prune_s": 1.28,
+  "query_1000_after_prune_ms": 0.2,
+  "note": "события датированы 2026-11-01 — старше 30 дней, поэтому prune удаляет их по сроку"
+ },
+ "projection": {
+  "scheduled_workflows_per_day": 3,
+  "events_per_day_approx": 136,
+  "journal_rows_30d_retention": 4095,
+  "db_mb_30d_approx": 11.2,
+  "note": "оценка по среднему на workflow из этого прогона; макро-хранилище растёт только на новые значения и пересмотры"
+ }
+}

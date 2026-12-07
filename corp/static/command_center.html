@@ -245,10 +245,15 @@ function addEvent(e) {
 }
 function connect(since) {
   const es = new EventSource("/api/events/stream" + (since ? "?since=" + since : ""), {withCredentials: true});
+  es.addEventListener("hello", (m) => {                  // уровень доступа потока: истёкшая сессия = guest
+    lastBeat = Date.now(); const h = JSON.parse(m.data);
+    if (h.scope !== "owner") { es.close(); $("#live").textContent = "поток: сессия истекла — войдите заново"; }
+  });
   es.addEventListener("snapshot", (m) => { lastBeat = Date.now(); const s = JSON.parse(m.data);
                                            lastSeq = s.server_seq; renderAgents(s); });
   es.addEventListener("agent_event", (m) => { lastBeat = Date.now(); addEvent(JSON.parse(m.data)); });
-  es.addEventListener("heartbeat", () => { lastBeat = Date.now(); });
+  es.addEventListener("heartbeat", (m) => { lastBeat = Date.now();
+    if (JSON.parse(m.data).scope !== "owner") { es.close(); $("#live").textContent = "поток: сессия истекла — войдите заново"; } });
   es.addEventListener("resync", () => { es.close(); EVENTS.length = 0; lastSeq = 0; setTimeout(() => connect(), 1000); refresh(); });
   es.addEventListener("reconnect", () => { es.close(); setTimeout(() => connect(lastSeq), 500); });
   es.onopen = () => { $("#live").textContent = "поток: подключён"; };

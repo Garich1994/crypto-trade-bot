@@ -116,6 +116,7 @@ class EventJournal:
         self.max_rows = int(max_rows if max_rows is not None else os.environ.get("AGENT_EVENTS_MAX_ROWS", 500_000))
         self._lock = threading.RLock()
         self._new = threading.Condition(self._lock)
+        self.listeners: list = []                    # вызываются после фиксации новых событий (будят SSE-потоки)
         self._con = sqlite3.connect(path, isolation_level=None, check_same_thread=False, timeout=10)
         self._con.row_factory = sqlite3.Row
         if path != ":memory:":
@@ -203,6 +204,12 @@ class EventJournal:
                 seq, new = self._insert(con, ev, body)
                 out.append({**ev, "server_seq": seq, "duplicate": not new})
             self._new.notify_all()
+        if any(not o["duplicate"] for o in out):
+            for fn in list(self.listeners):
+                try:
+                    fn()
+                except Exception:  # noqa: BLE001 — уведомление не должно мешать записи
+                    pass
         return out
 
     # ------------------------------------------------------------------ чтение
