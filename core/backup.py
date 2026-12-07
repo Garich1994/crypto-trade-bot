@@ -28,7 +28,7 @@ import re
 import sqlite3
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 KINDS = ("daily", "predeploy")
@@ -149,8 +149,13 @@ def create_backup(db_path, dest_dir, kind: str = "daily", now: datetime | None =
     dest.mkdir(parents=True, exist_ok=True)
     now = now or _now()
     final = dest / f"{kind}-{_stamp(now)}.db"
-    if final.exists():
-        raise BackupError(f"копия {final.name} уже существует")
+    for _ in range(120):  # две копии в одну секунду (деплой + откат): имя сдвигаем, ничего не затираем
+        if not final.exists():
+            break
+        now = now + timedelta(seconds=1)
+        final = dest / f"{kind}-{_stamp(now)}.db"
+    else:
+        raise BackupError("не удалось подобрать свободное имя копии")
     part = dest / f".{final.name}.partial"
     try:
         src = _ro(src_path)

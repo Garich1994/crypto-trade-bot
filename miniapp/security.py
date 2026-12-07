@@ -310,7 +310,8 @@ async def security_middleware(request: web.Request, handler):
             ok, retry = LIMITER.hit(k, per_min, burst)
             if not ok:
                 now = time.monotonic()
-                if now - _denied_logged.get(k, 0) > 60:
+                last = _denied_logged.get(k)
+                if last is None or now - last > 60:  # monotonic() может быть < 60 сразу после загрузки ОС
                     _denied_logged[k] = now
                     if len(_denied_logged) > 5000:
                         _denied_logged.clear()

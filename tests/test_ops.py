@@ -51,6 +51,14 @@ class BackupTests(unittest.TestCase):
         self.assertTrue(Path(info["path"] + ".sha256").is_file())
         self.assertEqual(list(self.dest.glob(".*.partial")), [])
 
+    def test_two_backups_in_same_second_do_not_collide(self):
+        a = backup.create_backup(self.db, self.dest, "predeploy", T0)
+        b = backup.create_backup(self.db, self.dest, "predeploy", T0)
+        self.assertNotEqual(a["path"], b["path"])
+        self.assertTrue(backup.verify_backup(a["path"])["ok"])
+        self.assertTrue(backup.verify_backup(b["path"])["ok"])
+        self.assertEqual(len(backup.list_backups(self.dest, "predeploy")), 2)
+
     def test_copy_is_consistent_snapshot_of_live_db(self):
         con = sqlite3.connect(self.db)
         con.execute("insert into t (v) values ('late')")     # незакоммиченная запись
