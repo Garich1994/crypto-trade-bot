@@ -62,7 +62,7 @@ from agents.journal_agent import (
     stats,
 )
 from agents.data_agent import get_reference_price, get_ticker_24h
-from agents.news_agent import get_crypto_news
+from agents.news_agent import get_crypto_news, news_status
 from agents.paper_agent import (
     PaperError,
     close_position,
@@ -117,7 +117,7 @@ HELP_TEXT = (
     "• /backtest BTCUSDT long вход стоп тейк [таймфрейм] — прогон уровней по истории\n"
     "   пример: /backtest BTCUSDT long 80000 78000 84000 1h\n"
     "• /scan [таймфрейм] — обзор топ-30 USDT-пар и подсветка ситуаций\n"
-    "• /news — свежие крипто-новости\n"
+    "• /news — крипто-новости или статус ленты (Source Policy)\n"
     "• /entry BTCUSDT long [таймфрейм] — оценка условий входа (балл 0–100)\n"
     "• /exit BTCUSDT long 80300 [таймфрейм] — расчёт стопа и тейков по ATR и уровням\n"
     "• /skeptic BTCUSDT long вход стоп тейк — проверка идеи сделки на прочность\n"
@@ -334,6 +334,11 @@ async def cmd_scan(message: Message, command: CommandObject) -> None:
 
 @router.message(Command("news"))
 async def cmd_news(message: Message) -> None:
+    status = news_status()
+    if not status["enabled"]:
+        # Source Policy: отключённые ленты не запрашиваются; только статус и ссылки на официальные сайты
+        await message.answer(format_news([], status), disable_web_page_preview=True)
+        return
     try:
         items = await get_crypto_news(limit=5)
     except Exception:

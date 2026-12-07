@@ -51,7 +51,30 @@ POLICIES = {
         basis="решение владельца 2026-12-07 (Phase 05, вариант В): показ и эталон не подтверждены; "
               "docs/DATA_SOURCES.md §0",
         reviewed="2026-12-07"),
+    # Новостные RSS-ленты (Phase 07, решение владельца 2026-12-07): автоматическое получение и показ
+    # материалов временно отключены, пока допустимость такого использования не подтверждена письменно.
+    # Основание: условия CoinDesk и Cointelegraph разрешают личное некоммерческое использование материалов;
+    # разрешения на автоматическое получение и показ пользователям продукта нет (docs/MACRO_NEWS_ONCHAIN_TERMS.md).
+    # Подключение после разрешения — только изменением кода: status="approved", permissions={"collect",
+    # "display"} и запись основания (дата, кто разрешил, на каких условиях).
+    "coindesk": Policy(
+        source="coindesk", status="disabled", permissions=frozenset(),
+        hosts=("https://www.coindesk.com",), markets=frozenset({"news"}),
+        basis="условия CoinDesk: только личное некоммерческое использование; письменного разрешения нет",
+        reviewed="2026-12-07"),
+    "cointelegraph": Policy(
+        source="cointelegraph", status="disabled", permissions=frozenset(),
+        hosts=("https://cointelegraph.com",), markets=frozenset({"news"}),
+        basis="условия Cointelegraph: только личное некоммерческое использование; письменного разрешения нет",
+        reviewed="2026-12-07"),
 }
+
+#: Новости: что видит пользователь, когда ленты отключены (без обещаний сроков).
+NEWS_MESSAGE = ("Новостная лента временно отключена: права на автоматическое получение и показ материалов "
+                "издателей не подтверждены (Source Policy). Новости можно читать на официальных сайтах.")
+#: Обычные ссылки на официальные сайты издателей (без автоматического извлечения материалов).
+NEWS_OFFICIAL_LINKS = (("CoinDesk", "https://www.coindesk.com/"),
+                       ("Cointelegraph", "https://cointelegraph.com/"))
 
 #: Текст для пользователя (без технических деталей и без обещаний сроков).
 USER_MESSAGE = ("Показ рыночных данных временно отключён: права на показ котировок источника не подтверждены "
@@ -147,6 +170,20 @@ def display_allowed() -> bool:
 
 def reference_allowed() -> bool:
     return allowed("binance", "reference")
+
+
+def news_allowed(source: str, host: str | None = None) -> bool:
+    """Новостную ленту можно и получать, и показывать (единственное её использование — показ)."""
+    return allowed(source, "collect", "news", host) and allowed(source, "display", "news", host)
+
+
+def news_status() -> dict:
+    """Статус новостей для API и бота: какие ленты включены, текст и официальные ссылки при отключении."""
+    enabled = [s for s in ("coindesk", "cointelegraph") if news_allowed(s)]
+    return {"enabled": bool(enabled), "sources": enabled,
+            "message": None if enabled else NEWS_MESSAGE,
+            "links": [{"source": n, "url": u} for n, u in NEWS_OFFICIAL_LINKS],
+            "policy_reviewed": POLICIES["coindesk"].reviewed}
 
 
 def public_status() -> dict:
