@@ -7,6 +7,11 @@
 #   bash staging.sh soak МИНУТ      # замеры ресурсов staging и production каждые 30 с
 #   bash staging.sh status          # что запущено
 #   bash staging.sh down            # удалить контейнер, том, образ, копию базы (результаты остаются)
+#   bash staging.sh login TG_ID     # подписанный тестовым токеном staging initData для входа (только этот staging)
+#
+# Необязательно (Phase 11, проверка единой платформы в настоящем браузере):
+#   STAGING_3D=/путь/к/3d           каталог сборки 3D (releases/<build> + current) монтируется только для чтения, CP_3D_DIR=/app/3d
+#   STAGING_BROWSER_PORT=18090      порт публикуется ТОЛЬКО на 127.0.0.1 сервера; снаружи доступ лишь через ssh -L
 #
 # Изоляция от production:
 #   • отдельный compose-проект cpstaging, отдельный том cpstaging_data, отдельная сеть, НЕТ опубликованных портов,
@@ -28,12 +33,21 @@ MIN_MEM_MB=1024; MIN_DISK_MB=3072; MAX_LOAD="1.50"
 RESEARCH_SEED="${CP_RESEARCH_DB:-$PROD/data/research_daily.db}"
 [ -f "$RESEARCH_SEED" ] || RESEARCH_SEED="$HOME/cp-upload/research_daily.db"
 mkdir -p "$RES"
+BROWSER_PORT="${STAGING_BROWSER_PORT:-}"
+STAGING_3D_DIR="${STAGING_3D:-}"
+if [ -n "$BROWSER_PORT" ] && ! { [[ "$BROWSER_PORT" =~ ^[0-9]{4,5}$ ]] && [ "$BROWSER_PORT" -ge 1024 ] && [ "$BROWSER_PORT" -le 65535 ]; }; then
+  echo "[x] STAGING_BROWSER_PORT: нужен номер порта 1024–65535"; exit 1
+fi
 
 say() { echo "$*"; }
 ok()  { echo "  [ok] $*"; }
 bad() { echo "  [x]  $*"; }
 die() { echo "[x] $*"; exit "${2:-1}"; }
-dc()  { docker compose -p "$P" -f "$SD/compose.yml" "$@"; }
+dc()  {
+  local extra=()
+  [ -f "$SD/compose.browser.yml" ] && extra=(-f "$SD/compose.browser.yml")
+  docker compose -p "$P" -f "$SD/compose.yml" "${extra[@]}" "$@"
+}
 
 mem_avail_mb() { awk '/^MemAvailable:/ {print int($2/1024)}' /proc/meminfo; }
 disk_free_mb() { df -Pm / | awk 'NR==2 {print $4}'; }
@@ -73,8 +87,13 @@ write_env() {  # только несекретные ключи production + т�
     echo "CP_STAGING=1"
     echo "BACKUP_ENABLED=0"
     echo "APP_VERSION=${SHA:0:12}-staging"
-    echo "MINIAPP_HOST=127.0.0.1"
+    if [ -n "$BROWSER_PORT" ]; then
+      echo "MINIAPP_HOST=0.0.0.0"     # внутри контейнера; на хосте порт привязан только к 127.0.0.1 (compose.browser.yml)
+    else
+      echo "MINIAPP_HOST=127.0.0.1"
+    fi
     echo "MINIAPP_PORT=8080"
+    [ -n "$STAGING_3D_DIR" ] && echo "CP_3D_DIR=/app/3d"
     echo "RATE_LIMIT_SCALE=10"
     # Целевая конфигурация корпорации (Phase 08): панель владельца и автопилот в виртуальном режиме.
     # STAGING_CORP=0 — проверить версию без корпорации (как до Phase 08).
@@ -115,6 +134,19 @@ networks:
   stg:
     driver: bridge
 EOF
+  rm -f "$SD/compose.browser.yml"
+  if [ -n "$BROWSER_PORT" ] || [ -n "$STAGING_3D_DIR" ]; then
+    if [ -n "$STAGING_3D_DIR" ]; then
+      [ -d "$STAGING_3D_DIR/current" ] || die "STAGING_3D: нет $STAGING_3D_DIR/current"
+    fi
+    {
+      echo "services:"
+      echo "  app:"
+      [ -n "$BROWSER_PORT" ] && echo "    ports: [\"127.0.0.1:$BROWSER_PORT:8080\"]"
+      [ -n "$STAGING_3D_DIR" ] && echo "    volumes: [\"$STAGING_3D_DIR:/app/3d:ro\"]"
+    } > "$SD/compose.browser.yml"
+    ok "дополнение compose: ${BROWSER_PORT:+порт 127.0.0.1:$BROWSER_PORT }${STAGING_3D_DIR:+3D из $STAGING_3D_DIR (только чтение)}"
+  fi
 }
 
 cmd_up() {
@@ -159,9 +191,13 @@ cmd_isolation() {  # проверка снаружи контейнера: по�
   local c="$P-app-1" ports ip
   say "— Изоляция"
   ports=$(docker port "$c" 2>/dev/null)
-  [ -z "$ports" ] && ok "опубликованных портов нет" || bad "опубликованы порты: $ports"
+  if [ -z "$ports" ]; then ok "опубликованных портов нет"
+  elif [ -n "$BROWSER_PORT" ] && ! echo "$ports" | grep -qv "127.0.0.1:$BROWSER_PORT\$"; then
+    ok "порт для браузера только на loopback сервера: $(echo "$ports" | tr '\n' ' ')"
+  else bad "опубликованы порты: $ports"; fi
   ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$c")
-  if curl -s -m 3 -o /dev/null "http://$ip:8080/healthz"; then bad "mini-app staging доступен с хоста по $ip:8080"
+  if [ -n "$BROWSER_PORT" ]; then ok "режим браузера: mini-app слушает 0.0.0.0 внутри своей сети staging"
+  elif curl -s -m 3 -o /dev/null "http://$ip:8080/healthz"; then bad "mini-app staging доступен с хоста по $ip:8080"
   else ok "mini-app staging недоступен извне контейнера (слушает 127.0.0.1)"; fi
   ok "сеть: $(docker inspect -f '{{range $k,$v := .NetworkSettings.Networks}}{{$k}} {{end}}' "$c")"
   ok "лимиты: CPU $(docker inspect -f '{{.HostConfig.NanoCpus}}' "$c" | awk '{print $1/1e9}'), RAM $(( $(docker inspect -f '{{.HostConfig.Memory}}' "$c") / 1048576 )) МБ, процессов $(docker inspect -f '{{.HostConfig.PidsLimit}}' "$c"), restart=$(docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' "$c")"
@@ -220,9 +256,25 @@ cmd_down() {
   dc down -v >/dev/null 2>&1 || true
   docker volume rm "${P}_data" >/dev/null 2>&1 || true
   docker images --format '{{.Repository}}:{{.Tag}}' | grep '^cpstaging-app:' | xargs -r docker rmi >/dev/null 2>&1 || true
-  rm -rf "$SD/src" "$SD/seed" "$SD/staging.env"
+  rm -rf "$SD/src" "$SD/seed" "$SD/staging.env" "$SD/compose.browser.yml"
   ok "staging удалён (контейнер, том, образ, копия базы, настройки); результаты замеров в $RES"
   ok "production: $(prod_health)"
+}
+
+cmd_login() {  # initData, подписанный СЛУЧАЙНЫМ тестовым токеном этого staging (к настоящему боту не подходит)
+  local uid="${1:-}"
+  [[ "$uid" =~ ^[0-9]{1,15}$ ]] || die "нужен числовой Telegram ID"
+  dc exec -T -e CP_LOGIN_UID="$uid" app python - <<'PY'
+import hashlib, hmac, json, os, time
+from urllib.parse import urlencode
+os.environ.get("CP_STAGING") == "1" or exit("не staging")
+f = {"auth_date": str(int(time.time())), "query_id": "AAEstaging",
+     "user": json.dumps({"id": int(os.environ["CP_LOGIN_UID"]), "first_name": "Staging"}, separators=(",", ":"))}
+dcs = "\n".join(f"{k}={f[k]}" for k in sorted(f))
+key = hmac.new(b"WebAppData", os.environ["BOT_TOKEN"].encode(), hashlib.sha256).digest()
+f["hash"] = hmac.new(key, dcs.encode(), hashlib.sha256).hexdigest()
+print(urlencode(f))
+PY
 }
 
 cmd_status() {
@@ -237,5 +289,6 @@ case "${1:-}" in
   soak)     shift; cmd_soak "$@" ;;
   down)     cmd_down ;;
   status)   cmd_status ;;
+  login)    shift; cmd_login "$@" ;;
   *)        sed -n '2,10p' "$0"; exit 2 ;;
 esac

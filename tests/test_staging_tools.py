@@ -82,6 +82,16 @@ class StagingScriptTests(unittest.TestCase):
                     "global_markets", "onchain_review"):
             self.assertIn(f'"{job}"', chk)
 
+    def test_browser_mode_is_loopback_only_and_3d_read_only(self):
+        # проверка в браузере: порт только на 127.0.0.1 сервера, сборка 3D только для чтения, дополнение удаляется в down
+        self.assertIn('ports: [\\"127.0.0.1:$BROWSER_PORT:8080\\"]', SH)
+        self.assertIn('volumes: [\\"$STAGING_3D_DIR:/app/3d:ro\\"]', SH)
+        self.assertNotRegex(SH, r'ports: \[\\"(0\.0\.0\.0:)?\$BROWSER_PORT')
+        self.assertIn('"$SD/compose.browser.yml"', SH.split("cmd_down()", 1)[1].split("\n}\n", 1)[0])
+        login = SH.split("cmd_login()", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn('CP_STAGING") == "1"', login)                   # подпись только внутри staging
+        self.assertNotIn("/opt/cryptopilot", login)
+
     def test_resource_gate_and_cleanup(self):
         for needed in ("MIN_MEM_MB=1024", "MIN_DISK_MB=3072", "gate", "dc down -v", "docker volume rm"):
             self.assertIn(needed, SH)
