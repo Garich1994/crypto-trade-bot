@@ -176,6 +176,9 @@ class AgentsAndEvents(CorpApiBase):
         for banned in ("entry_price", "exit_price", "series", "quotes", "bids", "asks", "\"symbol\""):
             self.assertNotIn(banned, raw)
         self.assertIn("arbitrage_watch", {c["kind"] for c in body["owner_commands"]})
+        self.assertEqual([c["contour"] for c in body["contours"]],
+                         ["internal_paper", "experimental", "mt5_demo", "alpaca_paper"])
+        self.assertFalse(any(c["real_money"] for c in body["contours"]))
         self.assertEqual((await self.client.post("/api/3d/finance", headers=bearer(to, write=True))).status, 405)
 
     async def test_command_center_page(self):

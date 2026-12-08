@@ -389,7 +389,10 @@ def finance_3d(rt, owner: int) -> dict:
     levels: dict[str, int] = {}
     for r in rows:
         levels[r["level"]] = levels.get(r["level"], 0) + 1
+    from brokers.summary import contours_summary
+    contours = owner_intel._safe(contours_summary)
     return {"contract": "cp-3d-finance/1", "virtual_accounts": books,
+            "contours": contours if isinstance(contours, list) else {"status": "unavailable"},
             "lab": (lab or {}).get("summary") if isinstance(lab, dict) else None,
             "staff": {"records": len(rows), "levels": levels, "llm_agents": 0},
             "workflows": [{k: w.get(k) for k in ("kind", "status", "finished_ms")}

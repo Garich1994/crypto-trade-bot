@@ -46,5 +46,26 @@ private`. В отличие от `/api/owner/intel`, ответ НЕ содер�
 Не передаются: цены входа и выхода, инструменты позиций, свечи, котировки, стаканы, ряды multiasset. Тест
 `test_3d_finance_read_only_owner_without_market_data` проверяет отсутствие этих полей.
 
+### v1.3 (ветка `multi-broker`, в production ещё нет) — поле `contours`
+
+Добавлено поле, остальные поля и имя контракта не меняются. `contours` — массив из четырёх контуров в порядке:
+`internal_paper`, `experimental`, `mt5_demo`, `alpaca_paper`. Учёт каждого контура отдельный, суммировать их нельзя.
+
+Поля всех контуров:
+- `contour`;
+- `title`;
+- `kind` (`internal` | `external_demo`);
+- `real_money` — всегда `false`.
+
+У внутренних контуров есть ещё `accounting` = `virtual_accounts`: их цифры — в поле `virtual_accounts`.
+
+У внешних контуров есть ещё:
+- `execution_enabled` — включено ли исполнение;
+- `status`: `not_connected` (журнала нет — это не ноль), `ledger` (журнал есть) или `unavailable`;
+- при `status` = `ledger` — счётчики `open_positions`, `closed_trades`, `pending_or_unknown`, `rejected_or_blocked`
+  и учётные `equity_usd`, `snapshot_ms`.
+
+Символов, цен и котировок в `contours` нет.
+
 Каталог инструментов (без значений): `instruments.json`. Сценарии S1–S8, протокол событий — `PROTOCOL_cp-events-1.md`,
 `TEST_SCENARIOS.md`.
