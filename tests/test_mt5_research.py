@@ -333,6 +333,10 @@ class TimeframeSelection(unittest.TestCase):
         self.assertFalse(PR.tf_allowed(f("scalping_m5"), "1h"))
         self.assertFalse(PR.tf_allowed(f("trend_ema"), "5m"))
         self.assertTrue(PR.tf_allowed(f("trend_ema"), "1d"))
+        for tf in ("15m", "30m"):                                        # внутридневные — для общих семейств
+            self.assertTrue(PR.tf_allowed(f("trend_ema"), tf))
+            self.assertTrue(PR.tf_allowed(f("volatility_breakout"), tf))
+        self.assertFalse(PR.tf_allowed(f("stat_arb_pairs"), "15m"))      # пары — только 1h/4h/1d
         self.assertTrue(PR.tf_allowed(f("session_orb"), "15m"))
         self.assertFalse(PR.tf_allowed(f("session_orb"), "1d"))
         self.assertTrue(PR.tf_allowed(f("stat_arb_pairs"), "4h"))

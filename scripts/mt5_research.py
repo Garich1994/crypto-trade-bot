@@ -33,7 +33,7 @@ PRIVATE = Path(os.path.expanduser("~")) / "cp-private" / "mt5"
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--families", default=",".join(list(FAM.FAMILIES) + [FAM.PAIR_FAMILY.name]))
-    ap.add_argument("--tfs", default="15m,1h,4h,1d")
+    ap.add_argument("--tfs", default="5m,15m,30m,1h,4h,1d")
     ap.add_argument("--symbols", default=",".join(PR.UNIVERSE))
     ap.add_argument("--scratch", action="store_true")
     ap.add_argument("--out", default=str(PRIVATE / "research"))
