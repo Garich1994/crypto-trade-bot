@@ -17,6 +17,7 @@ import asyncio
 import atexit
 import contextlib
 import contextvars
+import json
 import random
 import time
 import weakref
@@ -206,8 +207,8 @@ class SourceTransport:
 
     # ---------- запрос ----------
     async def get_json(self, path: str, params: dict | None = None, *, ttl: float = 0.0,
-                       cost: float = 1.0, max_age: float | None = None) -> tuple[Any, float]:
-        """GET JSON. Возвращает (тело, received_at epoch s).
+                       cost: float = 1.0, max_age: float | None = None, json_body: Any = None) -> tuple[Any, float]:
+        """GET JSON (или POST JSON, если задан json_body — например JSON-RPC). Возвращает (тело, received_at epoch s).
 
         ttl — сколько держать в кэше; max_age — максимально допустимый возраст для ЭТОГО вызова
         (Safety Engine передаёт свой предел: кэш старше него не используется).
@@ -215,6 +216,8 @@ class SourceTransport:
         source_policy.check(self.source, source_policy.current_purpose(), self.market)  # Source Policy — до кэша и сети
         params = dict(params or {})
         key = (path, tuple(sorted((k, str(v)) for k, v in params.items())))
+        if json_body is not None:
+            key += (json.dumps(json_body, sort_keys=True, separators=(",", ":")),)
         hit = self.cached(key)
         if hit is not None and (max_age is None or time.time() - hit[0] <= max_age):
             self.stats.cache_hits += 1
@@ -227,7 +230,7 @@ class SourceTransport:
         fut = asyncio.get_running_loop().create_future()
         self._inflight[key] = fut
         try:
-            res = await self._fetch(path, params, cost)
+            res = await self._fetch(path, params, cost, json_body)
             self._store(key, ttl, res[1], res[0])
             fut.set_result(res)
             return res
@@ -239,7 +242,12 @@ class SourceTransport:
         finally:
             self._inflight.pop(key, None)
 
-    async def _fetch(self, path: str, params: dict, cost: float) -> tuple[Any, float]:
+    async def post_json(self, path: str, body: Any, *, ttl: float = 0.0, cost: float = 1.0,
+                        max_age: float | None = None) -> tuple[Any, float]:
+        """POST JSON (JSON-RPC узлов блокчейна). Те же проверки политики, кэш, лимиты и повторы, что у GET."""
+        return await self.get_json(path, None, ttl=ttl, cost=cost, max_age=max_age, json_body=body)
+
+    async def _fetch(self, path: str, params: dict, cost: float, json_body: Any = None) -> tuple[Any, float]:
         wait = self.paused_for()
         if wait > 0:
             raise SourceUnavailable(f"{self.name}: источник на паузе ещё {wait:.0f} с")
@@ -257,7 +265,9 @@ class SourceTransport:
                 self.stats.requests += 1
                 t0 = time.perf_counter()
                 try:
-                    async with self._session().get(host + path, params=params) as resp:
+                    req = (self._session().get(host + path, params=params) if json_body is None
+                           else self._session().post(host + path, params=params or None, json=json_body))
+                    async with req as resp:
                         status = resp.status
                         try:
                             body = await resp.json(content_type=None)

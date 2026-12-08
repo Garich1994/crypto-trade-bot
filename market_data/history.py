@@ -66,7 +66,12 @@ def default_path() -> Path:
 
 class HistoryStore:
     def __init__(self, path: str | Path | None = None, max_mb: float | None = None,
-                 retention_days: dict | None = None):
+                 retention_days: dict | None = None, store_purpose: str = "store"):
+        """store_purpose: "store" — общее хранилище; "private_store" — отдельное хранилище личного режима владельца
+        (запись только внутри source_policy.owner_scope)."""
+        if store_purpose not in ("store", "private_store"):
+            raise ValueError("store_purpose: store или private_store")
+        self.store_purpose = store_purpose
         self.path = Path(path) if path else default_path()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.max_mb = float(max_mb if max_mb is not None else os.environ.get("MDE_HISTORY_MAX_MB", "2048"))
@@ -108,7 +113,7 @@ class HistoryStore:
         if self.size_mb() >= self.max_mb:
             raise StorageLimit(f"хранилище истории {self.size_mb():.0f} МБ ≥ лимита {self.max_mb:.0f} МБ")
         for src, mk in {(c.source, c.market) for c in candles}:
-            source_policy.check(src, "store", mk)          # Source Policy: хранение разрешено явно
+            source_policy.check(src, self.store_purpose, mk)   # Source Policy: хранение разрешено явно
         closed = [c for c in candles if c.closed]
         report = check_candles(closed, closed[0].tf, expect_closed=True) if closed else None
         bad = {i.at for i in (report.issues if report else []) if i.severity == "rejected" and i.at is not None}
@@ -285,7 +290,7 @@ async def sync(store: HistoryStore, adapter, market: str, symbol: str, tf: str, 
     """Инкрементальная загрузка + дозагрузка пропусков в [start, end). end по умолчанию — последняя закрытая свеча."""
     if tf not in TIMEFRAMES:
         raise ValueError(f"таймфрейм {tf} не поддерживается")
-    source_policy.check(adapter.name, "store", market)      # до сети: хранить нельзя — и не запрашиваем
+    source_policy.check(adapter.name, store.store_purpose, market)  # до сети: хранить нельзя — и не запрашиваем
     step = tf_ms(tf)
     t0 = now_ms()
     end_ms = min(end_ms if end_ms is not None else t0, t0 - t0 % step)
