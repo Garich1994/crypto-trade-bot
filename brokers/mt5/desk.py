@@ -325,6 +325,11 @@ def candidates(registry, *, forward_stats=None, source: str = SOURCE) -> list[di
 
 # ============================================================================================ прозрачность
 VIEW_CONTRACT = "cp-mt5-desk/1"
+def _contour(role: str) -> str | None:
+    from brokers.mt5.research.contours import contour_of
+    return contour_of(role)
+
+
 ROLE_TITLES = {
     "market_research.market_scanner": "Market Scanner — закрытые бары и котировки по допущенным символам",
     "intelligence.regime_analyst": "Regime Analyst — режим рынка (направленный/боковой) по определению исследования",
@@ -367,7 +372,7 @@ def owner_view(store: DeskStore, status: dict | None = None, *, limit: int = 100
         "execution_setting": store.setting("execution", "off"), "mode": st.get("mode"),
         "mode_reason": st.get("mode_reason"), "last_step": st.get("ts_utc"), "stopped": st.get("stopped"),
         "kill_switch": {"engaged": bool((st.get("kill_switch") or {}).get("engaged"))},
-        "employees": [{"role": a, "title": ROLE_TITLES[a], "kind": "algorithm",
+        "employees": [{"role": a, "title": ROLE_TITLES[a], "kind": "algorithm", "contour": _contour(a),
                        **roles.get(a, {"decisions": 0, "by_outcome": {}, "last": None})} for a in CHAIN],
         "admissions": [{k: a[k] for k in ("hypothesis_id", "mode", "strategy", "version", "tf", "symbols",
                                           "granted_by", "granted_at")} for a in store.admissions()],
