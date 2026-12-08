@@ -102,3 +102,147 @@ class GeminiAdapter(MarketDataAdapter):
                          [(float(x["price"]), float(x["amount"])) for x in body.get("bids", [])],
                          [(float(x["price"]), float(x["amount"])) for x in body.get("asks", [])],
                          exchange_ts=None, received_at=rcv)
+
+
+# ---------------------------------------------------------------- WebSocket: живые котировки с временем события
+import math as _math  # noqa: E402
+import time as _time  # noqa: E402
+
+from market_data.errors import DataStale  # noqa: E402
+
+_NATIVE_TO_SYMBOL = {v: k for k, v in SYMBOLS.items()}
+
+
+def _pos(x) -> float | None:
+    try:
+        v = float(x)
+    except (TypeError, ValueError):
+        return None
+    return v if _math.isfinite(v) and v > 0 else None
+
+
+class GeminiLiveQuotes:
+    """Постоянный поток wss://ws.gemini.com: {symbol}@bookTicker и {symbol}@trade.
+
+    - время события — поле E (наносекунды), время получения — наше; возраст цены консервативно по старшей метке;
+    - последовательность: update id `u` книги и id сделки `t` должны расти; повтор/откат — отбрасывается и считается;
+    - некорректные события (нет полей, не число, ≤ 0, bid > ask, неизвестный символ) — отбрасываются и считаются;
+    - heartbeat/тишина/переподключение — `ManagedStream` (backoff с jitter, повторная подписка);
+    - восстановление состояния: при разрыве все котировки сбрасываются — после переподключения котировка снова
+      появится только из нового события (старое состояние не выдаётся за актуальное);
+    - Source Policy проверяется перед каждым подключением: поток запускается только в личном режиме владельца.
+    """
+
+    def __init__(self, symbols=("BTCUSD", "ETHUSD", "SOLUSD"), *, connect=None, stale_after: float = 30.0,
+                 sleep=None):
+        from market_data.ws import ManagedStream, aiohttp_connect
+        self.symbols = [s.upper() for s in symbols]
+        for s in self.symbols:
+            native(s)
+        subs = [f"{SYMBOLS[s]}@{k}" for s in self.symbols for k in ("bookTicker", "trade")]
+        kw = {"sleep": sleep} if sleep else {}
+        self.stream = ManagedStream("gemini:spot", WS_URL, subs, self.on_message, ping=None, ping_interval=3600,
+                                    stale_after=stale_after, connect=connect or aiohttp_connect,
+                                    on_state=self._on_state, **kw)
+        self.quotes: dict[str, Quote] = {}
+        self.last_u: dict[str, int] = {}
+        self.last_t: dict[str, int] = {}
+        self.counters = {"book": 0, "trade": 0, "invalid": 0, "out_of_order": 0, "duplicate_trade": 0,
+                         "resets": 0, "unknown": 0}
+
+    # --- обработка событий ---
+    def on_message(self, msg: dict, rcv: float) -> None:
+        sym = _NATIVE_TO_SYMBOL.get(str(msg.get("s", "")).lower())
+        if "b" in msg and "a" in msg:
+            self._book(sym, msg, rcv)
+        elif "p" in msg and "q" in msg and "t" in msg:
+            self._trade(sym, msg, rcv)
+        else:
+            self.counters["unknown"] += 1
+
+    def _event_ms(self, msg: dict) -> int | None:
+        try:
+            e = int(msg.get("E"))
+        except (TypeError, ValueError):
+            return None
+        return e // 1_000_000 if e > 10 ** 15 else (e if e > 10 ** 11 else None)
+
+    def _book(self, sym, msg, rcv) -> None:
+        bid, ask, ev = _pos(msg.get("b")), _pos(msg.get("a")), self._event_ms(msg)
+        try:
+            u = int(msg.get("u"))
+        except (TypeError, ValueError):
+            u = None
+        if sym is None or bid is None or ask is None or ev is None or u is None or bid > ask:
+            self.counters["invalid"] += 1
+            return
+        if u <= self.last_u.get(sym, -1):
+            self.counters["out_of_order"] += 1
+            return
+        self.last_u[sym] = u
+        self.counters["book"] += 1
+        prev = self.quotes.get(sym)
+        last = _pos(msg.get("c")) or (prev.last if prev else None)
+        b = sym[:-3]
+        ets = ev / 1000.0
+        fts = {"bid": min(rcv, ets), "ask": min(rcv, ets)}
+        if prev and prev.last is not None and "last" in prev.field_ts and _pos(msg.get("c")) is None:
+            fts["last"] = prev.field_ts["last"]
+        elif last is not None:
+            fts["last"] = min(rcv, ets)
+        self.quotes[sym] = Quote(source="gemini", market="spot", symbol=sym, base=b, quote="USD", last=last,
+                                 bid=bid, ask=ask, volume_24h=None, quote_volume_24h=None, change_24h_pct=None,
+                                 exchange_ts=ev, received_at=rcv, field_ts=fts)
+
+    def _trade(self, sym, msg, rcv) -> None:
+        price, qty, ev = _pos(msg.get("p")), _pos(msg.get("q")), self._event_ms(msg)
+        try:
+            tid = int(msg.get("t"))
+        except (TypeError, ValueError):
+            tid = None
+        if sym is None or price is None or qty is None or ev is None or tid is None:
+            self.counters["invalid"] += 1
+            return
+        if tid <= self.last_t.get(sym, -1):
+            self.counters["duplicate_trade"] += 1
+            return
+        self.last_t[sym] = tid
+        self.counters["trade"] += 1
+        q = self.quotes.get(sym)
+        if q is not None:                    # обновляем только last; bid/ask сохраняют СВОИ метки времени
+            q.last = price
+            q.field_ts["last"] = min(rcv, ev / 1000.0)
+
+    def _on_state(self, state: str, info: dict) -> None:
+        if state in ("disconnected", "connect_failed"):
+            if self.quotes:
+                self.counters["resets"] += 1
+            self.quotes.clear()              # состояние после разрыва не считается актуальным
+            self.last_u.clear()
+            self.last_t.clear()
+
+    # --- выдача ---
+    def quote(self, symbol: str, max_age: float) -> Quote:
+        sym = symbol.upper().replace("/", "")
+        if self.stream.is_stale():
+            raise SourceUnavailable("gemini ws: поток не подключён или молчит — котировка не выдаётся")
+        q = self.quotes.get(sym)
+        if q is None:
+            raise SourceUnavailable(f"gemini ws: нет события книги для {sym} после подключения")
+        if max(q.field_age("bid"), q.field_age("ask")) > max_age:
+            raise DataStale(f"gemini ws: событие книги {sym} старше {max_age:.0f} с")
+        import dataclasses
+        return dataclasses.replace(q, field_ts=dict(q.field_ts))   # снимок: поток не меняет выданную котировку
+
+    def status(self) -> dict:
+        now = _time.time()
+        return {"connected": self.stream.connected, "stale": self.stream.is_stale(), **self.counters,
+                "stream": self.stream.stats.snapshot(),
+                "age_sec": {s: round(max(q.field_age("bid", now), q.field_age("ask", now)), 2)
+                            for s, q in self.quotes.items()}}
+
+    def start(self):
+        return self.stream.start()
+
+    async def stop(self) -> None:
+        await self.stream.stop()

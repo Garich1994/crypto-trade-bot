@@ -45,14 +45,23 @@ async def main(minutes: float, interval: float) -> dict:
     from market_data.private import PrivateMarketData
     owner = sorted(roles.owner_ids())[0]
     max_age = float(os.environ["SAFETY_MAX_DATA_AGE_SEC"])
-    svc = PrivateMarketData()
-    syms = ("BTCUSD", "ETHUSD", "BTCUSD.ORACLE", "ETHUSD.ORACLE", "ETHUSDC", "BTCUSDC")
+    from market_data import source_policy
+    from market_data.adapters.gemini import GeminiLiveQuotes
+    live = GeminiLiveQuotes(("BTCUSD", "ETHUSD", "SOLUSD"))
+    with source_policy.owner_scope(owner):          # задача потока наследует личный режим владельца
+        live.start()
+    svc = PrivateMarketData(live=live)
+    for _ in range(100):                            # до 10 с на подключение и первые события книги
+        if len(live.quotes) >= 3:
+            break
+        await asyncio.sleep(0.1)
+    syms = ("BTCUSD", "ETHUSD", "SOLUSD", "BTCUSD.ORACLE", "ETHUSD.ORACLE", "ETHUSDC", "BTCUSDC")
     lat = {s: [] for s in syms}
     ok = {s: 0 for s in syms}
     errors: dict[str, dict[str, int]] = {s: {} for s in syms}
     age = {s: [] for s in syms}
     div = {"BTC oracle-gemini": [], "ETH oracle-gemini": [], "ETH dex-gemini": [], "BTC dex-gemini": []}
-    spread = {"BTCUSD": [], "ETHUSD": []}
+    spread = {"BTCUSD": [], "ETHUSD": [], "SOLUSD": []}
     rounds = 0
     end = time.time() + minutes * 60
     while True:
@@ -86,6 +95,11 @@ async def main(minutes: float, interval: float) -> dict:
                   "latency_ms": _summ(lat[s], 0), "age_s": _summ(age[s])}
     rep["spread_pct"] = {k: _summ(v, 4) for k, v in spread.items()}
     rep["divergence_pct"] = {k: _summ(v, 4) for k, v in div.items()}
+    st = live.status()
+    rep["gemini_ws"] = {k: st[k] for k in ("connected", "stale", "book", "trade", "invalid", "out_of_order",
+                                           "duplicate_trade", "resets", "unknown")}
+    rep["gemini_ws"]["stream"] = {k: st["stream"][k] for k in ("connects", "disconnects", "messages", "parse_errors",
+                                                               "last_latency_ms", "last_error")}
 
     # История: глубина и запись в отдельное временное хранилище личного режима.
     now = int(time.time() * 1000)

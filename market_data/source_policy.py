@@ -47,6 +47,15 @@ def in_owner_scope() -> bool:
     return _OWNER.get() is not None
 
 
+def owner_scope_allowed(user_id) -> bool:
+    """Проверка без входа в личный режим: user_id — владелец из OWNER_TELEGRAM_IDS."""
+    from core import roles
+    try:
+        return int(user_id) in roles.owner_ids()
+    except (TypeError, ValueError):
+        return False
+
+
 @contextlib.contextmanager
 def owner_scope(user_id: int):
     """Личный режим владельца. user_id должен быть проверенным id из OWNER_TELEGRAM_IDS (иначе отказ).

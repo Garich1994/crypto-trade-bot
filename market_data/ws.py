@@ -189,6 +189,8 @@ class ManagedStream:
             attempt += 1
 
     def _sub_msg(self, args: list[str]) -> str:
+        if "gemini" in self.url:
+            return json.dumps({"id": str(int(time.time() * 1000)), "method": "subscribe", "params": args})
         if "binance" in self.url:
             return json.dumps({"method": "SUBSCRIBE", "params": args, "id": int(time.time())})
         return json.dumps({"op": "subscribe", "args": args})
@@ -220,11 +222,16 @@ class ManagedStream:
             self.stats.last_msg_at = rcv
             if not isinstance(msg, dict) or msg.get("op") in ("pong", "subscribe", "ping") or "result" in msg:
                 continue
+            if "id" in msg and "status" in msg:          # Gemini: ответ на subscribe (а не рыночное событие)
+                if msg.get("status") != 200:
+                    self.stats.last_error = f"подписка отклонена: {str(msg)[:160]}"
+                continue
             self.stats.messages += 1
             data = msg.get("data")
             ts = msg.get("ts") or msg.get("E") or (data.get("E") if isinstance(data, dict) else None)
             if ts:
-                self.stats.last_latency_ms = round(rcv * 1000 - float(ts), 1)
+                ts_ms = float(ts) / 1e6 if float(ts) > 1e15 else float(ts)   # Gemini: наносекунды
+                self.stats.last_latency_ms = round(rcv * 1000 - ts_ms, 1)
             try:
                 self.on_message(msg, rcv)
             except Exception:  # noqa: BLE001

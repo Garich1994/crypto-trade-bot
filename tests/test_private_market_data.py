@@ -310,18 +310,28 @@ class PrivateReferenceTests(unittest.TestCase):
     def tearDown(self):
         self._env.stop()
 
-    def svc(self, upd_age=5, eth_head_age=3, gemini_age=0.0):
+    def svc(self, upd_age=5, eth_head_age=3, gemini_age=0.0, live=True, book=None):
+        lq = None
+        if live:
+            lq = live_quotes()
+            now = time.time()
+            lq.on_message(book or {"u": 1, "E": int((now - gemini_age) * 1e9), "s": "BTCUSD", "b": "47219.29",
+                                   "B": "0.5", "a": "47240.0", "A": "0.4"}, now)
         return PrivateMarketData({
             "gemini": GeminiAdapter(FakeT({"/v1/pubticker/btcusd": GEMINI_TICKER}, age=gemini_age)),
             "chainlink": cl.ChainlinkAdapter("arbitrum", rpc=chainlink_rpc(50000.0, int(time.time()) - upd_age)),
-            "uniswap_v3": UniswapV3Adapter("ethereum", rpc=uniswap_rpc(head_ts=int(time.time()) - eth_head_age))})
+            "uniswap_v3": UniswapV3Adapter("ethereum", rpc=uniswap_rpc(head_ts=int(time.time()) - eth_head_age))},
+            live=lq)
 
     def test_fresh_reference_has_label_and_mode(self):
         r = run(self.svc().reference_quote(OWNER, "BTCUSD"))
         self.assertEqual((r["source"], r["market"], r["quote_asset"], r["mode"]),
                          ("gemini", "spot", "USD", "private_paper_trading"))
         self.assertEqual((r["bid"], r["ask"]), (47219.29, 47240.0))
+        self.assertAlmostEqual(r["price"], (47219.29 + 47240.0) / 2)
         self.assertIn("Gemini", r["label"])
+        self.assertIsNotNone(r["event_ts"])
+        self.assertEqual(r["max_age_sec"], 60.0)
         r = run(self.svc().reference_quote(OWNER, "BTCUSD.ORACLE"))
         self.assertEqual((r["source"], r["quote_asset"]), ("chainlink", "USD"))
         self.assertIn("не котировка конкретной биржи", r["label"])
@@ -348,6 +358,219 @@ class PrivateReferenceTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"SAFETY_MAX_DATA_AGE_SEC": ""}):
             with self.assertRaises(SourceUnavailable):
                 run(self.svc().reference_quote(OWNER, "BTCUSD"))
+
+    # --- аудит §2: лимиты ---
+    def test_max_age_cannot_exceed_safety_limit_or_be_invalid(self):
+        s = self.svc()
+        for bad in (61, 120, 1e9, math.inf, -math.inf, math.nan, 0, -5, "abc", "nan"):
+            with self.subTest(max_age=bad), self.assertRaises(SourceUnavailable):
+                run(s.reference_quote(OWNER, "BTCUSD", max_age=bad))
+        self.assertEqual(run(s.reference_quote(OWNER, "BTCUSD", max_age=30))["max_age_sec"], 30.0)  # сужение — можно
+
+    def test_invalid_safety_limit_in_env_refuses(self):
+        for raw in ("nan", "inf", "-inf", "0", "-60", "abc", " "):
+            with self.subTest(env=raw), mock.patch.dict(os.environ, {"SAFETY_MAX_DATA_AGE_SEC": raw}):
+                with self.assertRaises(SourceUnavailable):
+                    run(self.svc().reference_quote(OWNER, "BTCUSD"))
+
+    def test_limit_checked_before_any_network_call(self):
+        s = self.svc()
+        with self.assertRaises(SourceUnavailable):
+            run(s.reference_quote(OWNER, "BTCUSD.ORACLE", max_age=math.inf))
+        self.assertEqual(s.adapters["chainlink"].rpc.n, 0)
+
+    # --- аудит §2: REST-снимок не эталон ---
+    def test_rest_snapshot_without_event_time_is_not_reference(self):
+        s = self.svc(live=False)
+        with self.assertRaises(SourceUnavailable):
+            run(s.reference_quote(OWNER, "BTCUSD"))
+        self.assertEqual(s.adapters["gemini"].t.n, 0)                       # REST даже не запрашивался
+
+    def test_live_stream_stale_or_disconnected_refuses(self):
+        s = self.svc()
+        s.live.stream.stats.last_msg_at = time.time() - 120                # поток молчит
+        with self.assertRaises(SourceUnavailable):
+            run(s.reference_quote(OWNER, "BTCUSD"))
+        s = self.svc()
+        s.live.stream.connected = False
+        with self.assertRaises(SourceUnavailable):
+            run(s.reference_quote(OWNER, "BTCUSD"))
+
+    def test_old_exchange_event_is_stale_even_if_received_now(self):
+        with self.assertRaises(DataStale):
+            run(self.svc(gemini_age=90).reference_quote(OWNER, "BTCUSD"))
+
+    def test_symbol_without_live_event_refuses(self):
+        with self.assertRaises(SourceUnavailable):
+            run(self.svc().reference_quote(OWNER, "ETHUSD"))                # события книги ETH ещё не было
+
+    # --- аудит §2: источник / рынок / символ / валюта / bid-ask / спред ---
+    def _with_quote(self, **over):
+        from market_data.models import Quote
+        now = time.time()
+        base = dict(source="gemini", market="spot", symbol="BTCUSD", base="BTC", quote="USD", last=None,
+                    bid=100.0, ask=100.1, volume_24h=None, quote_volume_24h=None, change_24h_pct=None,
+                    exchange_ts=int(now * 1000), received_at=now)
+        base.update(over)
+        q = Quote(**base)
+
+        class Live:
+            def quote(self, sym, max_age):
+                return q
+
+            async def stop(self):
+                pass
+        s = self.svc(live=False)
+        s.live = Live()
+        return s
+
+    def test_mismatched_response_identity_refused(self):
+        for over in ({"source": "kraken"}, {"market": "linear"}, {"symbol": "ETHUSD"}, {"quote": "USDT"},
+                     {"fallback": True}):
+            with self.subTest(**{k: str(v) for k, v in over.items()}), self.assertRaises(SourceUnavailable):
+                run(self._with_quote(**over).reference_quote(OWNER, "BTCUSD"))
+
+    def test_bad_bid_ask_and_spread_refused(self):
+        cases = ({"bid": None}, {"ask": None}, {"bid": 0.0}, {"bid": -1.0}, {"ask": math.inf}, {"bid": math.nan},
+                 {"bid": 101.0, "ask": 100.0}, {"bid": 100.0, "ask": 102.0}, {"exchange_ts": None})
+        for over in cases:
+            with self.subTest(**{k: str(v) for k, v in over.items()}):
+                with self.assertRaises((SourceUnavailable, DataStale)):
+                    run(self._with_quote(**over).reference_quote(OWNER, "BTCUSD"))
+        r = run(self._with_quote().reference_quote(OWNER, "BTCUSD"))
+        self.assertAlmostEqual(r["price"], 100.05)
+
+    def test_future_event_time_refused(self):
+        with self.assertRaises(SourceUnavailable):
+            run(self._with_quote(exchange_ts=int((time.time() + 60) * 1000),
+                                 received_at=time.time() + 60).reference_quote(OWNER, "BTCUSD"))
+
+
+def live_quotes(**kw):
+    """GeminiLiveQuotes без сети: поток помечен подключённым, события подаются в on_message."""
+    from market_data.adapters.gemini import GeminiLiveQuotes
+
+    async def no_connect(url):
+        raise AssertionError("сеть не должна вызываться")
+    lq = GeminiLiveQuotes(connect=no_connect, **kw)
+    lq.stream.connected = True
+    lq.stream.stats.last_msg_at = time.time()
+    return lq
+
+
+class GeminiLiveQuotesTests(unittest.TestCase):
+    def book(self, u, b="100", a="101", s="BTCUSD", age=0.0, **extra):
+        return {"u": u, "E": int((time.time() - age) * 1e9), "s": s, "b": b, "B": "1", "a": a, "A": "1", **extra}
+
+    def test_event_time_in_ns_and_receive_time_kept_separately(self):
+        lq = live_quotes()
+        now = time.time()
+        lq.on_message(self.book(1, age=2.0), now)
+        q = lq.quote("BTCUSD", 60)
+        self.assertAlmostEqual(q.exchange_ts / 1000, now - 2.0, delta=0.05)
+        self.assertAlmostEqual(q.received_at, now, delta=0.001)
+        self.assertGreaterEqual(q.field_age("bid"), 1.9)                     # возраст — по времени биржи
+
+    def test_invalid_events_dropped_and_counted(self):
+        lq = live_quotes()
+        bad = [self.book(1, b="0"), self.book(2, a="-1"), self.book(3, b="nan"), self.book(4, b="inf"),
+               self.book(5, b="102", a="101"), self.book(6, s="DOGEUSD"), {"u": 7, "s": "BTCUSD", "b": "1", "a": "2"},
+               {**self.book(8), "u": "x"}, {"foo": 1}]
+        for m in bad:
+            lq.on_message(m, time.time())
+        self.assertEqual(lq.counters["invalid"], 8)
+        self.assertEqual(lq.counters["unknown"], 1)
+        with self.assertRaises(SourceUnavailable):
+            lq.quote("BTCUSD", 60)
+
+    def test_sequence_out_of_order_and_duplicate_trades(self):
+        lq = live_quotes()
+        lq.on_message(self.book(10, b="100", a="101"), time.time())
+        lq.on_message(self.book(9, b="1", a="2"), time.time())              # откат — отброшен
+        lq.on_message(self.book(10, b="1", a="2"), time.time())             # повтор — отброшен
+        self.assertEqual(lq.counters["out_of_order"], 2)
+        self.assertEqual(lq.quote("BTCUSD", 60).bid, 100.0)
+        tr = {"E": int(time.time() * 1e9), "s": "BTCUSD", "t": 5, "p": "100.5", "q": "0.1", "m": True}
+        lq.on_message(tr, time.time())
+        lq.on_message(tr, time.time())
+        self.assertEqual((lq.counters["trade"], lq.counters["duplicate_trade"]), (1, 1))
+        self.assertEqual(lq.quote("BTCUSD", 60).last, 100.5)
+
+    def test_trade_does_not_refresh_book_age(self):
+        lq = live_quotes()
+        lq.on_message(self.book(1, age=90), time.time())
+        lq.on_message({"E": int(time.time() * 1e9), "s": "BTCUSD", "t": 1, "p": "100.5", "q": "1"}, time.time())
+        with self.assertRaises(DataStale):
+            lq.quote("BTCUSD", 60)
+
+    def test_issued_quote_is_a_snapshot(self):
+        lq = live_quotes()
+        lq.on_message(self.book(1), time.time())
+        q = lq.quote("BTCUSD", 60)
+        lq.on_message({"E": int(time.time() * 1e9), "s": "BTCUSD", "t": 1, "p": "555", "q": "1"}, time.time())
+        self.assertIsNone(q.last)
+
+    def test_disconnect_resets_state(self):
+        lq = live_quotes()
+        lq.on_message(self.book(5), time.time())
+        lq._on_state("disconnected", {})
+        self.assertEqual((lq.quotes, lq.last_u, lq.counters["resets"]), ({}, {}, 1))
+        lq.on_message(self.book(1), time.time())                             # после переподключения u может начаться заново
+        self.assertEqual(lq.quote("BTCUSD", 60).bid, 100.0)
+
+    def test_reconnect_resubscribes_and_recovers_with_fake_socket(self):
+        """Две сессии: первая обрывается, вторая получает событие; подписка повторяется; политика — только владелец."""
+        import json as _json
+        sent, sessions = [], []
+
+        class Conn:
+            def __init__(self, msgs):
+                self.msgs = list(msgs)
+
+            async def send_str(self, s):
+                sent.append(_json.loads(s))
+
+            async def receive_text(self, timeout):
+                if self.msgs:
+                    return self.msgs.pop(0)
+                from market_data.ws import ConnectionClosed
+                raise ConnectionClosed("closed")
+
+            async def close(self):
+                pass
+
+        ack = _json.dumps({"id": "1", "status": 200})
+
+        async def connect(url):
+            self.assertEqual(url, "wss://ws.gemini.com")
+            n = len(sessions)
+            sessions.append(n)
+            return Conn([ack, _json.dumps(self.book(100 if n == 0 else 1))])
+
+        async def no_sleep(_):
+            return None
+
+        from market_data.adapters.gemini import GeminiLiveQuotes
+        lq = GeminiLiveQuotes(("BTCUSD",), connect=connect, sleep=no_sleep)
+        states = []
+        orig = lq._on_state
+        lq.stream.on_state = lambda st, info: (states.append(st), orig(st, info))
+
+        async def go():
+            with sp.owner_scope(OWNER):
+                await lq.stream.run(max_sessions=2)
+        with mock.patch.dict(os.environ, {"OWNER_TELEGRAM_IDS": str(OWNER)}):
+            run(go())
+            self.assertEqual(states, ["connected", "disconnected", "connected", "disconnected"])
+            self.assertEqual(len(sent), 2)
+            self.assertEqual(sent[0]["method"], "subscribe")
+            self.assertEqual(sorted(sent[0]["params"]), ["btcusd@bookTicker", "btcusd@trade"])
+            self.assertEqual(lq.counters["book"], 2)                        # второе событие (u=1) принято после сброса
+            self.assertEqual(lq.counters["resets"], 2)
+            self.assertEqual(lq.stream.stats.messages, 2)                    # ack подписки — не рыночное событие
+            with self.assertRaises(sp.PolicyDenied):                         # вне личного режима — нет подключения
+                run(GeminiLiveQuotes(("BTCUSD",), connect=connect, sleep=no_sleep).stream.run(max_sessions=1))
+            self.assertEqual(len(sessions), 2)
 
 
 class RpcTransportTests(unittest.TestCase):

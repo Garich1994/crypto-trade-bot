@@ -80,7 +80,10 @@ class LimitedAI:
         self.providers = providers or [DeterministicProvider()]
         self.fallback = DeterministicProvider()
 
-    def run(self, task: str, data: dict) -> dict:
+    def run(self, task: str, data: dict, sources=()) -> dict:
+        """`sources` — источники данных во входе. Лицензированные данные (Gemini, Chainlink) сторонний провайдер
+        не получает, пока режим third_party_ai выключен (market_data/rights.py)."""
+        from market_data import rights
         if task not in TASKS:
             raise ProviderUnavailable(f"задачи {task} нет в белом списке")
         spec = TASKS[task]
@@ -88,6 +91,11 @@ class LimitedAI:
         for p in self.providers:
             if not p.available():
                 continue
+            if getattr(p, "third_party", p.name == "remote"):
+                try:
+                    rights.guard_third_party_ai(set(sources))
+                except rights.ModeDenied:
+                    continue
             try:
                 out = p.run(task, clean)
             except ProviderUnavailable:
