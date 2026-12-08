@@ -5,16 +5,18 @@
 #   bash scripts/deploy.sh            # обновить до origin/main (= deploy)
 #   bash scripts/deploy.sh status     # что сейчас запущено, режим, последняя проверенная версия
 #   bash scripts/deploy.sh envfile    # какой файл настроек реально использует docker compose
-#   bash scripts/deploy.sh backup     # внеочередная копия базы (с проверкой)
+#   bash scripts/deploy.sh backup     # внеочередная копия базы + набор копий всех остальных баз (с проверкой)
 #   bash scripts/deploy.sh rollback [коммит]   # вернуться на последнюю ПРОВЕРЕННУЮ версию
 #   bash scripts/deploy.sh restore ФАЙЛ --yes  # восстановить базу из копии
+#   bash scripts/deploy.sh restore-set КАТАЛОГ --yes  # восстановить остальные базы из набора (data/backups/sets/…)
 #   bash scripts/deploy.sh maintenance         # включить страницу «технические работы»
 #   bash scripts/deploy.sh rollback-legacy --i-accept-known-vulnerabilities
 #
 # Порядок деплоя (каждый шаг печатает результат; при ошибке следующие не выполняются):
 #   1. предполётная проверка: docker, файл настроек, обязательные настройки владельца и лимиты,
 #      live выключен, свободное место, чистая рабочая папка, целостность базы;
-#   2. копия базы (predeploy) + проверка целостности копии — без неё деплой не начинается;
+#   2. копия базы (predeploy) + проверка целостности копии; набор копий ВСЕХ остальных баз в data/
+#      (MDE, Strategy Lab, Backtesting, MI, корпорация) с проверкой — без них деплой не начинается;
 #   3. git pull --ff-only;
 #   4. СБОРКА образа ДО остановки работающей версии: если сборка не удалась, файлы
 #      возвращаются, прежняя версия продолжает работать без изменений;
@@ -364,11 +366,17 @@ cmd_status() {
   say "  Последняя проверенная версия: $(cut -c1-9 "$BK/last-good-commit" 2>/dev/null || echo 'нет')"
   dc ps 2>/dev/null | sed 's/^/  /'
   [ -n "$BACKUP_PY" ] && "$PY" "$BACKUP_PY" list --dir "$BK" 2>/dev/null | head -5 | sed 's/^/  копия: /'
+  [ -n "$BACKUP_PY" ] && "$PY" "$BACKUP_PY" list-sets --dir "$BK" 2>/dev/null | head -3 | sed 's/^/  набор: /'
+}
+
+backup_set() {  # набор копий всех остальных баз в data/ (кроме базы приложения и самих копий)
+  "$PY" "$BACKUP_PY" create-set --root data --dir "$BK" --kind predeploy --exclude "$DB" --exclude "$BK"
 }
 
 cmd_backup() {
   [ -f "$DB" ] || die "нет файла $DB"
   "$PY" "$BACKUP_PY" create --db "$DB" --dir "$BK" --kind predeploy || die "копия не создана или не прошла проверку"
+  backup_set || die "набор копий остальных баз не создан или не прошёл проверку"
 }
 
 cmd_check() {
@@ -397,6 +405,7 @@ cmd_deploy() {
   else
     warn "базы ещё нет — копия не нужна"
   fi
+  backup_set || die "Набор копий остальных баз не создан/не прошёл проверку — деплой остановлен. Ничего не изменено."
   echo "$PREV" > "$BK/prev-commit"
 
   step "Шаг 3/8. Получение новой версии (git pull --ff-only)"
@@ -523,6 +532,19 @@ cmd_restore() {
   wait_healthy "$HEALTH_WAIT" && ok "база восстановлена из $(basename "$file"), бот работает" || die "бот не поднялся после восстановления: docker compose logs --tail 100 bot"
 }
 
+cmd_restore_set() {
+  local dir="${1:-}" yes="${2:-}"
+  [ -n "$dir" ] && [ -f "$dir/manifest.json" ] || die "Укажите каталог набора: bash scripts/deploy.sh restore-set data/backups/sets/predeploy-… --yes"
+  [ "$yes" = "--yes" ] || die "Восстановление заменит базы из набора. Добавьте --yes. (Текущие базы будут сохранены в новый набор.)"
+  preflight_min
+  "$PY" "$BACKUP_PY" verify-set "$dir" || die "набор не прошёл проверку — восстановление не выполнено"
+  backup_set || die "не удалось сохранить текущие базы — восстановление остановлено"
+  dc stop bot >/dev/null 2>&1
+  "$PY" "$BACKUP_PY" restore-set "$dir" --root data --yes || { dc up -d bot >/dev/null 2>&1; die "восстановление набора не удалось"; }
+  dc up -d bot >/dev/null 2>&1
+  wait_healthy "$HEALTH_WAIT" && ok "базы восстановлены из $(basename "$dir"), бот работает" || die "бот не поднялся после восстановления: docker compose logs --tail 100 bot"
+}
+
 # ---------------------------------------------------------------- точка входа
 
 CMD="${1:-deploy}"
@@ -549,7 +571,8 @@ case "$CMD" in
   rollback)   cmd_rollback "${REST[@]:-}" ;;
   rollback-legacy) cmd_rollback_legacy "${REST[@]:-}" ;;
   restore)    cmd_restore "${REST[@]:-}" ;;
+  restore-set) cmd_restore_set "${REST[@]:-}" ;;
   maintenance) preflight_min; CADDY_MAINT="$CADDY_MAINT"; enter_maintenance ;;
-  help|-h|--help) sed -n '2,36p' "$0" ;;
+  help|-h|--help) sed -n '2,37p' "$0" ;;
   *) die "Неизвестная команда: $CMD (bash scripts/deploy.sh help)" ;;
 esac
