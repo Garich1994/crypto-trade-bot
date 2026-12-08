@@ -51,6 +51,16 @@ async def main():
         body = await r.json(); out["paper_balance_seen"] = (body.get("portfolio") or {}).get("balance")
         r = await c.get("/api/me/journal", headers=h); out["me_journal"] = r.status
         r = await c.get("/api/agents"); out["corp_agents"] = r.status
+        # Strategy Lab (Phase 04, Phase 07.3): обычный пользователь — 403, владелец (9002) — 200;
+        # в коде без лаборатории — 404.
+        r = await c.get("/api/lab/overview", headers=h); out["lab_as_user"] = r.status
+        r = await c.post("/api/auth/webapp", json={"init_data": sign(9002)}, headers={"X-CP-Request": "1"})
+        otok = (await r.json()).get("token")
+        c.session.cookie_jar.clear()
+        r = await c.get("/api/lab/overview", headers={"Authorization": f"Bearer {otok}"})
+        out["lab_as_owner"] = r.status
+        if r.status == 200:
+            out["lab_strategies"] = len((await r.json()).get("strategies") or [])
     finally:
         await c.close()
     print("CHILD_JSON " + json.dumps(out, default=str))
@@ -106,6 +116,7 @@ def main() -> int:
     code_data = os.path.join(a.code, "data")
     data_before = set(os.listdir(code_data)) if os.path.isdir(code_data) else set()
     env = {**os.environ, "CRYPTOPILOT_DB_PATH": db, "CRYPTOPILOT_NO_DOTENV": "1", "PYTHONIOENCODING": "utf-8",
+           "OWNER_TELEGRAM_IDS": "9002",                       # условный владелец синтетических данных
            "MDE_DB_PATH": os.path.join(side, "market_data.db"), "LAB_DB_PATH": os.path.join(side, "strategy_lab.db"),
            "BACKTEST_DB_PATH": os.path.join(side, "backtests.db"), "MI_DB_PATH": os.path.join(side, "market_intel.db"),
            "CORP_DATA_DIR": os.path.join(side, "corp"), "CORP_API_ENABLED": os.environ.get("CORP_API_ENABLED", "")}
@@ -126,6 +137,8 @@ def main() -> int:
            "wrote_into_checkout_data": sorted(data_after - data_before)}
     print(json.dumps(res, ensure_ascii=False, indent=1))
     return 0 if (child.get("healthz") == 200 and child.get("me_paper") == 200 and not res["dropped_tables"]
+                 and child.get("lab_as_user") in (403, 404)               # лаборатория — не для обычных
+                 and child.get("lab_as_owner") in (200, 404)
                  and not res["existing_data_changed"] and not res["wrote_into_checkout_data"]) else 1
 
 

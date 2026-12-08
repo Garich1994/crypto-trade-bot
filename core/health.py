@@ -60,6 +60,10 @@ def liveness(now: float | None = None) -> tuple[bool, dict]:
     """(здоров, детали) для /healthz. Пульс polling проверяется, только если он был."""
     detail: dict = {"db": db_ok()}
     healthy = detail["db"]
+    # Незавершённое восстановление набора баз (Phase 07.3): базы могут быть в смешанном состоянии.
+    if (CORE_DB.path.parent / ".restore-in-progress.json").exists():
+        healthy = False
+        detail["restore"] = "incomplete"
     try:
         a = ages(now)
     except Exception:  # noqa: BLE001

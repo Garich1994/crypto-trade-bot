@@ -89,6 +89,13 @@ def run_once(now: datetime | None = None) -> dict:
                 keep_weekly=int(_num("BACKUP_KEEP_WEEKLY", backup.DEFAULT_KEEP_WEEKLY)),
                 keep_predeploy=int(_num("BACKUP_KEEP_PREDEPLOY", backup.DEFAULT_KEEP_PREDEPLOY)),
                 max_total_mb=_num("BACKUP_MAX_TOTAL_MB", backup.DEFAULT_MAX_TOTAL_MB))
+            # ПОЛНЫЙ набор всех баз в data/ (база приложения, MDE, Strategy Lab, Backtesting, MI, корпорация),
+            # снятых в один момент времени (Phase 07.3) — раз в сутки.
+            res["backup_set"] = backup.run_daily_set(
+                CORE_DB.path.parent, backup_dir(), exclude=(backup_dir(),),
+                interval_hours=_num("BACKUP_INTERVAL_HOURS", 24), now=now,
+                keep=int(_num("BACKUP_KEEP_SETS", backup.DEFAULT_KEEP_SETS)),
+                max_total_mb=_num("BACKUP_SETS_MAX_TOTAL_MB", backup.DEFAULT_SETS_MAX_TOTAL_MB))
         else:
             res["backup"] = {"ran": False, "disabled": True}
     except Exception as exc:  # noqa: BLE001

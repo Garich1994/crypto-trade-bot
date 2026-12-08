@@ -88,6 +88,245 @@ class BackupTests(unittest.TestCase):
         self.assertEqual(backup.list_backups(self.dest), [])
         self.assertEqual(list(self.dest.glob(".*.partial")), [])
 
+    # ------------------------------------------------------------ наборы всех остальных баз (Phase 07.2)
+    def _live_wal_db(self, path: Path, rows: int) -> sqlite3.Connection:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        con = sqlite3.connect(path, isolation_level=None)
+        con.execute("PRAGMA journal_mode=WAL")
+        con.execute("PRAGMA wal_autocheckpoint=0")              # свежие записи остаются только в WAL
+        con.execute("create table e (id integer primary key, v text)")
+        con.executemany("insert into e (v) values (?)", [(f"x{i}",) for i in range(rows)])
+        return con
+
+    def test_set_covers_all_other_dbs_consistently_including_wal(self):
+        live = self._live_wal_db(self.d / "corp" / "agent_events.db", 50)   # «работающий процесс»
+        _mkdb(self.d / "market_data.db", 7)
+        (self.d / "notes.db").write_bytes(b"not sqlite" * 10)            # не SQLite — пропускается
+        self.dest.mkdir()
+        _mkdb(self.dest / "predeploy-old.db", 1)                          # сами копии — исключены
+        info = backup.create_set(self.d, self.dest, "predeploy", exclude=(self.db, self.dest), now=T0)
+        live.close()
+        src = {f["source"]: f for f in info["files"]}
+        self.assertEqual(set(src), {"corp/agent_events.db", "market_data.db"})
+        self.assertEqual(src["corp/agent_events.db"]["tables"], {"e": 50})  # данные из WAL попали в копию
+        self.assertEqual(src["market_data.db"]["tables"], {"t": 7})
+        d = Path(info["dir"])
+        self.assertFalse(list(d.glob("*-wal")))
+        con = sqlite3.connect(d / "corp__agent_events.db")
+        self.assertEqual(con.execute("PRAGMA journal_mode").fetchone()[0], "delete")
+        con.close()
+        self.assertTrue(backup.verify_set(d)["ok"])
+
+    def test_set_corruption_detected_and_restore_roundtrip(self):
+        live = self._live_wal_db(self.d / "lab" / "lab.db", 5)
+        info = backup.create_set(self.d, self.dest, "predeploy", exclude=(self.db, self.dest), now=T0)
+        live.execute("insert into e (v) values ('after-backup')")
+        live.close()
+        restored = backup.restore_set(info["dir"], self.d)
+        self.assertEqual(restored["restored"], ["lab/lab.db"])
+        self.assertEqual(restored["quarantined"], [])                      # частичный набор ничего не переносит
+        con = sqlite3.connect(self.d / "lab" / "lab.db")
+        self.assertEqual(con.execute("select count(*) from e").fetchone()[0], 5)   # состояние набора
+        self.assertEqual(con.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+        con.close()
+        f = Path(info["dir"]) / "lab__lab.db"
+        data = bytearray(f.read_bytes())
+        data[len(data) // 2] ^= 0xFF
+        f.write_bytes(bytes(data))
+        v = backup.verify_set(info["dir"])
+        self.assertFalse(v["ok"])
+        self.assertIn("контрольная сумма", v["problems"][0])
+        with self.assertRaises(backup.BackupError):
+            backup.restore_set(info["dir"], self.d)                       # битый набор не восстанавливается
+
+    def test_set_retention_and_daily_set_status(self):
+        _mkdb(self.d / "mi.db", 2)
+        for i in range(5):
+            backup.create_set(self.d, self.dest, "predeploy", exclude=(self.db, self.dest),
+                              now=T0 + timedelta(hours=i))
+        r = backup.apply_set_retention(self.dest, keep=3)
+        self.assertEqual(len(backup.list_sets(self.dest, "predeploy")), 3)
+        self.assertEqual(len(r["deleted"]), 2)
+        out = backup.run_daily_set(self.d, self.dest, exclude=(self.db, self.dest), now=T0)
+        self.assertTrue(out["ran"])
+        self.assertFalse(backup.run_daily_set(self.d, self.dest, exclude=(self.db, self.dest),
+                                              now=T0 + timedelta(hours=1))["ran"])    # ещё не пора
+        st = backup.read_status(self.dest)
+        self.assertIsNone(st["sets"]["last_error"])
+        self.assertTrue(st["sets_last_verify_ok"])
+
+    # ------------------------------------------------------------ Phase 07.3: один момент, сбой, новые базы
+    def _pair_dbs(self):
+        root = self.d / "data"
+        a = self._live_wal_db(root / "a_parent.db", 0)
+        b = self._live_wal_db(root / "lab" / "b_child.db", 0)
+        n = [0]
+
+        def write_pair():           # приложение: сначала строка в A, затем ссылка на неё в B
+            n[0] += 1
+            a.execute("insert into e (id, v) values (?, 'p')", (n[0],))
+            b.execute("insert into e (v) values (?)", (str(n[0]),))
+        return root, a, b, write_pair
+
+    def test_set_is_one_point_in_time_across_dbs(self):
+        root, a, b, write_pair = self._pair_dbs()
+        for _ in range(10):
+            write_pair()
+        orig = backup._schema_sig
+
+        def busy_sig(con):          # пока копируются базы, приложение продолжает писать в обе
+            for _ in range(5):
+                write_pair()
+            return orig(con)
+        backup._schema_sig = busy_sig
+        try:
+            info = backup.create_set(root, root / "backups", "predeploy", exclude=(root / "backups",), now=T0)
+        finally:
+            backup._schema_sig = orig
+        a.close()
+        b.close()
+        src = {f["source"]: f for f in info["files"]}
+        self.assertEqual(src["a_parent.db"]["tables"], {"e": 10})            # ровно момент снимка
+        self.assertEqual(src["lab/b_child.db"]["tables"], {"e": 10})
+        man = json.loads((Path(info["dir"]) / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(man["consistency"], "single-point")
+        self.assertTrue(man["complete"])
+        self.assertEqual(man["exclude"], ["backups"])
+        self.assertIn("schema_sha256", man["files"][0])
+        con = sqlite3.connect(Path(info["dir"]) / "a_parent.db")
+        ids = {r[0] for r in con.execute("select id from e")}
+        con.close()
+        con = sqlite3.connect(Path(info["dir"]) / "lab__b_child.db")
+        refs = [int(r[0]) for r in con.execute("select v from e")]
+        con.close()
+        self.assertEqual([x for x in refs if x not in ids], [])                # нет ссылок в пустоту
+
+    def test_freeze_waits_for_writer_and_fails_cleanly(self):
+        root = self.d / "data"
+        root.mkdir()
+        _mkdb(root / "x.db", 2)
+        hold = sqlite3.connect(root / "x.db", isolation_level=None)
+        hold.execute("BEGIN IMMEDIATE")                                       # «зависшая» запись приложения
+        old = backup.FREEZE_TIMEOUT_SEC
+        backup.FREEZE_TIMEOUT_SEC = 0.3
+        try:
+            with self.assertRaises(backup.BackupError):
+                backup.create_set(root, root / "backups", "predeploy", exclude=(root / "backups",), now=T0)
+        finally:
+            backup.FREEZE_TIMEOUT_SEC = old
+            hold.execute("ROLLBACK")
+            hold.close()
+        self.assertEqual(backup.list_sets(root / "backups"), [])
+        self.assertEqual(list((root / "backups" / "sets").glob(".*.partial")), [])
+
+    def test_interrupted_restore_is_detected_and_resumed(self):
+        root, a, b, write_pair = self._pair_dbs()
+        for _ in range(4):
+            write_pair()
+        info = backup.create_set(root, root / "backups", "predeploy", exclude=(root / "backups",), now=T0)
+        for _ in range(3):
+            write_pair()
+        a.close()
+        b.close()
+        real, calls = os.replace, [0]
+
+        def crash(s, t):            # «сбой питания» на второй базе
+            calls[0] += 1
+            if calls[0] == 2:
+                raise OSError("имитация сбоя")
+            return real(s, t)
+        backup.os.replace = crash
+        try:
+            with self.assertRaises(OSError):
+                backup.restore_set(info["dir"], root)
+        finally:
+            backup.os.replace = real
+        st = backup.restore_status(root)
+        self.assertIsNotNone(st)                                               # сбой виден
+        self.assertEqual(st["set"], Path(info["dir"]).name)
+        r = backup.restore_set(info["dir"], root)                              # повтор доводит до конца
+        self.assertEqual(r["resumed_from"], Path(info["dir"]).name)
+        self.assertIsNone(backup.restore_status(root))
+        for rel in ("a_parent.db", "lab/b_child.db"):
+            con = sqlite3.connect(root / rel)
+            self.assertEqual(con.execute("select count(*) from e").fetchone()[0], 4)
+            self.assertEqual(con.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+            con.close()
+        self.assertEqual(list(root.rglob("*.restoring")), [])
+
+    def test_restore_preparation_failure_changes_nothing(self):
+        root, a, b, write_pair = self._pair_dbs()
+        write_pair()
+        info = backup.create_set(root, root / "backups", "predeploy", exclude=(root / "backups",), now=T0)
+        write_pair()
+        a.close()
+        b.close()
+        import shutil as _sh
+        real, calls = _sh.copyfile, [0]
+
+        def fail_second(s, t):
+            calls[0] += 1
+            if calls[0] == 2:
+                raise OSError("диск заполнен")
+            return real(s, t)
+        _sh.copyfile = fail_second
+        try:
+            with self.assertRaises(backup.BackupError):
+                backup.restore_set(info["dir"], root)
+        finally:
+            _sh.copyfile = real
+        self.assertIsNone(backup.restore_status(root))
+        self.assertEqual(list(root.rglob("*.restoring")), [])
+        con = sqlite3.connect(root / "a_parent.db")
+        self.assertEqual(con.execute("select count(*) from e").fetchone()[0], 2)   # текущие данные на месте
+        con.close()
+
+    def test_restore_of_older_full_set_handles_new_db_and_new_schema(self):
+        root, a, b, write_pair = self._pair_dbs()
+        write_pair()
+        a.close()
+        b.close()
+        info = backup.create_set(root, root / "backups", "predeploy", exclude=(root / "backups",), now=T0)
+        # «деплой новой фазы»: новая база и новая колонка в существующей
+        _mkdb(root / "strategy_lab.db", 14)
+        con = sqlite3.connect(root / "a_parent.db")
+        con.execute("alter table e add column phase04 text default 'x'")
+        con.commit()
+        con.close()
+        r = backup.restore_set(info["dir"], root, now=T0 + timedelta(hours=1))
+        self.assertEqual(r["quarantined"], ["strategy_lab.db"])
+        self.assertFalse((root / "strategy_lab.db").exists())
+        q = Path(r["quarantine_dir"]) / "strategy_lab.db"
+        self.assertTrue(q.is_file())                                           # не удалена, а перенесена
+        con = sqlite3.connect(q)
+        self.assertEqual(con.execute("select count(*) from t").fetchone()[0], 14)
+        con.close()
+        con = sqlite3.connect(root / "a_parent.db")
+        cols = [row[1] for row in con.execute("pragma table_info(e)")]
+        con.close()
+        self.assertNotIn("phase04", cols)                                       # схема — как в наборе
+        self.assertTrue(backup.verify_set(info["dir"])["ok"])
+
+    def test_partial_set_never_moves_other_dbs(self):
+        root, a, b, write_pair = self._pair_dbs()
+        a.close()
+        b.close()
+        info = backup.create_set(root, root / "backups", "predeploy",
+                                 exclude=(root / "a_parent.db", root / "backups"), now=T0)
+        self.assertFalse(info["complete"])
+        _mkdb(root / "new.db", 1)
+        r = backup.restore_set(info["dir"], root)
+        self.assertEqual(r["quarantined"], [])
+        self.assertTrue((root / "new.db").exists())
+        self.assertTrue((root / "a_parent.db").exists())
+
+    def test_set_with_no_other_dbs_is_empty_but_valid(self):
+        info = backup.create_set(self.d, self.dest, "predeploy", exclude=(self.db, self.dest), now=T0)
+        self.assertEqual(info["files"], [])
+        self.assertTrue(backup.verify_set(info["dir"])["ok"])
+        self.assertEqual(backup.run_daily_set(self.d, self.dest, exclude=(self.db, self.dest))["note"],
+                         "других баз нет")
+
     def test_missing_source_and_bad_kind(self):
         with self.assertRaises(backup.BackupError):
             backup.create_backup(self.d / "nope.db", self.dest, "daily", T0)
@@ -272,6 +511,17 @@ class HealthTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(d["ok"] and d["db"])
         self.assertIn("version", d)
         self.assertNotIn("token", json.dumps(d).lower())
+
+    async def test_healthz_503_while_set_restore_is_incomplete(self):
+        marker = CORE_DB.path.parent / ".restore-in-progress.json"
+        marker.write_text('{"set": "predeploy-x"}', encoding="utf-8")
+        try:
+            r = await self.client.get("/healthz")
+            self.assertEqual(r.status, 503)
+            self.assertEqual((await r.json()).get("restore"), "incomplete")
+        finally:
+            marker.unlink()
+        self.assertEqual((await self.client.get("/healthz")).status, 200)
 
     async def test_healthz_fresh_polling_ok_stale_polling_503(self):
         health.beat("polling")
