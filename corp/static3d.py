@@ -63,9 +63,12 @@ def _safe_file(root: Path, rel: str) -> Path | None:
     parts = [x for x in rel.split("/") if x]
     if any(x in (".", "..") or x.startswith(".") or "\\" in x or "\x00" in x or ":" in x for x in parts):
         return None
-    cand = (root / Path(*parts)).resolve() if parts else root.resolve()
+    # ссылка current разрешается ОДИН раз за запрос: при двух разрешениях переключение релиза между ними
+    # давало ложный «вне корня» → 404 у открытой вкладки (тест под непрерывным чтением на Linux)
+    real_root = root.resolve()
+    cand = (real_root / Path(*parts)).resolve() if parts else real_root
     try:
-        cand.relative_to(root.resolve())
+        cand.relative_to(real_root)
     except ValueError:
         return None
     return cand if cand.is_file() else None
