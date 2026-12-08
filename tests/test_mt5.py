@@ -4,6 +4,7 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace as NS
 
 from brokers.guards import GuardDenied
 from brokers.mt5.client import MT5Client, MT5Unavailable
@@ -13,6 +14,8 @@ from execution.killswitch import KillSwitch
 from tests.fake_mt5 import ACCOUNT_TRADE_MODE_REAL, FakeMT5
 
 ENV = {"MT5_DEMO_EXECUTION": "1", "MT5_DEMO_ALLOWED_LOGIN": "5012345"}
+#: механика движка проверяется без абсолютных лимитов владельца (их отдельно проверяет OwnerCaps)
+RELAXED = DemoLimits(max_position_usd=None, max_daily_loss_usd=None)
 
 
 def client(fake=None):
@@ -80,7 +83,7 @@ class Engine(unittest.TestCase):
         self.c, self.f = client()
         self.ks = KillSwitch(Path(self.tmp.name) / "ks.json")
         self.ledger = Ledger(":memory:", clock=lambda: self.f.now)
-        self.eng = MT5DemoEngine(self.c, self.ledger, self.ks, env=dict(ENV))
+        self.eng = MT5DemoEngine(self.c, self.ledger, self.ks, env=dict(ENV), limits=RELAXED)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -149,7 +152,8 @@ class Engine(unittest.TestCase):
             with self.assertRaises(DemoBlocked) as cm:
                 self.eng.open(self.dec(f"x-{code}", **kw))
             self.assertEqual(cm.exception.code, code)
-        eng = MT5DemoEngine(self.c, self.ledger, self.ks, env=dict(ENV), limits=DemoLimits(max_leverage=0.1))
+        eng = MT5DemoEngine(self.c, self.ledger, self.ks, env=dict(ENV), limits=DemoLimits(max_leverage=0.1,
+                                                                                            max_position_usd=None))
         with self.assertRaises(DemoBlocked) as cm:
             eng.open(self.dec("lev"))
         self.assertEqual(cm.exception.code, "LEVERAGE")
@@ -185,10 +189,90 @@ class Engine(unittest.TestCase):
 
     def test_recover_after_restart_uses_ledger_and_broker(self):
         self.eng.open(self.dec("r1"))
-        eng2 = MT5DemoEngine(self.c, self.ledger, self.ks, env=dict(ENV))   # «перезапуск»: тот же журнал
+        eng2 = MT5DemoEngine(self.c, self.ledger, self.ks, env=dict(ENV), limits=RELAXED)   # «перезапуск»
         out = eng2.recover()
         self.assertEqual(out["foreign_positions"], 0)
         self.assertEqual(eng2.open(self.dec("r1"))["status"], "duplicate")
+
+
+class OwnerCaps(unittest.TestCase):
+    """Лимиты владельца (SAFETY_*) — потолок и для демо: окружение может только ужесточить."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.c, self.f = client()
+        self.ks = KillSwitch(Path(self.tmp.name) / "ks.json")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def eng(self, env=None, clock_shift=0.0):
+        led = Ledger(":memory:", clock=lambda: self.f.now + clock_shift)
+        return MT5DemoEngine(self.c, led, self.ks, env={**ENV, **(env or {})})
+
+    def test_defaults_equal_owner_values_and_env_only_tightens(self):
+        L = DemoLimits.owner({})
+        self.assertEqual((L.max_daily_loss_usd, L.max_position_usd, L.max_open_positions, L.max_data_age_s),
+                         (100.0, 1000.0, 3, 60.0))
+        L = DemoLimits.owner({"SAFETY_MAX_POSITION_USDT": "5000", "SAFETY_MAX_DAILY_LOSS_USDT": "50",
+                              "SAFETY_MAX_OPEN_POSITIONS": "10", "SAFETY_MAX_DATA_AGE_SEC": "x"})
+        self.assertEqual((L.max_position_usd, L.max_daily_loss_usd, L.max_open_positions, L.max_data_age_s),
+                         (1000.0, 50.0, 3, 60.0))
+
+    def test_position_notional_risk_rr_and_stale_quote_blocked(self):
+        e = self.eng()
+        cases = ((dict(symbol="EURUSD", volume=0.01, sl=1.0790, tp=1.0830), "POSITION_SIZE"),      # 1080 > 1000
+                 (dict(symbol="XAUUSD", volume=0.01, sl=2649.0, tp=2651.0), "POSITION_SIZE"))
+        for i, (kw, code) in enumerate(cases):
+            with self.assertRaises(DemoBlocked) as cm:
+                e.open(Decision(f"c{i}", side="buy", strategy="s", reason="r", **kw))
+            self.assertEqual(cm.exception.code, code)
+        relaxed_pos = MT5DemoEngine(self.c, Ledger(":memory:", clock=lambda: self.f.now), self.ks, env=dict(ENV),
+                                    limits=DemoLimits(max_position_usd=None))
+        with self.assertRaises(DemoBlocked) as cm:          # убыток до стопа 102.5 > 100
+            relaxed_pos.open(Decision("c3", "XAUUSD", "buy", 0.10, 2640.0, 2700.0, "s", "r"))
+        self.assertEqual(cm.exception.code, "RISK_PER_TRADE")
+        with self.assertRaises(DemoBlocked) as cm:          # R:R 0.5 < 1.5
+            relaxed_pos.open(Decision("c4", "XAUUSD", "buy", 0.01, 2649.0, 2650.8, "s", "r"))
+        self.assertEqual(cm.exception.code, "MIN_RR")
+        with self.assertRaises(DemoBlocked) as cm:          # котировка старше 60 с
+            self.eng(clock_shift=120).open(Decision("c5", "XAUUSD", "buy", 0.01, 2649.0, 2655.0, "s", "r"))
+        self.assertEqual(cm.exception.code, "STALE_DATA")
+        # метки символа однажды оказались на 45 с впереди наших часов → это опережение добавляется к возрасту:
+        # тик «возрастом» 20 с по метке считается 65-секундным и блокируется
+        self.c.symbol_lead_s["XAUUSD"] = 45.0
+        with self.assertRaises(DemoBlocked) as cm:
+            self.eng(clock_shift=20).open(Decision("c6", "XAUUSD", "buy", 0.01, 2649.0, 2655.0, "s", "r"))
+        self.assertEqual(cm.exception.code, "STALE_DATA")
+        self.assertEqual(self.f.sent, [])
+
+    def test_delayed_feed_group_never_executes(self):
+        self.f.syms["NVDA"].update(path="Nasdaq\\Stock\\NVDA", trade_mode=self.f.SYMBOL_TRADE_MODE_FULL)
+        q = self.c.quote("NVDA")
+        self.assertEqual(q.feed, "delayed")
+        e = MT5DemoEngine(self.c, Ledger(":memory:", clock=lambda: self.f.now), self.ks, env=dict(ENV), limits=RELAXED)
+        with self.assertRaises(DemoBlocked) as cm:
+            e.open(Decision("n1", "NVDA", "buy", 1.0, 130.0, 160.0, "s", "r"))
+        self.assertEqual(cm.exception.code, "DELAYED_FEED")
+
+    def test_empty_index_tick_is_unavailable_not_crash(self):
+        self.f.syms["US500"] = {**self.f.syms["EURUSD"], "name": "US500", "path": "Indexes\\US500",
+                                "trade_mode": self.f.SYMBOL_TRADE_MODE_DISABLED, "bid": 0.0, "ask": 0.0}
+        orig = self.f.symbol_info_tick
+        self.f.symbol_info_tick = lambda s: (NS(time=0, bid=0.0, ask=0.0, last=0.0, time_msc=0) if s == "US500"
+                                             else orig(s))
+        with self.assertRaises(MT5Unavailable):
+            self.c.quote("US500")
+        cat = {s["name"]: s for s in self.c.catalog()}
+        self.assertFalse(cat["US500"]["tradable"])
+        self.assertEqual(cat["US500"]["trade_mode_label"], "disabled")
+
+    def test_etf_nature_and_clock_from_realtime_reference(self):
+        self.f.syms["GLD"] = {**self.f.syms["NVDA"], "name": "GLD", "path": "Nasdaq\\ETF\\GLD"}
+        cat = {s["name"]: s for s in self.c.catalog()}
+        self.assertEqual(cat["GLD"]["nature"], "etf")
+        self.assertEqual((cat["GLD"]["feed"], cat["EURUSD"]["feed"]), ("delayed", "realtime"))
+        self.assertEqual(self.c.server_clock.offset_s, 7200)            # откалибровано при подключении по форексу
 
 
 if __name__ == "__main__":

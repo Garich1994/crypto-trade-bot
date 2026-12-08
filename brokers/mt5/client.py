@@ -39,6 +39,14 @@ SPEC_FIELDS = ("name", "description", "path", "currency_base", "currency_profit"
                "volume_limit", "swap_mode", "swap_long", "swap_short", "swap_rollover3days", "trade_stops_level",
                "trade_freeze_level", "filling_mode", "order_mode", "trade_mode", "margin_initial", "margin_maintenance",
                "spread", "spread_float", "visible", "exchange", "isin")
+TRADE_MODES = {"SYMBOL_TRADE_MODE_DISABLED": "disabled", "SYMBOL_TRADE_MODE_LONGONLY": "long_only",
+               "SYMBOL_TRADE_MODE_SHORTONLY": "short_only", "SYMBOL_TRADE_MODE_CLOSEONLY": "close_only",
+               "SYMBOL_TRADE_MODE_FULL": "full"}
+#: символы с котировками в реальном времени для оценки часового пояса сервера (форекс и металлы торгуются 24/5)
+CLOCK_REFERENCES = ("EURUSD", "GBPUSD", "USDJPY", "XAUUSD", "AUDUSD", "USDCHF")
+#: группы символов, чей поток у сервера ЗАДЕРЖАН (измерено, а не предположено): {сервер: {префикс пути: задержка, с}}.
+#: MetaQuotes-Demo, 2026-12-08 15:3x UTC: последний тик NVDA/AB/AEFC на ≈ 900 с старше форекса в торговую сессию США.
+DELAYED_GROUPS = {"MetaQuotes-Demo": {"Nasdaq": 900}}
 
 
 class MT5Unavailable(RuntimeError):
@@ -62,16 +70,32 @@ class ServerClock:
     offset_s: int | None = None          # время сервера − UTC, секунды (кратно 30 мин)
     measured_at: float | None = None
     basis: str = "unknown"
+    lead_s: float = 0.0                  # насколько часы сервера спешат относительно наших (≥ 0; для оценки возраста)
 
 
 class MT5Client:
     broker_id = "mt5"
 
-    def __init__(self, module=None, *, path: str | None = None, clock=time.time):
+    def __init__(self, module=None, *, path: str | None = None, clock=time.time, sleep=time.sleep,
+                 first_tick_wait_s: float = 4.0):
         self.mt5 = module
-        self.path, self.clock = path, clock
+        self.path, self.clock, self.sleep, self.first_tick_wait_s = path, clock, sleep, first_tick_wait_s
         self.server = None
         self.server_clock = ServerClock()
+        #: опережение меток времени отдельных символов (измерено: индексы до ~45 с, металлы до ~15 с впереди форекса)
+        self.symbol_lead_s: dict[str, float] = {}
+
+    def tick_age_s(self, symbol: str, tick) -> float | None:
+        """Консервативный возраст тика: время по нашим часам минус метка тика (UTC) плюс наибольшее измеренное
+        опережение часов сервера и этого символа. None — часовой пояс сервера неизвестен."""
+        off = self.server_clock.offset_s
+        tms = int(_get(tick, "time_msc") or (_get(tick, "time") or 0) * 1000)
+        if off is None or not tms:
+            return None
+        raw = self.clock() - (tms / 1000 - off)
+        if raw < 0:
+            self.symbol_lead_s[symbol] = max(self.symbol_lead_s.get(symbol, 0.0), -raw)
+        return raw + max(self.server_clock.lead_s, self.symbol_lead_s.get(symbol, 0.0), 0.0)
 
     # -------------------------------------------------------------------------------- подключение и состояние
     def connect(self, timeout_ms: int = 10_000) -> dict:
@@ -84,9 +108,20 @@ class MT5Client:
             raise MT5Unavailable(f"терминал MT5 недоступен: {self.mt5.last_error()}")
         acc = self.mt5.account_info()
         if acc is None:
-            raise MT5Unavailable("терминал запущен, но не подключён к счёту (владелец входит сам в терминале)")
+            raise MT5Unavailable("терминал запущен, но не подключён к счёту (владелец подключается к счёту сам в терминале)")
         self.server = _get(acc, "server")
+        self.calibrate()
         return self.status()
+
+    def calibrate(self) -> ServerClock:
+        """Часовой пояс сервера — по символам с потоком в реальном времени (не по задержанным акциям)."""
+        for sym in CLOCK_REFERENCES:                # все опорные: максимум опережения часов сервера
+            if not self.mt5.symbol_select(sym, True):
+                continue
+            t = self.mt5.symbol_info_tick(sym)
+            if t is not None and _get(t, "time"):
+                self.calibrate_clock(int(_get(t, "time")))
+        return self.server_clock
 
     def shutdown(self) -> None:
         if self.mt5 is not None:
@@ -126,8 +161,26 @@ class MT5Client:
         mode = _get(info, "trade_calc_mode")
         for const, nat in CALC_NATURE.items():
             if hasattr(self.mt5, const) and mode == getattr(self.mt5, const):
+                # биржевой фонд считается по правилам акций, но это фонд (SPY — не индекс, GLD — не золото)
+                if nat == "exchange_stock" and "\\etf\\" in "\\" + str(_get(info, "path") or "").lower() + "\\":
+                    return "etf"
                 return nat
         return "unknown"
+
+    def trade_mode(self, info) -> str:
+        tm = _get(info, "trade_mode")
+        for const, label in TRADE_MODES.items():
+            if hasattr(self.mt5, const) and tm == getattr(self.mt5, const):
+                return label
+        return "unknown"
+
+    def feed_delay_s(self, info) -> int:
+        """Известная задержка потока группы символа у этого сервера (0 — поток в реальном времени)."""
+        path = str(_get(info, "path") or "")
+        for prefix, lag in DELAYED_GROUPS.get(self.server or "", {}).items():
+            if path.split("\\")[0] == prefix:
+                return lag
+        return 0
 
     @staticmethod
     def asset_class(info) -> str:
@@ -139,9 +192,13 @@ class MT5Client:
 
     def spec(self, info) -> dict:
         d = {k: _get(info, k) for k in SPEC_FIELDS}
+        tm = self.trade_mode(info)
+        lag = self.feed_delay_s(info)
         d.update(listing_id=listing_id(d["name"], "mt5", self.server or "?"), broker="mt5", server=self.server,
                  nature=self.nature(info), asset_class=self.asset_class(info), calc_mode=_get(info, "trade_calc_mode"),
-                 sessions="см. мост MQL5 (SymbolInfoSessionTrade) — в Python API расписания нет")
+                 trade_mode_label=tm, tradable=tm in ("full", "long_only", "short_only"),
+                 feed="delayed" if lag else "realtime", feed_delay_s=lag,
+                 sessions="официального расписания в Python API нет: observed_sessions() по свечам или мост MQL5")
         return d
 
     def catalog(self, group: str | None = None) -> list[dict]:
@@ -165,30 +222,47 @@ class MT5Client:
         raw = tick_time_s - now
         off = int(round(raw / 1800.0)) * 1800
         if abs(raw - off) <= max_lag_s:
-            self.server_clock = ServerClock(off, now, "fresh_tick")
+            lead = max(self.server_clock.lead_s if self.server_clock.offset_s == off else 0.0, raw - off, 0.0)
+            self.server_clock = ServerClock(off, now, "fresh_tick", round(lead, 3))
         return self.server_clock
 
     def quote(self, symbol: str) -> NormalizedQuote:
         info = self._select(symbol)
+        empty = lambda x: x is None or not _get(x, "time") or not (_get(x, "bid") or _get(x, "ask") or _get(x, "last"))  # noqa: E731
         t = self.mt5.symbol_info_tick(symbol)
-        if t is None:
-            raise MT5Unavailable(f"нет тика {symbol}")
+        # только что добавленный в «Обзор рынка» символ получает первый тик не сразу — ждём до wait_s
+        for _ in range(int(self.first_tick_wait_s / 0.25)):
+            if not empty(t):
+                break
+            self.sleep(0.25)
+            t = self.mt5.symbol_info_tick(symbol)
+        # индексы MetaQuotes-Demo с выключенной торговлей могут отдавать пустой тик (time=0, bid=ask=0)
+        if empty(t):
+            raise MT5Unavailable(f"нет котировки {symbol} за {self.first_tick_wait_s:.0f} с "
+                                 "(сервер не транслирует символ или рынок закрыт)")
         tms = int(_get(t, "time_msc") or _get(t, "time") * 1000)
-        self.calibrate_clock(int(_get(t, "time")))
+        lag = self.feed_delay_s(info)
+        if not lag:
+            self.calibrate_clock(int(_get(t, "time")))
         off = self.server_clock.offset_s
-        notes = () if off is not None else ("сдвиг часового пояса сервера неизвестен — время источника сырое",)
+        notes = [] if off is not None else ["сдвиг часового пояса сервера неизвестен — время источника сырое"]
+        if lag:
+            notes.append(f"поток группы задержан ≈{lag // 60} мин (измерено) — не для исполнения")
         last = _get(t, "last") or None
+        if not lag:
+            self.tick_age_s(symbol, t)                      # запоминает опережение меток символа, если оно есть
         return NormalizedQuote(listing_id(symbol, "mt5", self.server or "?"), "mt5", self.server or "?", symbol,
                                self.nature(info), _get(t, "bid") or None, _get(t, "ask") or None, last,
-                               tms - (off or 0) * 1000, int(self.clock() * 1000), "executable_demo", "realtime",
-                               ADAPTER_VERSION, _get(info, "currency_profit"), notes)
+                               tms - (off or 0) * 1000, int(self.clock() * 1000), "executable_demo",
+                               "delayed" if lag else "realtime", ADAPTER_VERSION, _get(info, "currency_profit"),
+                               tuple(notes))
 
     # ------------------------------------------------------------------------------------------------- история
     def candles(self, symbol: str, tf: str, start_utc_s: int, end_utc_s: int) -> list[dict]:
         """Закрытые свечи в UTC. Без известного сдвига сервера — отказ (иначе время было бы неверным)."""
         if tf not in TIMEFRAMES:
             raise ValueError(f"таймфрейм {tf} не поддерживается: {', '.join(TIMEFRAMES)}")
-        self._select(symbol)
+        lag = self.feed_delay_s(self._select(symbol))
         off = self.server_clock.offset_s
         if off is None:
             self.quote(symbol)
@@ -201,7 +275,7 @@ class MT5Client:
         rates = self.mt5.copy_rates_range(symbol, self._const(TIMEFRAMES[tf]), frm, to)
         if rates is None:
             raise MT5Unavailable(f"copy_rates_range {symbol}: {self.mt5.last_error()}")
-        now = self.clock()
+        now = self.clock() - lag            # у задержанного потока последние минуты ещё не пришли
         out = []
         for r in rates:
             t = int(r["time"]) - off
@@ -211,6 +285,24 @@ class MT5Client:
                         "spread_points": int(r["spread"]), "real_volume": int(r["real_volume"]),
                         "closed": t + TF_SECONDS[tf] <= now})
         return out
+
+    def observed_sessions(self, symbol: str, days: int = 10) -> dict:
+        """Фактические часы торговли по 5-минутным свечам за `days` суток (UTC): по дню недели — первая и последняя
+        свеча. Это наблюдение, а не официальное расписание (праздники и сокращённые дни видны как отклонения)."""
+        now = int(self.clock())
+        bars = self.candles(symbol, "5m", now - days * 86400, now)
+        by_day: dict[str, list] = {}
+        for b in bars:
+            t = time.gmtime(b["open_time_ms"] // 1000)
+            key = time.strftime("%Y-%m-%d", t)
+            mins = t.tm_hour * 60 + t.tm_min
+            d = by_day.setdefault(key, [time.strftime("%a", t), mins, mins, 0])
+            d[1], d[2], d[3] = min(d[1], mins), max(d[2], mins + 5), d[3] + 1
+        fmt = lambda m: f"{m // 60:02d}:{m % 60:02d}"  # noqa: E731
+        days_out = [{"date": k, "weekday": v[0], "first_utc": fmt(v[1]), "last_utc": fmt(v[2]), "bars_5m": v[3]}
+                    for k, v in sorted(by_day.items())]
+        return {"symbol": symbol, "basis": "observed_5m_bars", "days": days_out,
+                "note": "по фактическим свечам сервера; не официальное расписание"}
 
     def ticks(self, symbol: str, start_utc_s: int, end_utc_s: int) -> list[dict]:
         self._select(symbol)

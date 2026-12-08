@@ -34,7 +34,10 @@ CONTOURS: dict[str, Contour] = {c.contour_id: c for c in (
     Contour("experimental", "Экспериментальный симулятор", "internal", "private_paper",
             ("crypto",), "data/private_paper.db#experimental", None),
     Contour("mt5_demo", "MT5 Demo (MetaQuotes-Demo)", "external_demo", "mt5:MetaQuotes-Demo",
-            ("forex", "precious_metals", "energy", "indices", "equities", "crypto"), "data/brokers/mt5_demo.db",
+            # проверено 2026-12-08: форекс и металлы — поток в реальном времени; индексы — только котировки
+            # (торговля выключена сервером); акции и фонды Nasdaq — поток задержан ≈15 мин (не для исполнения);
+            # нефть, газ, криптовалюты — только через биржевые фонды (USO, UNG, IBIT…), CFD на сервере нет
+            ("forex", "precious_metals", "indices", "equities", "etf"), "data/brokers/mt5_demo.db",
             "MT5_DEMO_EXECUTION"),
     Contour("alpaca_paper", "Alpaca Paper (акции и ETF США)", "external_demo", "alpaca:paper",
             ("equities", "etf"), "data/brokers/alpaca_paper.db", "ALPACA_PAPER_EXECUTION"),

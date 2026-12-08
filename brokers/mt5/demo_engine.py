@@ -50,9 +50,16 @@ class DemoBlocked(Exception):
         self.code = code
 
 
+#: Утверждённые владельцем лимиты production (SAFETY_*): действуют и в демо-контуре как абсолютный потолок.
+OWNER_CAPS = {"max_daily_loss_usd": 100.0, "max_position_usd": 1000.0, "max_open_positions": 3, "max_data_age_s": 60.0}
+_CAP_ENV = {"max_daily_loss_usd": "SAFETY_MAX_DAILY_LOSS_USDT", "max_position_usd": "SAFETY_MAX_POSITION_USDT",
+            "max_open_positions": "SAFETY_MAX_OPEN_POSITIONS", "max_data_age_s": "SAFETY_MAX_DATA_AGE_SEC"}
+
+
 @dataclass(frozen=True)
 class DemoLimits:
-    """Учебные лимиты демо-контура (консервативные; не связаны с лимитами реальных средств — их нет)."""
+    """Учебные лимиты демо-контура. Процентные лимиты И абсолютные лимиты владельца действуют одновременно —
+    срабатывает более строгий. Абсолютные значения не выше утверждённых владельцем (`OWNER_CAPS`)."""
     max_risk_pct: float = 0.5           # убыток до стопа, % от средств
     max_margin_use: float = 0.20        # доля свободной маржи на одну позицию
     min_margin_level: float = 500.0     # % после открытия
@@ -61,6 +68,26 @@ class DemoLimits:
     daily_loss_pct: float = 2.0         # при достижении — аварийная остановка
     deviation_points: int = 20
     require_sl: bool = True
+    max_daily_loss_usd: float | None = OWNER_CAPS["max_daily_loss_usd"]
+    max_position_usd: float | None = OWNER_CAPS["max_position_usd"]     # номинал позиции в валюте счёта
+    max_data_age_s: float = OWNER_CAPS["max_data_age_s"]                # котировка старше — исполнение запрещено
+    min_rr: float = 1.5                 # утверждённый проектом минимальный R:R
+
+    @classmethod
+    def owner(cls, env=None, **kw) -> "DemoLimits":
+        """Лимиты владельца из окружения (SAFETY_*). Значение из окружения может только УЖЕСТОЧИТЬ потолок."""
+        import os
+        e = env if env is not None else os.environ
+        vals = dict(OWNER_CAPS)
+        for k, name in _CAP_ENV.items():
+            try:
+                v = float((e.get(name) or "").strip())
+            except ValueError:
+                continue
+            if math.isfinite(v) and v > 0:
+                vals[k] = min(vals[k], v)
+        vals["max_open_positions"] = int(vals["max_open_positions"])
+        return cls(**{**vals, **kw})
 
 
 @dataclass(frozen=True)
@@ -165,7 +192,7 @@ class Ledger:
 class MT5DemoEngine:
     def __init__(self, client, ledger: Ledger, killswitch: KillSwitch, *, limits: DemoLimits | None = None, env=None):
         self.c, self.ledger, self.ks = client, ledger, killswitch
-        self.limits = limits or DemoLimits()
+        self.limits = limits or DemoLimits.owner(env)
         self.env = env
         self.mt5 = client.mt5
 
@@ -231,6 +258,15 @@ class MT5DemoEngine:
             raise DemoBlocked("MARGIN_LEVEL", f"уровень маржи после открытия {out['margin_level_after']}% < {L.min_margin_level}%")
         if out["leverage_after"] > L.max_leverage + 1e-9:
             raise DemoBlocked("LEVERAGE", f"плечо после открытия {out['leverage_after']} > {L.max_leverage}")
+        if L.max_position_usd is not None and notional_ccy > L.max_position_usd + 1e-9:
+            raise DemoBlocked("POSITION_SIZE", f"номинал {notional_ccy:.2f} > лимита владельца {L.max_position_usd:.0f}")
+        if L.max_daily_loss_usd is not None and risk_ccy > L.max_daily_loss_usd + 1e-9:
+            raise DemoBlocked("RISK_PER_TRADE", f"убыток до стопа {risk_ccy:.2f} > дневного лимита {L.max_daily_loss_usd:.0f}")
+        if d.sl and d.tp:
+            rr = abs(d.tp - price) / abs(price - d.sl)
+            out["rr"] = round(rr, 3)
+            if rr < L.min_rr - 1e-9:
+                raise DemoBlocked("MIN_RR", f"R:R {rr:.2f} < {L.min_rr}")
         if len(self._our_positions()) >= L.max_open_positions:
             raise DemoBlocked("OPEN_LIMIT", f"открыто позиций: лимит {L.max_open_positions}")
         return out
@@ -239,9 +275,27 @@ class MT5DemoEngine:
         day0 = calendar.timegm(time.gmtime(self.ledger.clock())[:3] + (0, 0, 0)) * 1000
         pnl = sum((x["profit"] or 0) + (x["commission"] or 0) + (x["swap"] or 0) + (x["fee"] or 0)
                   for x in self.ledger.deals(day0))
-        if pnl <= -float(_g(acc, "equity")) * self.limits.daily_loss_pct / 100:
-            self.emergency_stop(f"дневной убыток демо-счёта {pnl:.2f} достиг {self.limits.daily_loss_pct}%", close=False)
+        cap = float(_g(acc, "equity")) * self.limits.daily_loss_pct / 100
+        if self.limits.max_daily_loss_usd is not None:
+            cap = min(cap, self.limits.max_daily_loss_usd)
+        if pnl <= -cap:
+            self.emergency_stop(f"дневной убыток демо-контура {pnl:.2f} достиг лимита {cap:.2f}", close=False)
             raise DemoBlocked("DAILY_LOSS", "дневной лимит убытка достигнут — включена аварийная остановка")
+
+    def _data_age_check(self, symbol: str, tick) -> float:
+        off = self.c.server_clock.offset_s
+        if off is None:
+            raise DemoBlocked("STALE_DATA", "часовой пояс сервера неизвестен — возраст котировки не проверить")
+        tms = int(_g(tick, "time_msc") or (_g(tick, "time") or 0) * 1000)
+        raw = self.ledger.clock() - (tms / 1000 - off)
+        leads = getattr(self.c, "symbol_lead_s", {})
+        if raw < 0:                                  # метка символа впереди наших часов — запоминаем опережение
+            leads[symbol] = max(leads.get(symbol, 0.0), -raw)
+        # консервативно: метка «моложе» истинной на измеренное опережение сервера/символа — добавляем его
+        age = raw + max(0.0, self.c.server_clock.lead_s, leads.get(symbol, 0.0))
+        if not tms or age > self.limits.max_data_age_s:
+            raise DemoBlocked("STALE_DATA", f"котировка старше {self.limits.max_data_age_s:.0f} с ({age:.0f} с)")
+        return age
 
     def _filling(self, info) -> int:
         m, fm = self.mt5, int(_g(info, "filling_mode") or 0)
@@ -273,6 +327,9 @@ class MT5DemoEngine:
         price = _g(tick, "ask") if d.side == "buy" else _g(tick, "bid")
         if not price:
             raise DemoBlocked("NO_PRICE", "нет котировки")
+        if self.c.feed_delay_s(info):
+            raise DemoBlocked("DELAYED_FEED", f"{d.symbol}: поток сервера задержан — исполнение по нему запрещено")
+        self._data_age_check(d.symbol, tick)
         self._check_symbol(d, info, price)
         risk = self._risk(d, info, acc, price)
         self.ledger.insert(d, risk)                                 # намерение записано ДО отправки
