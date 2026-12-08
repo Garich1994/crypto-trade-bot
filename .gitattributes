@@ -1,3 +1,4 @@
 *.sh text eol=lf
 Caddyfile* text eol=lf
 docs/3d/** text eol=lf
+corp/static/vendor/** -text
