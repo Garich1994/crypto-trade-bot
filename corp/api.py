@@ -344,7 +344,8 @@ async def _command(request: web.Request, name: str, target: str, fn, *, kick: bo
         raise ApiError(400, "Неверный идентификатор.", "bad_request")
     orch = _rt(request).orch
     idem = (request.headers.get("X-Idempotency-Key") or "")[:64] or None
-    key = f"{name}:{uid}:{idem}" if idem else None
+    # Ключ общий для всех команд владельца: повтор того же ключа для ДРУГОЙ команды или цели — 409 idempotency_conflict.
+    key = f"{uid}:{idem}" if idem else None
     prior = await asyncio.to_thread(orch.command_replay, key)
     if prior is not None:
         if prior["command"] != name or prior["target"] != target:

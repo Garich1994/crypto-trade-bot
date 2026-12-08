@@ -262,6 +262,8 @@ class CommandsHttp(CorpApiBase):
         self.assertEqual((st, a3["code"]), (409, "conflict"))               # другой ключ, состояние уже изменено
         st, a4 = await self.post(to, f"/api/corp/approvals/tk_other/approve", key="ap-1")
         self.assertEqual((st, a4["code"]), (409, "idempotency_conflict"))   # тот же ключ для другой цели
+        st, a5 = await self.post(to, f"/api/corp/workflows/{wf}/pause", key="ap-1")
+        self.assertEqual((st, a5["code"]), (409, "idempotency_conflict"))   # тот же ключ для другой команды
         w = await self.wait_wf(to, wf, ("succeeded", "failed", "cancelled"))
         self.assertEqual(w["status"], "succeeded")
         # approve не даёт права торговли: финансовая сводка и реестр не изменились
