@@ -116,11 +116,13 @@ class Cycle(unittest.TestCase):
         self.assertEqual([a["status"] for a in rep["actions"]], ["duplicate"])
         self.assertEqual(len(self.f.sent), 1)
 
-    def test_research_family_without_wiring_is_blocked_not_traded(self):
-        self.reg = Reg([hyp(strategy="donchian_breakout")], STUDIES, {("donchian_breakout", "1.0.0"): "paper"})
-        rep = self.cycle(ENV_EXEC).step()
-        self.assertEqual([b["code"] for b in rep["blocked"]], ["NOT_WIRED"])
-        self.assertEqual((rep["candidates"], self.f.sent), ([], []))
+    def test_research_family_is_left_to_trading_desk(self):
+        # семейства исследования MT5 (в т.ч. одноимённое momentum) исполняет только brokers/mt5/desk.py
+        for fam in ("donchian_breakout", "momentum"):
+            self.reg = Reg([hyp(strategy=fam)], STUDIES, {(fam, "1.0.0"): "paper"})
+            self.assertEqual(admitted(self.reg, "MetaQuotes-Demo", "1h"), [])
+            rep = self.cycle(ENV_EXEC).step()
+            self.assertEqual((rep["candidates"], self.f.sent), ([], []))
 
     def test_non_demo_account_stops_cycle(self):
         self.f.acc["trade_mode"] = self.f.ACCOUNT_TRADE_MODE_REAL

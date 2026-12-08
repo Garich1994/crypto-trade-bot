@@ -1,4 +1,8 @@
-"""Автономный цикл учебной торговли на демо-счёте MT5 (контур `mt5_demo`).
+"""Автономный цикл учебной торговли на демо-счёте MT5 (контур `mt5_demo`) для правил Strategy Lab.
+
+ВНИМАНИЕ: гипотезы исследования MT5 (семейства brokers/mt5/research/families.py) этот цикл НЕ исполняет —
+их исполняет торговый отдел `brokers/mt5/desk.py` (обе стороны, режимы experimental/validated, журнал решений).
+Рабочий запуск — scripts/mt5_demo_cycle.py (торговый отдел).
 
 Один шаг цикла (`step`, запускается по расписанию на компьютере с терминалом):
 1. Состояние: терминал подключён, счёт ДЕМО (иначе шаг останавливается), аварийная остановка.
@@ -30,10 +34,13 @@ from pathlib import Path
 from brokers.guards import GuardDenied
 from brokers.mt5.client import TF_SECONDS, MT5Unavailable
 from brokers.mt5.demo_engine import Decision, DemoBlocked
+from brokers.mt5.research.families import FAMILIES as RESEARCH_FAMILIES
+from brokers.mt5.research.families import PAIR_FAMILY
 from strategy_lab import features as fx
 from strategy_lab import strategies as st
 
 AGENTS = ("strategy_lab", "risk_manager", "execution_agent", "financial_controller")
+RESEARCH_PAIR = PAIR_FAMILY.name
 
 
 def mode(env=None) -> str:
@@ -54,6 +61,9 @@ def admitted(registry, server: str, tf: str) -> list[dict]:
             continue
         if registry.trading_permission(h["strategy"], h["strategy_version"]) != "paper":
             continue
+        if h["strategy"] in RESEARCH_FAMILIES or h["strategy"] == RESEARCH_PAIR:
+            continue        # семейства исследования MT5 исполняет торговый отдел (brokers/mt5/desk.py): одноимённая
+            #                 стратегия Strategy Lab (например momentum) — другое правило, подменять нельзя
         params = h["params"] if isinstance(h["params"], dict) else json.loads(h["params"])
         out.append({"hypothesis_id": h["hypothesis_id"], "strategy": h["strategy"], "version": h["strategy_version"],
                     "params": params, "symbols": list(study.get("symbols") or [])})

@@ -125,6 +125,10 @@ class Ledger:
     def ms(self) -> int:
         return int(self.clock() * 1000)
 
+    def close(self) -> None:
+        with self._lock:
+            self._con.close()
+
     def get(self, decision_id: str) -> dict | None:
         with self._lock:
             r = self._con.execute("SELECT * FROM intents WHERE decision_id=?", (decision_id,)).fetchone()
