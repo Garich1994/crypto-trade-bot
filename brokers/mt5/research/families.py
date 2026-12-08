@@ -28,6 +28,7 @@ class Family:
     grid: dict            # параметр -> значения
     intraday_only: bool = False
     pair: bool = False
+    tfs: tuple = ()       # если задано — семейство исследуется ТОЛЬКО на этих таймфреймах
 
     def combos(self) -> list[dict]:
         keys = list(self.grid)
@@ -36,7 +37,7 @@ class Family:
 
 #: выходы общие для всех одиночных семейств: стоп в ATR, цель как R:R (≥ 1.5 — как min_rr движка), время
 EXIT_GRID = {"stop_atr": (1.5, 2.5), "rr": (1.5, 2.5)}
-MAX_BARS = {"15m": 32, "30m": 24, "1h": 48, "4h": 30, "1d": 20}
+MAX_BARS = {"5m": 12, "15m": 32, "30m": 24, "1h": 48, "4h": 30, "1d": 20}
 
 
 def _mask(b, long, short):
@@ -216,6 +217,58 @@ def regime_switch(b, p):
     return _mask(b, (trend & dl) | (~trend & ml), (trend & ds) | (~trend & ms))
 
 
+def scalping_m5(b, p):
+    """Скальпинг M5: короткий откат RSI(3) в крайнюю зону ПО направлению EMA(100), только в ликвидные часы
+    (`hours`: Лондон 07–16 UTC или пересечение Лондон/Нью-Йорк 12–16 UTC). Спред и проскальзывание здесь
+    съедают большую часть хода — именно это и проверяется."""
+    hr = (b.t // 3600) % 24
+    lo_h, hi_h = (12, 16) if p["hours"] == "overlap" else (7, 16)
+    live = (hr >= lo_h) & (hr < hi_h)
+    r, t = F.rsi(b, 3), F.ema(b, 100)
+    return _mask(b, live & _lt(r, p["level"]) & _gt(b.c, t), live & _gt(r, 100 - p["level"]) & _lt(b.c, t))
+
+
+#: положительно коррелированные пары для семейства correlation_divergence (одна нога — сам инструмент)
+CORR_PEERS = {"EURUSD": "GBPUSD", "GBPUSD": "EURUSD", "AUDUSD": "NZDUSD", "NZDUSD": "AUDUSD",
+              "XAUUSD": "XAGUSD", "XAGUSD": "XAUUSD", "EURJPY": "GBPJPY", "GBPJPY": "EURJPY"}
+CORR_WINDOW = 100
+
+
+def _peer_close(b) -> np.ndarray | None:
+    """Закрытия коррелированного инструмента на ТЕХ ЖЕ барах (точное совпадение времени), иначе NaN."""
+    peer = CORR_PEERS.get(b.symbol)
+    uni = b.cache.get("universe") or {}
+    if peer is None or peer not in uni:
+        return None
+    pb = uni[peer]
+    i = np.searchsorted(pb.t, b.t, side="right") - 1
+    ok = (i >= 0) & (pb.t[np.clip(i, 0, None)] == b.t)
+    out = np.full(len(b), np.nan)
+    out[ok] = pb.c[i[ok]]
+    return out
+
+
+def correlation_divergence(b, p):
+    """Корреляция: инструмент отстал от коррелированного соседа. При корреляции доходностей за 100 баров
+    ≥ `corr` и расхождении n-барных доходностей (z-оценка по 100 барам) за пределами ±z_in — сделка ТОЛЬКО
+    по отставшему инструменту в сторону соседа (догоняющее движение). Без соседа — условий нет."""
+    pc = _peer_close(b)
+    n = len(b)
+    if pc is None:
+        z = np.zeros(n, bool)
+        return _mask(b, z, z)
+    import pandas as pd
+    la, lb = np.log(b.c), np.log(pc)
+    ra, rb = pd.Series(np.r_[np.nan, np.diff(la)]), pd.Series(np.r_[np.nan, np.diff(lb)])
+    corr = ra.rolling(CORR_WINDOW, min_periods=CORR_WINDOW).corr(rb).to_numpy()
+    k = p["n"]
+    d = pd.Series((la - np.r_[np.full(k, np.nan), la[:-k]]) - (lb - np.r_[np.full(k, np.nan), lb[:-k]]))
+    z = ((d - d.rolling(CORR_WINDOW, min_periods=CORR_WINDOW).mean())
+         / d.rolling(CORR_WINDOW, min_periods=CORR_WINDOW).std()).to_numpy()
+    hi = _gt(corr, p["corr"])
+    return _mask(b, hi & _lt(z, -p["z_in"]), hi & _gt(z, p["z_in"]))
+
+
 FAMILIES: dict[str, tuple[Family, object]] = {}
 
 
@@ -252,6 +305,10 @@ _reg(Family("mtf_trend", "Multi-Timeframe", "тренд D1 + откат RSI на
             {"d_ema": (20, 50), "pull": (35, 40)}, intraday_only=True), mtf_trend)
 _reg(Family("regime_switch", "Market Regime", "переключение пробой/возврат по коэффициенту эффективности",
             {"er_n": (20, 50), "er_thr": (0.3, 0.4)}), regime_switch)
+_reg(Family("scalping_m5", "Scalping", "откат RSI(3) по EMA(100) в ликвидные часы, M5, выход ≤ 1 часа",
+            {"level": (10, 20), "hours": ("london", "overlap")}, tfs=("5m",)), scalping_m5)
+_reg(Family("correlation_divergence", "Correlation", "отставание от коррелированного соседа, сделка по отставшему",
+            {"n": (5, 20), "z_in": (1.5, 2.0), "corr": (0.6,)}, tfs=("1h", "4h", "1d")), correlation_divergence)
 
 #: статистический арбитраж / корреляции — пары с исполнимостью обеих ног (см. simulator.simulate_pair)
 PAIRS = {"pair_audnzd": ("AUDUSD", "NZDUSD"), "pair_xauxag": ("XAUUSD", "XAGUSD"), "pair_eurgbp": ("EURUSD", "GBPUSD")}

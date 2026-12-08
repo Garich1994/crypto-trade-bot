@@ -111,6 +111,8 @@ class Data:
             if not self.costs(s).convertible():
                 self.excluded[s] = f"нет курса {self.specs[s].get('currency_profit')}→USD"
                 del self.bars[s]
+        for b in self.bars.values():          # соседние инструменты (только закрытые бары тех же моментов)
+            b.cache["universe"] = self.bars
         if self.bars:
             first = max(int(b.t[F.WARMUP]) for b in self.bars.values())
             last = min(int(b.t[-1]) for b in self.bars.values())
@@ -173,6 +175,17 @@ def _xt(t):
 
 def _sym(t):
     return t.symbol if hasattr(t, "symbol") else t["symbol"]
+
+
+def tf_allowed(f, tf: str) -> bool:
+    """На каких таймфреймах исследуется семейство: явный список `tfs`, иначе внутридневные / основные / пары."""
+    if f.tfs:
+        return tf in f.tfs
+    if f.pair:
+        return tf in ("1h", "4h", "1d")
+    if f.intraday_only:
+        return tf in INTRADAY_TFS
+    return tf in TFS
 
 
 def _family(fam_name: str):
