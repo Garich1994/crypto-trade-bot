@@ -54,6 +54,15 @@ CREATE TRIGGER IF NOT EXISTS fw_conflicts_no_update BEFORE UPDATE ON fw_conflict
   BEGIN SELECT RAISE(ABORT, 'журнал конфликтов неизменяем'); END;
 CREATE TRIGGER IF NOT EXISTS fw_conflicts_no_delete BEFORE DELETE ON fw_conflicts
   BEGIN SELECT RAISE(ABORT, 'журнал конфликтов неизменяем'); END;
+-- Момент НАЧАЛА СБОРА каждого ряда (фиксируется один раз, отдельно от регистрации исследований).
+CREATE TABLE IF NOT EXISTS fw_collection (
+  source TEXT NOT NULL, market TEXT NOT NULL, symbol TEXT NOT NULL, tf TEXT NOT NULL,
+  started_at REAL NOT NULL, first_open_time INTEGER NOT NULL, collector TEXT,
+  PRIMARY KEY (source, market, symbol, tf));
+CREATE TRIGGER IF NOT EXISTS fw_collection_no_update BEFORE UPDATE ON fw_collection
+  BEGIN SELECT RAISE(ABORT, 'момент начала сбора неизменяем'); END;
+CREATE TRIGGER IF NOT EXISTS fw_collection_no_delete BEFORE DELETE ON fw_collection
+  BEGIN SELECT RAISE(ABORT, 'момент начала сбора неизменяем'); END;
 """
 
 
@@ -62,7 +71,14 @@ class ForwardError(Exception):
 
 
 def _policy_allows(source: str, market: str) -> bool:
-    """Сбор и хранение разрешены Source Policy production (core/data_policy.py)? Нет политики — нет."""
+    """Сбор и хранение разрешены? Источник «только для владельца» (Gemini) — по Source Policy MDE, только внутри
+    личного режима (owner_scope) и только для личных видов использования. Остальные — по Source Policy production
+    (core/data_policy.py). Нет политики — нет."""
+    from market_data import source_policy as msp
+    pol = msp.get(source)
+    if pol is not None and pol.private_only:
+        return msp.in_owner_scope() and all(msp.allowed(source, pu, market) for pu in
+                                            ("collect", "private_store", "private_research"))
     try:
         from core import data_policy
     except ImportError:
@@ -115,7 +131,7 @@ class CandleJournal:
         return hashlib.sha256(json.dumps([repr(x) for x in row]).encode()).hexdigest()[:24]
 
     def append(self, *, source: str, market: str, symbol: str, tf: str, candles, now_ms: int | None = None,
-               policy_check=_policy_allows) -> dict:
+               policy_check=_policy_allows, collector: str | None = None) -> dict:
         """Добавить закрытые свечи (строки Binance: [open_time, o, h, l, c, v, close_time, qv, ...])."""
         if not policy_check(source, market):
             raise ForwardError(f"Source Policy не разрешает сбор и хранение {source}/{market} — данные не пишутся")
@@ -128,6 +144,8 @@ class CandleJournal:
                                "AND tf=? ORDER BY open_time DESC LIMIT 1", (source, market, sym, tf)).fetchone()
             chain = last["chain_sha"] if last else "genesis"
             last_t = last["open_time"] if last else None
+            started = con.execute("SELECT 1 FROM fw_collection WHERE source=? AND market=? AND symbol=? AND tf=?",
+                                  (source, market, sym, tf)).fetchone() is not None
             for c in sorted(candles, key=lambda r: int(r[0])):
                 t = int(c[0])
                 if t % step or t + step > now:
@@ -157,6 +175,10 @@ class CandleJournal:
                 chain = hashlib.sha256((chain + rs).encode()).hexdigest()[:24]
                 con.execute("INSERT INTO fw_candles VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                             (source, market, sym, tf, t, o, h, lo, cl, v, qv, time.time(), rs, chain))
+                if not started:                       # первая записанная свеча ряда = начало сбора
+                    con.execute("INSERT INTO fw_collection VALUES (?,?,?,?,?,?,?)",
+                                (source, market, sym, tf, time.time(), t, collector))
+                    started = True
                 last_t = t
                 added += 1
         return {"added": added, "unclosed_or_off_grid": skipped_open, "duplicates": same, "conflicts": conflicts,
@@ -167,6 +189,13 @@ class CandleJournal:
             return con.execute("SELECT * FROM fw_candles WHERE source=? AND market=? AND symbol=? AND tf=? AND "
                                "open_time>=? AND open_time<? ORDER BY open_time",
                                (source, market, symbol.upper(), tf, int(start_ms), int(end_ms))).fetchall()
+
+    def collection_start(self, source: str, market: str, symbol: str, tf: str) -> dict | None:
+        """Когда начат сбор ряда (время записи первой свечи) — отдельно от регистрации исследований."""
+        with self._db() as con:
+            r = con.execute("SELECT * FROM fw_collection WHERE source=? AND market=? AND symbol=? AND tf=?",
+                            (source, market, symbol.upper(), tf)).fetchone()
+        return None if r is None else dict(r)
 
     def verify_chain(self, source: str, market: str, symbol: str, tf: str) -> bool:
         chain = "genesis"
@@ -194,7 +223,9 @@ class CandleJournal:
         finished = now >= protocol.end_ms
         state = "registered" if now < protocol.start_ms else ("observing" if not finished else
                 ("ready" if cov >= MIN_COVERAGE and all(v["chain_ok"] for v in per.values()) else "insufficient_data"))
+        starts = {s: self.collection_start(protocol.source, protocol.market, s, protocol.tf) for s in protocol.symbols}
         return {"protocol": protocol.hash, "state": state, "start_ms": protocol.start_ms, "end_ms": protocol.end_ms,
+                "collection_started": {s: (v["started_at"] if v else None) for s, v in starts.items()},
                 "days_total": (protocol.end_ms - protocol.start_ms) / 86_400_000,
                 "days_left": max(0.0, (protocol.end_ms - now) / 86_400_000), "expected_bars": expected,
                 "coverage": cov, "symbols": per,
@@ -215,6 +246,26 @@ class CandleJournal:
                                   dataset_id=dataset_id(protocol.source, protocol.market, protocol.tf)))
             return out
         return load
+
+
+def register_forward(store, journal: CandleJournal, protocol: px.Protocol, *, owner_user_id: int,
+                     now_ms: int | None = None) -> dict:
+    """Предрегистрация перспективной проверки. Часы не запускаются задним числом: начало наблюдения — строго
+    в будущем относительно момента регистрации (make_forward_protocol) и не раньше начала сбора, если сбор уже идёт.
+    Момент регистрации (Store) и момент начала сбора (журнал) хранятся раздельно."""
+    now = int(time.time() * 1000) if now_ms is None else int(now_ms)
+    if protocol.kind != "prospective":
+        raise ForwardError("регистрируется только перспективный протокол")
+    if protocol.start_ms <= now:
+        raise ForwardError("начало наблюдения уже наступило — регистрация задним числом запрещена")
+    for s in protocol.symbols:
+        cs = journal.collection_start(protocol.source, protocol.market, s, protocol.tf)
+        if cs is not None and protocol.start_ms < int(cs["started_at"] * 1000):
+            raise ForwardError(f"{s}: начало наблюдения раньше начала сбора")
+    h = store.register_protocol(protocol, owner_user_id)
+    return {"protocol": h, "registered_at_ms": now, "start_ms": protocol.start_ms, "end_ms": protocol.end_ms,
+            "collection_started": {s: (journal.collection_start(protocol.source, protocol.market, s, protocol.tf)
+                                       or {}).get("started_at") for s in protocol.symbols}}
 
 
 def evaluate(journal: CandleJournal, protocol: px.Protocol, strategies, *, now_ms: int | None = None, **kw) -> dict:

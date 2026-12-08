@@ -146,7 +146,11 @@ def run_study(store, *, symbols: list[str], tf: str, start_ms: int, end_ms: int,
               warmup: int = fx.DEFAULT_WARMUP) -> dict:
     """Провести исследование на данных хранилища истории `store` (market_data.history.HistoryStore)."""
     t_start = time.time()
-    source_policy.check(source, "research", market)     # Source Policy: исследование разрешено явно
+    pol = source_policy.get(source)
+    private = bool(pol is not None and pol.private_only)
+    # Source Policy: исследование разрешено явно; источник «только для владельца» — только личное исследование
+    source_policy.check(source, "private_research" if private else "research", market)
+    quote_asset = "USD" if private else "USDT"
     costs = costs or Costs()
     reg = registry or Registry()
     strat_list = [sx.get(n) for n in (strategies or list(sx.STRATEGIES))]
@@ -165,7 +169,7 @@ def run_study(store, *, symbols: list[str], tf: str, start_ms: int, end_ms: int,
     # 1. Данные
     datasets, feats, excluded = [], [], []
     for sym in [s.upper() for s in symbols]:
-        ok, why = eligibility.classify_symbol(sym)
+        ok, why = eligibility.classify_symbol(sym, quote_asset)
         if not ok:
             excluded.append({"symbol": sym, "reason": why})
             continue

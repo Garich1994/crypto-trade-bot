@@ -19,14 +19,15 @@ EXCLUDED_BASES = set(STABLECOINS) | set(_STABLE_BASES) | set(FIAT) | ASSET_TOKEN
 MIN_DAILY_QUOTE_VOLUME = 1_000_000.0
 
 
-def classify_symbol(symbol: str) -> tuple[bool, str]:
-    """(допущен, причина) — только по названию инструмента."""
+def classify_symbol(symbol: str, quote_asset: str = "USDT") -> tuple[bool, str]:
+    """(допущен, причина) — только по названию инструмента. Котируемый актив исследования один на всё исследование
+    (USDT для Binance; USD для личного режима на Gemini): USD ≠ USDT ≠ USDC — смешивать нельзя."""
     parts = split_symbol(symbol)
     if parts is None:
         return False, "не удалось определить базовый и котируемый актив"
     base, quote = parts
-    if quote != "USDT":
-        return False, f"котируемый актив {quote}: исследования ведутся в USDT-парах (USD ≠ USDT ≠ USDC)"
+    if quote != quote_asset:
+        return False, f"котируемый актив {quote}: исследование ведётся в {quote_asset}-парах (USD ≠ USDT ≠ USDC)"
     if base in EXCLUDED_BASES:
         return False, f"{base} — стейблкоин, фиат или токен актива"
     if any(base.endswith(m) and len(base) > len(m) for m in LEVERAGED_MARKERS):
