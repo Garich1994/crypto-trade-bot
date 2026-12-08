@@ -36,6 +36,7 @@ from corp.state import operational_states, visual_state
 from miniapp.security import ApiError, audit, client_ip, json_resp, require_perm
 
 _PAGE = Path(__file__).resolve().parent / "static" / "command_center.html"
+_INTEL_PAGE = Path(__file__).resolve().parent / "static" / "owner_intel.html"
 HEARTBEAT_S = float(os.environ.get("CORP_SSE_HEARTBEAT_S", 15))
 POLL_S = float(os.environ.get("CORP_SSE_POLL_S", 1.0))
 MAX_STREAM_S = float(os.environ.get("CORP_SSE_MAX_S", 1800))
@@ -323,6 +324,25 @@ async def api_agent_enabled(request: web.Request) -> web.Response:
     return json_resp({"ok": True, "agent_id": aid, "enabled": enabled})
 
 
+async def api_owner_intel(request: web.Request) -> web.Response:
+    """Owner Intelligence Center: только владелец (corp.read) и только в личном режиме (owner_display)."""
+    from corp import owner_intel
+    from market_data import rights
+    uid = require_perm(request, "corp.read")
+    try:
+        rights.require("owner_display")
+        q = await owner_intel.quotes(request.app, uid)
+        data = await asyncio.to_thread(owner_intel.build, _rt(request), uid, q)
+    except (PermissionError, rights.ModeDenied) as exc:
+        raise ApiError(403, f"Недоступно: {exc}"[:200], "forbidden") from None
+    audit("owner.intel", actor_id=uid, channel="web", target="intel", result="ok", ip=client_ip(request))
+    return json_resp({"ok": True, **data}, headers={"Cache-Control": "no-store, private"})   # не кэшировать нигде
+
+
+async def owner_intel_page(request: web.Request) -> web.StreamResponse:
+    return web.FileResponse(_INTEL_PAGE, headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
+
+
 async def command_center(request: web.Request) -> web.StreamResponse:
     return web.FileResponse(_PAGE, headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
@@ -377,5 +397,7 @@ def setup(app: web.Application, runtime=None) -> None:
     app.router.add_post("/api/corp/workflows/{wid}/cancel", api_cancel)
     app.router.add_post("/api/corp/agents/{aid}/enabled", api_agent_enabled)
     app.router.add_get("/owner/command", command_center)
+    app.router.add_get("/api/owner/intel", api_owner_intel)
+    app.router.add_get("/owner/intel", owner_intel_page)
     app.on_startup.append(_startup)
     app.on_cleanup.append(_cleanup)

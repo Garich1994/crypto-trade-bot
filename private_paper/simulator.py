@@ -383,6 +383,30 @@ class PrivatePaper:
                         "est_exit_fee": exit_fee})
         return {"positions": out, "total": total, "missing": missing}
 
+    def ledger(self, user_id: int, book: str) -> dict:
+        """Учёт без рыночных данных (для панели владельца): деньги, позиции по цене входа, комиссии, просадка
+        по последней оценке. Нереализованный результат здесь не считается — для него нужна живая котировка."""
+        self._guard(user_id, book)
+        with self._db() as con:
+            acc = self._account(con, book)
+            open_ = [dict(r) for r in con.execute("SELECT * FROM positions WHERE book=? AND status='open' "
+                                                  "ORDER BY opened_at", (book,))]
+            closed = [dict(r) for r in con.execute("SELECT * FROM positions WHERE book=? AND status='closed' "
+                                                   "ORDER BY closed_at DESC LIMIT 50", (book,))]
+            fees = con.execute("SELECT COALESCE(SUM(entry_fee),0)+COALESCE(SUM(exit_fee),0) FROM positions "
+                               "WHERE book=?", (book,)).fetchone()[0]
+            realized = con.execute("SELECT COALESCE(SUM(pnl_usd),0) FROM positions WHERE book=? AND status='closed'",
+                                   (book,)).fetchone()[0]
+            day = self._daily_realized(con, book, self._clock())
+        return {"book": book, "label": BOOKS[book], "capital_usd": float(acc["capital"]),
+                "cash_usd": round(float(acc["cash"]), 2), "realized_pnl_usd": round(float(realized), 2),
+                "today_realized_usd": round(day, 2), "fees_paid_usd": round(float(fees), 2),
+                "max_drawdown_pct": round(float(acc["max_drawdown"]) * 100, 3),
+                "open_positions": open_, "closed_recent": closed, "limits": asdict(self.limits),
+                "fee_model": asdict(self.fees),
+                "note": "Виртуальный счёт, реальных сделок нет. Открытые позиции — по цене входа; оценка по рынку "
+                        "требует живой котировки Gemini."}
+
     async def mark(self, user_id: int, book: str) -> dict:
         self._guard(user_id, book)
         un = await self._unrealized(user_id, book)

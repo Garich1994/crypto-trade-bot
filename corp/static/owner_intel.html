@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CryptoPilot · Owner Intelligence Center</title>
+<style>
+  body{margin:0;background:#0f1117;color:#e6e8ee;font:14px/1.45 system-ui,Segoe UI,Roboto,sans-serif}
+  main{max-width:1240px;margin:0 auto;padding:16px}
+  h1{font-size:20px;margin:0 0 4px} h2{font-size:16px;margin:24px 0 8px;color:#c9cfdb} h3{font-size:14px;margin:12px 0 6px;color:#c9cfdb}
+  .note{color:#8d96a8;font-size:12px} .bad{color:#f09aa4} .ok{color:#7fd3a3} .warn{color:#e8c26a}
+  table{width:100%;border-collapse:collapse;font-size:13px} th,td{padding:5px 7px;border-bottom:1px solid #222838;text-align:left;vertical-align:top}
+  th{color:#8d96a8;font-weight:500} .pill{display:inline-block;padding:1px 7px;border-radius:9px;background:#222838;font-size:12px}
+  .pill.ok,.pill.succeeded,.pill.on,.pill.confirmed_oos{background:#173b2a;color:#7fd3a3}
+  .pill.unavailable,.pill.failed,.pill.off,.pill.not_confirmed,.pill.disk_limit,.pill.stopped{background:#4a1d24;color:#f09aa4}
+  .pill.not_running,.pill.not_installed,.pill.no_data,.pill.insufficient_sample,.pill.insufficient_is,.pill.registered{background:#4a3c14;color:#e8c26a}
+  button{background:#26324a;color:#e6e8ee;border:1px solid #33405c;border-radius:6px;padding:4px 10px;cursor:pointer}
+  button:disabled{opacity:.4;cursor:default} .bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+  pre{white-space:pre-wrap;background:#151a24;padding:10px;border-radius:6px;font-size:12.5px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px}
+  .card{background:#151a24;border:1px solid #222838;border-radius:8px;padding:10px} .card b{font-size:18px;display:block}
+  nav a{color:#9db4e8;margin-right:12px;font-size:13px;text-decoration:none}
+  .charts{display:grid;grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:10px}
+  canvas{width:100%;height:220px;background:#151a24;border:1px solid #222838;border-radius:8px}
+  .banner{background:#2a2410;border:1px solid #4a3c14;color:#e8c26a;padding:8px 10px;border-radius:6px;font-size:12.5px;margin-top:8px}
+</style>
+</head>
+<body>
+<main>
+  <h1>Owner Intelligence Center</h1>
+  <div class="note">Личная панель владельца. Данные Gemini — только для личного использования. Это описание рынка,
+    исследований и виртуального счёта: не прогноз и не рекомендация. Реальных сделок, торговых ключей и Live Trading нет.</div>
+  <div id="disclaimer" class="banner">загрузка…</div>
+  <div class="bar" style="margin-top:10px">
+    <button id="review">Запустить обзор рынка (BTC/ETH/SOL)</button>
+    <button id="reload">Обновить</button>
+    <span id="msg" class="note"></span>
+  </div>
+  <nav style="margin-top:8px"><a href="/owner/command">← Command Center</a><a href="#s-q">котировки</a><a
+    href="#s-ch">графики</a><a href="#s-rep">отчёт</a><a href="#s-ag">агенты</a><a href="#s-paper">виртуальный счёт</a><a
+    href="#s-risk">риски</a><a href="#s-lab">исследования</a><a href="#s-fw">перспективные проверки</a><a
+    href="#s-src">источники</a><a href="#s-rights">права</a></nav>
+
+  <h2 id="s-q">Котировки (поток WebSocket Gemini)</h2><div id="quotes"></div>
+  <h2 id="s-ch">Графики: свечи 1h из личного хранилища</h2><div id="chartnote" class="note"></div>
+  <div class="charts" id="charts"></div>
+  <h2 id="s-rep">Последний отчёт рыночного отдела</h2><div id="report"></div>
+  <h2 id="s-ag">Работа агентов рыночного отдела</h2><div id="agents"></div><h3>Последние обзоры</h3><div id="wfs"></div>
+  <h2 id="s-paper">Виртуальный счёт (paper trading)</h2><div id="paper"></div>
+  <h2 id="s-risk">Риски и лимиты</h2><div id="risk"></div>
+  <h2 id="s-lab">Strategy Lab: история исследований и гипотезы</h2><div id="lab"></div>
+  <h2 id="s-fw">Перспективные проверки и сбор 24/7</h2><div id="collector"></div><div id="forward"></div>
+  <h2 id="s-src">Источники данных</h2><div id="sources"></div>
+  <h2 id="s-rights">Матрица прав использования данных</h2><div id="rights"></div>
+  <h2>Расходы</h2><div id="costs"></div>
+</main>
+<script>
+"use strict";
+const H = {"X-CP-Request": "1", "Content-Type": "application/json"};
+const $ = (s) => document.querySelector(s);
+function el(tag, attrs, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === null || v === undefined) continue;
+    if (k === "class") e.className = v; else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else e.setAttribute(k, v);
+  }
+  for (const k of kids) e.append(k instanceof Node ? k : document.createTextNode(k == null ? "—" : String(k)));
+  return e;
+}
+function table(cols, rows, empty) {
+  if (!rows || !rows.length) return el("div", {class: "note"}, empty || "нет записей");
+  const t = el("table", {}, el("tr", {}, ...cols.map((c) => el("th", {}, c[0]))));
+  for (const r of rows) t.append(el("tr", {}, ...cols.map((c) => el("td", {}, c[1](r)))));
+  return t;
+}
+const pill = (t) => el("span", {class: "pill " + t}, t);
+const ts = (x) => { if (!x) return "—"; const ms = x < 1e12 ? x * 1000 : x;
+  return new Date(ms).toISOString().replace("T", " ").slice(0, 16) + "Z"; };
+const num = (x, d) => (x == null || Number.isNaN(x) ? "—" : Number(x).toLocaleString("ru-RU", {maximumFractionDigits: d == null ? 2 : d}));
+const usd = (x) => (x == null ? "—" : "$" + num(x, 2));
+const card = (title, value, note) => el("div", {class: "card"}, el("span", {class: "note"}, title), el("b", {}, value),
+                                        note ? el("span", {class: "note"}, note) : "");
+const unavailable = (b) => b && b.status && b.status !== "ok" ? el("div", {class: "note"}, pill(b.status), " ", b.reason || "") : null;
+async function api(path, opts) {
+  const r = await fetch(path, {credentials: "same-origin", cache: "no-store", ...(opts || {})});
+  const j = await r.json().catch(() => ({ok: false, error: "некорректный ответ"}));
+  if (r.status === 401) throw new Error("Нужен вход: откройте главную страницу и войдите через Telegram.");
+  if (r.status === 403) throw new Error("Страница доступна только владельцу.");
+  if (!j.ok) throw new Error(j.error || ("ошибка " + r.status));
+  return j;
+}
+function msg(t, bad) { const m = $("#msg"); m.textContent = t || ""; m.className = bad ? "bad" : "note"; }
+
+// Свечной график на canvas (без внешних библиотек и без загрузки сторонних файлов).
+function drawCandles(canvas, rows, title) {
+  const dpr = window.devicePixelRatio || 1, W = canvas.clientWidth, Hh = canvas.clientHeight;
+  canvas.width = W * dpr; canvas.height = Hh * dpr;
+  const g = canvas.getContext("2d"); g.scale(dpr, dpr); g.clearRect(0, 0, W, Hh);
+  const padL = 8, padR = 64, padT = 22, padB = 18;
+  g.fillStyle = "#c9cfdb"; g.font = "12px system-ui"; g.fillText(title, padL, 14);
+  if (!rows.length) { g.fillStyle = "#8d96a8"; g.fillText("нет свечей", padL, 40); return; }
+  let lo = Infinity, hi = -Infinity;
+  for (const r of rows) { lo = Math.min(lo, r[3]); hi = Math.max(hi, r[2]); }
+  const span = hi - lo || 1, cw = (W - padL - padR) / rows.length;
+  const y = (v) => padT + (hi - v) / span * (Hh - padT - padB);
+  g.strokeStyle = "#222838"; g.fillStyle = "#8d96a8"; g.font = "11px system-ui";
+  for (let i = 0; i <= 4; i++) {
+    const v = lo + span * i / 4, yy = y(v);
+    g.beginPath(); g.moveTo(padL, yy); g.lineTo(W - padR, yy); g.stroke();
+    g.fillText(num(v, v > 100 ? 0 : 3), W - padR + 4, yy + 4);
+  }
+  rows.forEach((r, i) => {
+    const [, o, h, l, c] = r, x = padL + i * cw + cw / 2, up = c >= o;
+    g.strokeStyle = g.fillStyle = up ? "#5fbf8f" : "#e07a86";
+    g.beginPath(); g.moveTo(x, y(h)); g.lineTo(x, y(l)); g.stroke();
+    const top = y(Math.max(o, c)), bh = Math.max(1, Math.abs(y(o) - y(c)));
+    g.fillRect(x - Math.max(1, cw * 0.35), top, Math.max(1, cw * 0.7), bh);
+  });
+  g.fillStyle = "#8d96a8";
+  g.fillText(ts(rows[0][0]), padL, Hh - 4);
+  const last = ts(rows[rows.length - 1][0]); g.fillText(last, W - padR - g.measureText(last).width, Hh - 4);
+}
+
+function renderQuotes(q) {
+  const u = unavailable(q); if (u) return $("#quotes").replaceChildren(u);
+  const rows = Object.entries(q.quotes || {}).map(([s, v]) => ({s, ...v}));
+  $("#quotes").replaceChildren(table([["инструмент", (r) => r.s], ["bid", (r) => r.status ? pill(r.status) : num(r.bid, 4)],
+    ["ask", (r) => num(r.ask, 4)], ["середина", (r) => num(r.price, 4)], ["возраст, с", (r) => num(r.age_sec, 1)],
+    ["примечание", (r) => r.reason || r.label || ""]], rows));
+}
+function renderCharts(c) {
+  const box = $("#charts"); box.replaceChildren();
+  const u = unavailable(c); if (u) { $("#chartnote").replaceChildren(u); return; }
+  $("#chartnote").textContent = `Источник: ${c.source}, таймфрейм ${c.tf}, только закрытые свечи (последние ${CHART_BARS}).`;
+  for (const [s, rows] of Object.entries(c.series || {})) {
+    const cv = el("canvas", {}); box.append(cv); drawCandles(cv, rows, s + " · 1h");
+  }
+}
+const CHART_BARS = 240;
+function renderReport(r) {
+  if (!r) return $("#report").replaceChildren(el("div", {class: "note"}, "Обзоров рынка ещё не было. Нажмите «Запустить обзор рынка»."));
+  const u = unavailable(r); if (u) return $("#report").replaceChildren(u);
+  $("#report").replaceChildren(el("div", {class: "note"}, `${r.workflow_id} · ${ts(r.finished_ms)} · проверка: ${r.verdict || "—"}`),
+    el("pre", {}, r.text || "текст отчёта отсутствует"));
+}
+function renderPaper(p) {
+  const u = unavailable(p); if (u) return $("#paper").replaceChildren(u);
+  const box = $("#paper"); box.replaceChildren();
+  for (const b of ["main", "experimental"]) {
+    const x = p[b]; if (!x) continue;
+    box.append(el("h3", {}, x.label),
+      el("div", {class: "grid"}, card("капитал", usd(x.capital_usd)), card("свободные средства", usd(x.cash_usd)),
+        card("реализованный результат", usd(x.realized_pnl_usd), "сегодня " + usd(x.today_realized_usd)),
+        card("уплачено комиссий", usd(x.fees_paid_usd), `taker ${num(x.fee_model.taker * 100)}% · maker ${num(x.fee_model.maker * 100)}%`),
+        card("макс. просадка", num(x.max_drawdown_pct, 3) + "%"), card("открыто позиций", x.open_positions.length,
+          "лимит " + x.limits.max_open)),
+      el("div", {class: "note"}, x.note),
+      table([["позиция", (r) => r.position_id], ["стратегия", (r) => r.strategy + " v" + r.version], ["инструмент", (r) => r.symbol],
+        ["кол-во", (r) => num(r.qty, 6)], ["цена входа", (r) => num(r.entry_price, 4)], ["стоимость", (r) => usd(r.cost_usd)],
+        ["комиссия", (r) => usd(r.entry_fee)], ["открыта", (r) => ts(r.opened_at)]], x.open_positions, "открытых позиций нет"),
+      el("h3", {}, "Закрытые (последние)"),
+      table([["позиция", (r) => r.position_id], ["инструмент", (r) => r.symbol], ["вход", (r) => num(r.entry_price, 4)],
+        ["выход", (r) => num(r.exit_price, 4)], ["результат", (r) => usd(r.pnl_usd)], ["закрыта", (r) => ts(r.closed_at)],
+        ["причина", (r) => r.reason || ""]], x.closed_recent, "закрытых позиций нет"));
+  }
+}
+function renderRisk(rep, paper) {
+  const box = $("#risk"); box.replaceChildren();
+  const lim = paper && paper.main && paper.main.limits;
+  if (lim) box.append(el("div", {class: "grid"}, card("капитал (вирт.)", usd(lim.capital_usd)), card("дневной убыток ≤", usd(lim.daily_loss_usd)),
+    card("позиция ≤", usd(lim.max_position_usd)), card("открытых позиций ≤", lim.max_open), card("возраст котировки ≤", lim.max_quote_age_sec + " с")));
+  const risk = rep && rep.risk;
+  if (!risk) { box.append(el("div", {class: "note"}, "оценка рисков появится после обзора рынка")); return; }
+  box.append(table([["инструмент", (r) => r.s], ["статус", (r) => pill(r.status)], ["ATR 1h, %", (r) => num(r.atr_pct_1h, 3)],
+    ["годовая волатильность", (r) => r.realized_vol_annual == null ? "—" : num(r.realized_vol_annual * 100, 1) + "%"],
+    ["издержки круга, %", (r) => num(r.round_trip_cost_pct, 3)], ["издержки / ATR", (r) => num(r.cost_in_atr, 2)],
+    ["потеря на 1 ATR при макс. позиции", (r) => usd(r.loss_at_1atr_on_max_position_usd)]],
+    Object.entries(risk.per_symbol || {}).map(([s, v]) => ({s, ...v}))),
+    el("ul", {}, ...(risk.notes || []).map((n) => el("li", {class: "note"}, n))));
+}
+function renderLab(l) {
+  const u = unavailable(l); if (u) return $("#lab").replaceChildren(u);
+  const s = l.summary || {}, by = s.by_status || {};
+  $("#lab").replaceChildren(
+    el("div", {class: "grid"}, card("проверено вне выборки", s.tested_oos ?? 0), card("подтверждено", s.confirmed_oos ?? 0),
+      card("доля отклонённых", s.rejected_share == null ? "—" : num(s.rejected_share * 100, 1) + "%"),
+      card("активные гипотезы", (l.active || []).length)),
+    el("div", {class: "note"}, "По статусам: " + (Object.entries(by).map(([k, v]) => `${k}: ${v}`).join(", ") || "нет")),
+    el("h3", {}, "История исследований"),
+    table([["исследование", (r) => r.study_id], ["название", (r) => r.title], ["tf", (r) => r.tf],
+      ["инструменты", (r) => r.symbols], ["дата", (r) => ts(r.created_at)]], l.studies, "исследований нет"),
+    el("h3", {}, "Активные гипотезы (зарегистрированы, ждут проверки)"),
+    table([["гипотеза", (r) => r.hypothesis_id], ["стратегия", (r) => r.strategy + " v" + r.strategy_version], ["статус", (r) => pill(r.status)]], l.active, "нет"),
+    el("h3", {}, "Подтверждённые вне выборки"),
+    table([["гипотеза", (r) => r.hypothesis_id], ["стратегия", (r) => r.strategy + " v" + r.strategy_version]], l.confirmed, "нет — подтверждённых стратегий нет"),
+    el("h3", {}, "Отклонённые стратегии"), el("div", {class: "note"}, l.note || ""),
+    table([["гипотеза", (r) => r.hypothesis_id], ["стратегия", (r) => r.strategy + " v" + r.strategy_version],
+      ["статус", (r) => pill(r.status)], ["исследование", (r) => r.study_id], ["дата", (r) => ts(r.created_at)]], l.rejected, "нет"));
+}
+function renderForward(f, c) {
+  const series = Object.entries((c && c.series) || {}).map(([k, v]) => ({k, ...v}));
+  const head = c && c.status ? el("div", {class: "note"}, "сборщик: ", pill(c.status), " ", c.reason || "",
+    c.last_success ? " · последний успешный проход " + ts(c.last_success) : "",
+    c.consecutive_failures ? " · сбоев подряд " + c.consecutive_failures : "") : null;
+  $("#collector").replaceChildren(...[head, series.length ? table([["ряд", (r) => r.k],
+    ["состояние", (r) => r.error ? pill("failed") : pill("ok")], ["начало сбора", (r) => ts(r.collection_started_at)],
+    ["ожидалось за 48ч", (r) => r.expected_48h ?? "—"], ["пропущено", (r) => r.missing_48h ?? "—"],
+    ["ошибка", (r) => r.error || ""]], series) : null].filter(Boolean));
+  const u = unavailable(f); if (u) return $("#forward").replaceChildren(u);
+  $("#forward").replaceChildren(el("div", {class: "note"}, f.note),
+    table([["протокол", (r) => String(r.protocol).slice(0, 12)], ["название", (r) => r.title], ["источник", (r) => r.source],
+      ["зарегистрирован", (r) => ts(r.registered_at)], ["начало", (r) => ts(r.start_ms)], ["мин. дней / сделок", (r) => `${r.min_days} / ${r.min_trades}`]],
+      f.protocols, "зарегистрированных перспективных проверок нет"));
+}
+function renderSources(src, rights) {
+  $("#sources").replaceChildren(table([["источник", (r) => r.source], ["статус", (r) => pill(r.status)],
+    ["только личный режим", (r) => (r.private_only ? "да" : "нет")],
+    ["разрешено сейчас", (r) => Object.entries(r.effective || {}).filter(([, v]) => v).map(([k]) => k).join(", ") || "ничего"]], src));
+  $("#rights").replaceChildren(table([["режим", (r) => r.title || r.mode], ["состояние", (r) => pill(r.status === "ON" ? "on" : "off")],
+    ["основание", (r) => r.basis], ["что нужно для включения", (r) => r.needed || "—"]], rights || []));
+}
+
+async function refresh() {
+  try {
+    const d = await api("/api/owner/intel");
+    $("#disclaimer").textContent = d.disclaimer;
+    renderQuotes(d.quotes); renderCharts(d.charts); renderReport(d.market_report);
+    $("#agents").replaceChildren(table([["сотрудник", (r) => r.display_name], ["отдел", (r) => r.department_name],
+      ["статус", (r) => pill(r.operational_status)], ["включён", (r) => (r.enabled ? "да" : "нет")]], d.agents));
+    $("#wfs").replaceChildren(table([["workflow", (r) => r.workflow_id], ["статус", (r) => pill(r.status)],
+      ["создан", (r) => ts(r.created_ms)], ["завершён", (r) => ts(r.finished_ms)]], d.workflows, "обзоров ещё не было"));
+    renderPaper(d.paper); renderRisk(d.market_report, d.paper); renderLab(d.lab); renderForward(d.forward, d.collector);
+    renderSources(d.sources, d.rights);
+    $("#costs").replaceChildren(card("расходы", usd(d.costs.usd), d.costs.note));
+    msg("обновлено " + new Date().toLocaleTimeString("ru-RU"));
+  } catch (e) { msg(e.message, true); $("#disclaimer").textContent = e.message; }
+}
+$("#reload").addEventListener("click", refresh);
+$("#review").addEventListener("click", async () => {
+  $("#review").disabled = true;
+  try {
+    const j = await api("/api/corp/research", {method: "POST", headers: {...H, "X-Idempotency-Key": "mr-" + Date.now()},
+                                               body: JSON.stringify({kind: "market_review"})});
+    msg("обзор поставлен в очередь: " + j.workflow_id); setTimeout(refresh, 4000);
+  } catch (e) { msg(e.message, true); }
+  finally { setTimeout(() => { $("#review").disabled = false; }, 5000); }
+});
+refresh();
+</script>
+</body>
+</html>
