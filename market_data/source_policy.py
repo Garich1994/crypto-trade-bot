@@ -29,8 +29,40 @@ from dataclasses import dataclass, field
 
 from market_data.errors import MarketDataError
 
-PURPOSES = ("collect", "store", "research", "display", "reference", "diagnostic")
+#: Личные виды использования (только владелец, никаких третьих лиц) — разрешаются по отдельности и действуют
+#: ТОЛЬКО внутри `owner_scope(user_id)`, где user_id проверен по OWNER_TELEGRAM_IDS:
+#: - private_research  — личные исследования и автоматизированная аналитика владельца (Private Research,
+#:                       Private Trading Intelligence); результаты не показываются другим пользователям;
+#: - private_store     — хранение истории для личных исследований владельца;
+#: - private_reference — эталонная цена ЛИЧНОЙ виртуальной торговли владельца (Private Paper Trading).
+#: Коммерческие режимы (Commercial Analytics, Commercial Data Distribution) — это research/display/reference
+#: выше; личное разрешение их НЕ даёт. Proprietary Trading (реальные сделки) платформа не выполняет.
+PRIVATE_PURPOSES = ("private_research", "private_store", "private_reference")
+PURPOSES = ("collect", "store", "research", "display", "reference", "diagnostic") + PRIVATE_PURPOSES
 _PURPOSE: contextvars.ContextVar[str] = contextvars.ContextVar("mde_purpose", default="collect")
+_OWNER: contextvars.ContextVar[int | None] = contextvars.ContextVar("mde_owner_scope", default=None)
+
+
+def in_owner_scope() -> bool:
+    return _OWNER.get() is not None
+
+
+@contextlib.contextmanager
+def owner_scope(user_id: int):
+    """Личный режим владельца. user_id должен быть проверенным id из OWNER_TELEGRAM_IDS (иначе отказ).
+    Вне этого контекста личные виды использования и источники «только для владельца» запрещены."""
+    from core import roles
+    try:
+        uid = int(user_id)
+    except (TypeError, ValueError):
+        uid = None
+    if uid is None or uid not in roles.owner_ids():
+        raise PolicyDenied("личный режим доступен только владельцу (OWNER_TELEGRAM_IDS)")
+    tok = _OWNER.set(uid)
+    try:
+        yield uid
+    finally:
+        _OWNER.reset(tok)
 
 
 def current_purpose() -> str:
@@ -67,12 +99,15 @@ class SourcePolicy:
     reviewed: str = ""                            # дата проверки условий (UTC)
     decided_by: str = ""                          # кем принято решение
     notes: tuple = field(default_factory=tuple)   # ограничения и оговорки
+    #: Источник «только для владельца»: ЛЮБОЕ использование (включая сбор) — только внутри owner_scope,
+    #: и разрешены только личные виды использования и diagnostic.
+    private_only: bool = False
 
     def to_dict(self) -> dict:
         return {"source": self.source, "status": self.status, "permissions": sorted(self.permissions),
                 "markets": sorted(self.markets), "hosts": list(self.hosts), "basis": self.basis,
                 "terms": list(self.terms), "reviewed": self.reviewed, "decided_by": self.decided_by,
-                "notes": list(self.notes)}
+                "notes": list(self.notes), "private_only": self.private_only}
 
 
 #: Политика по умолчанию. Значения заполнены по результатам проверки условий (см. docs/DATA_SOURCES.md §0).
@@ -86,6 +121,8 @@ def register(p: SourcePolicy) -> None:
         raise ValueError(f"неизвестные виды использования {set(p.permissions) - set(PURPOSES)}")
     if p.status != "approved" and set(p.permissions) - {"diagnostic"}:
         raise ValueError(f"{p.source}: при статусе {p.status} допустима только diagnostic")
+    if p.private_only and set(p.permissions) & {"store", "research", "display", "reference"}:
+        raise ValueError(f"{p.source}: источник только для владельца не может иметь коммерческих разрешений")
     POLICIES[p.source] = p
 
 
@@ -168,6 +205,71 @@ register(SourcePolicy(
     notes=("запрос разрешения у marketdata@kraken.com — решение владельца",),
 ))
 
+#: RPC-доступ к публичным блокчейнам (Market Data Acquisition, 2026-12-08). PublicNode Terms (без даты на странице,
+#: прочитаны 2026-12-08): «access the Endpoints by automated means, including scripts, bots, indexers and AI agents,
+#: for development and production purposes»; «Blockchain data returned by the Endpoints is not Service Content.
+#: You may use it in your own applications and services, including displaying it to your users», запрещена только
+#: перепродажа доступа или самих данных отдельным продуктом. Лимиты не опубликованы и могут меняться без
+#: уведомления; архивные запросы (глубже ~10 000 блоков Ethereum) требуют ключа Allnodes.
+PUBLICNODE_TERMS = "https://www.publicnode.com/terms"
+PUBLICNODE_HOSTS = ("https://ethereum-rpc.publicnode.com", "https://arbitrum-one-rpc.publicnode.com")
+_MDA_REVIEWED = "2026-12-08"
+
+register(SourcePolicy(
+    source="gemini", status="approved", private_only=True,
+    permissions=frozenset({"collect", "diagnostic", "private_research", "private_store", "private_reference"}),
+    markets=frozenset({"spot"}), hosts=("https://api.gemini.com", "wss://ws.gemini.com"),
+    basis=("Gemini Market Data Agreement (действующая версия, прочитана 2026-12-08): лицензия «receive, download, "
+           "store, and copy Gemini Market Data only for your Permitted Use»; Permitted Use — «(i) personal and/or "
+           "internal use; (ii) general informational purposes; or (iii) analysis of prices and markets». Запрещено: "
+           "финансовые продукты, «financial benchmark, reference rate, or index», распространение кому-либо. API "
+           "Agreement (12.10.2025): рыночные данные без ключа, «royalty-free limited license», до 120 запросов/мин. "
+           "Поэтому — только личный режим владельца: исследования, хранение, эталон ЛИЧНОЙ виртуальной торговли "
+           "(виртуальные сделки владельца — не финансовый продукт и не публикуемый эталон). Показ другим "
+           "пользователям и коммерческое использование — только после письменного ответа bizdev@gemini.com."),
+    terms=("https://www.gemini.com/legal/market-data-agreement", "https://www.gemini.com/legal/api-agreement",
+           "https://developer.gemini.com/websocket/streams"),
+    reviewed=_MDA_REVIEWED, decided_by="Market Data Acquisition: условия прочитаны, личный режим",
+    notes=("рынки в USD (BTCUSD, ETHUSD, SOLUSD): USD ≠ USDT — эталон USDT-пар из Gemini не подставляется",
+           "история API: 1m ≈ сутки, 1h ≈ 60 дней, 1d ≈ год; глубже — копится сбором вперёд (хранение разрешено)",
+           "ликвидность ниже крупнейших бирж (≈ 12 сделок/мин по BTC и ETH в замере) — эталон, а не оценка объёма",
+           "API Use Form на сайте Gemini — по желанию владельца (просьба, а не условие)"),
+))
+register(SourcePolicy(
+    source="chainlink", status="approved", private_only=True,
+    permissions=frozenset({"collect", "diagnostic", "private_research", "private_store", "private_reference"}),
+    markets=frozenset({"oracle"}), hosts=PUBLICNODE_HOSTS,
+    basis=("Chainlink Data Feeds (агрегированная цена оракула в USD), чтение публичных контрактов-прокси через RPC. "
+           "Chainlink Terms of Service v6.0 (действуют с 18.08.2026): ограниченная лицензия «access and use… in "
+           "accordance with their intended uses and using their designated public interfaces»; запрещено «resell, "
+           "lease, lend, share, distribute or otherwise permit any third party to use». Поэтому — ТОЛЬКО личный режим "
+           "владельца (никаких третьих лиц): исследования, хранение, эталон личной виртуальной торговли. Показ "
+           "пользователям и коммерческое использование — только после письменного ответа legal@chain.link. "
+           "Документация Chainlink сама описывает выгрузку истории раундов вне блокчейна (getRoundData)."),
+    terms=("https://vault.pactsafe.io/s/e8308c3d-97af-4f76-8e65-6072d90342ea/legal.html",
+           "https://docs.chain.link/data-feeds", PUBLICNODE_TERMS),
+    reviewed=_MDA_REVIEWED, decided_by="Market Data Acquisition: условия прочитаны, личный режим",
+    notes=("цена оракула — агрегат многих рынков, НЕ исполнимая котировка конкретной биржи",
+           "Arbitrum ETH/USD, BTC/USD: отклонение 0.05 %, heartbeat 1755 с; Ethereum: 0.5 %, 3600 с",
+           "«intended uses» в условиях не определены — консервативно только личное использование"),
+))
+register(SourcePolicy(
+    source="uniswap_v3", status="approved",
+    permissions=frozenset({"collect", "store", "research", "diagnostic",
+                           "private_research", "private_store", "private_reference"}),
+    markets=frozenset({"dex"}), hosts=PUBLICNODE_HOSTS,
+    basis=("Собственные данные из публичного блокчейна: события Swap и состояние пулов Uniswap v3 (факты реестра; "
+           "лицензионного слоя Uniswap на чтение событий нет), доступ через PublicNode, условия которого прямо "
+           "разрешают автоматизированное использование в продакшене и показ пользователям. Свечи, объёмы и "
+           "ликвидность строит CryptoPilot. Показ пользователям (display) технически и по условиям допустим, "
+           "но включается только решением владельца с пометкой «цена DEX, USDC»."),
+    terms=(PUBLICNODE_TERMS, "https://github.com/Uniswap/v3-core"),
+    reviewed=_MDA_REVIEWED, decided_by="Market Data Acquisition: условия прочитаны",
+    notes=("цена DEX в USDC/WETH — НЕ котировка централизованной биржи и не USD; эталоном исполнения CEX не является",
+           "пулы подвержены wash-trading и MEV: для анализа — только ликвидные пулы, с проверкой качества",
+           "перепродажа сырых логов как отдельного продукта запрещена условиями PublicNode"),
+))
+
 
 def _denied_by_env() -> set[tuple[str, str]]:
     raw = os.environ.get("MDE_POLICY_DENY", "")
@@ -198,6 +300,10 @@ def decision(source: str, purpose: str, market: str | None = None, host: str | N
         return False, f"{src}: {purpose} запрещено MDE_POLICY_DENY"
     if p.status != "approved" and purpose != "diagnostic":
         return False, f"{src}: статус «{p.status}» — {purpose} не разрешено (см. Source Policy)"
+    if purpose in PRIVATE_PURPOSES and not in_owner_scope():
+        return False, f"{src}: {purpose} — личный режим, только в контексте владельца"
+    if p.private_only and not in_owner_scope():
+        return False, f"{src}: источник только для личного режима владельца"
     if purpose not in p.permissions:
         return False, f"{src}: «{purpose}» не разрешено политикой"
     if market is not None and market not in p.markets:
