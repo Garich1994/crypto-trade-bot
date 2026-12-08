@@ -5,6 +5,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace as NS
 from unittest import mock
 
 from brokers.mt5 import activation as A
@@ -42,17 +43,22 @@ class Base(unittest.TestCase):
     def env(self):
         return {"MT5_DEMO_EXECUTION": "1", "MT5_DEMO_ALLOWED_LOGIN": str(self.login)}
 
-    def activate(self, tail="986", word="ДА"):
-        return A.activate_experimental(self.c, self.store, self.reg, self.dir, typed_tail=tail, typed_word=word,
+    def activate(self, login=None, word="ДА"):
+        login = str(self.login) if login is None else login
+        return A.activate_experimental(self.c, self.store, self.reg, self.dir, typed_login=login, typed_word=word,
                                        env={}, killswitch=self.ks, clock=lambda: self.f.now)
+
+    def techtest(self, **kw):
+        return techtest.run(self.c, self.dir / "tech", symbol="AUDUSD", env=self.env(), clock=lambda: self.f.now,
+                            sleep=lambda s: None, **kw)
 
 
 class TechTest(Base):
     def test_all_mechanics_pass_and_nothing_left_open(self):
-        r = techtest.run(self.c, self.dir / "tech", symbol="AUDUSD", env=self.env(), clock=lambda: self.f.now)
+        r = self.techtest()
         self.assertTrue(r["passed"], r)
         self.assertEqual([x["check"] for x in r["checks"]],
-                         ["open_with_stops", "duplicate_blocked", "restart_recovery", "close_reconciled",
+                         ["preflight", "open_with_stops", "duplicate_blocked", "restart_recovery", "close_reconciled",
                           "emergency_stop", "no_leftovers"])
         self.assertEqual(self.f.positions, [])
         opens = [s for s in self.f.sent if not s.get("position")]
@@ -66,7 +72,7 @@ class TechTest(Base):
         def no_stops(req):                                              # брокер «теряет» SL/TP
             return orig({**req, "sl": 0.0, "tp": 0.0})
         self.f.order_send = no_stops
-        r = techtest.run(self.c, self.dir / "tech", symbol="AUDUSD", env=self.env(), clock=lambda: self.f.now)
+        r = self.techtest()
         self.assertFalse(r["passed"])
         self.assertEqual(r["failed_at"], "open_with_stops")
         self.assertEqual(self.f.positions, [])
@@ -88,10 +94,14 @@ class Activation(Base):
         self.assertNotIn(str(self.login), saved)                         # полный номер в отчёт не пишется
         A.deactivate(self.store)
         self.assertNotIn("MT5_DEMO_EXECUTION", A.executor_env(self.store, {"MT5_DEMO_EXECUTION": "1"}))
+        self.f.acc["login"] = 7111986                                    # другой счёт с тем же окончанием
+        with self.assertRaises(A.ActivationRefused):
+            self.activate(login="7111986")                              # смена счёта — только reset-account
 
     def test_wrong_confirmation_or_stop_or_nothing_eligible_refused(self):
-        with self.assertRaises(A.ActivationRefused):
-            self.activate(tail="903")
+        for bad in ("986", "1234986", "7000903", "70009860", ""):          # только полный номер подключённого счёта
+            with self.assertRaises(A.ActivationRefused):
+                self.activate(login=bad)
         with self.assertRaises(A.ActivationRefused):
             self.activate(word="да, наверное")
         self.ks.engage("тест", by="owner")
@@ -110,6 +120,75 @@ class Activation(Base):
         self.assertEqual((self.store.admissions(), self.store.setting("execution", "off")), ([], "off"))
 
 
+class Failures(Base):
+    """Потеря ответа брокера, частичное исполнение, невозможность закрыть, остатки после аварийного завершения."""
+
+    def wrap_send(self, fn):
+        orig = self.f.order_send
+        self.f.order_send = lambda req: fn(orig, req)
+
+    def test_lost_reply_is_never_success_and_position_is_closed(self):
+        n = {"i": 0}
+
+        def lose_first(orig, req):
+            n["i"] += 1
+            if n["i"] == 1:
+                self.f.drop_reply = True
+                try:
+                    return orig(req)
+                finally:
+                    self.f.drop_reply = False
+            return orig(req)
+        self.wrap_send(lose_first)
+        r = self.techtest()
+        self.assertFalse(r["passed"])
+        self.assertEqual(r["failed_at"], "LOST_REPLY")                  # позиция нашлась сверкой — всё равно не успех
+        self.assertTrue(r["cleanup"]["clean"])
+        self.assertEqual(self.f.positions, [])
+
+    def test_partial_fill_fails_and_is_closed(self):
+        self.f.partial_volume = 0.005
+        r = self.techtest()
+        self.assertFalse(r["passed"])
+        self.assertEqual(r["failed_at"], "PARTIAL_FILL")
+        self.assertEqual(self.f.positions, [])
+
+    def test_close_failure_reported_then_next_run_cleans_first(self):
+        def refuse_close(orig, req):
+            if req.get("position"):
+                return NS(retcode=10006, order=0, deal=0, price=req["price"], volume=req["volume"], comment="Reject")
+            return orig(req)
+        orig = self.f.order_send
+        self.wrap_send(refuse_close)
+        r = self.techtest()
+        self.assertFalse(r["passed"])
+        self.assertEqual(r["failed_at"], "CLOSE_FAILED")
+        self.assertIn("SL и TP", r["leftovers_note"])
+        self.assertEqual(len(self.f.positions), 1)
+        p = self.f.positions[0]
+        self.assertTrue(p.sl and p.tp)                                    # риск ограничен стопом у брокера
+        self.f.order_send = orig                                          # связь восстановилась
+        self.f.now += 60
+        r = self.techtest()
+        self.assertEqual(r["checks"][0]["check"], "preflight")
+        self.assertEqual(len(r["checks"][0]["detail"]["closed"]), 1)
+        self.assertTrue(r["passed"], r)
+        self.assertEqual(self.f.positions, [])
+
+    def test_crash_leftover_closed_by_cleanup_command(self):
+        from brokers.mt5.demo_engine import Decision, Ledger, MT5DemoEngine
+        d = self.dir / "tech"
+        d.mkdir()
+        lg = Ledger(d / "tech_exec.db", clock=lambda: self.f.now)
+        eng = MT5DemoEngine(self.c, lg, KillSwitch(d / "k.json"), env=self.env())
+        eng.open(Decision("tech_exec:AUDUSD:1:1", "AUDUSD", "buy", 0.01, 0.647, 0.6555, "tech_exec", "тест"))
+        lg.close()                                                        # процесс «упал», позиция осталась
+        self.assertEqual(len(self.f.positions), 1)
+        r = techtest.cleanup(self.c, d, env=self.env(), clock=lambda: self.f.now, sleep=lambda s: None)
+        self.assertTrue(r["clean"])
+        self.assertEqual(self.f.positions, [])
+
+
 class Account903(Base):
     login = 5555903
 
@@ -118,7 +197,7 @@ class Account903(Base):
         self.assertFalse(chk["ok"])
         self.assertIn("запрещено владельцем", chk["problems"][0])
         with self.assertRaises(A.ActivationRefused):
-            self.activate(tail="903")
+            self.activate(login=str(self.login))
         self.assertEqual(self.f.sent, [])
 
 

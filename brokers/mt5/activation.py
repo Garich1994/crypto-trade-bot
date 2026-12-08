@@ -55,22 +55,38 @@ def executor_env(store: D.DeskStore, env: dict) -> dict:
     return e
 
 
-def activate_experimental(client, store: D.DeskStore, registry, data_dir: str | Path, *, typed_tail: str,
+def check_full_login(client, store: D.DeskStore, typed_login: str) -> str:
+    """Полный номер счёта, введённый владельцем, = номер подключённого терминала; оканчивается на 986; совпадает с
+    ранее разрешённым (если был). Полный номер хранится только в личной базе отдела на этом компьютере."""
+    typed = (typed_login or "").strip()
+    if not typed.isdigit():
+        raise ActivationRefused("введите полный номер демо-счёта цифрами")
+    if typed[-3:] in FORBIDDEN_TAILS or not typed.endswith(OWNER_TAIL):
+        raise ActivationRefused(f"разрешён только демо-счёт с окончанием {OWNER_TAIL}")
+    live = str(getattr(client.mt5.account_info(), "login", "") or "")
+    if live != typed:
+        raise ActivationRefused("введённый номер не совпадает с номером счёта, к которому подключён терминал")
+    prev = store.setting("allowed_login")
+    if prev and prev != typed:
+        raise ActivationRefused("ранее разрешён другой счёт — смена счёта только отдельным решением владельца "
+                                "(reset-account)")
+    return typed
+
+
+def activate_experimental(client, store: D.DeskStore, registry, data_dir: str | Path, *, typed_login: str,
                           typed_word: str, env: dict, killswitch, symbol: str = "AUDUSD", forward_stats=None,
                           clock=time.time) -> dict:
     acc = account_check(client)
     if not acc["ok"]:
         raise ActivationRefused("; ".join(acc["problems"]))
-    if typed_tail.strip() != acc["tail"] or typed_word.strip().upper() != CONFIRM_WORD:
-        raise ActivationRefused("подтверждение владельца не совпало (окончание номера счёта и слово ДА)")
+    if typed_word.strip().upper() != CONFIRM_WORD:
+        raise ActivationRefused("подтверждение владельца не получено (слово ДА)")
+    login = check_full_login(client, store, typed_login)
     if killswitch.engaged:
         raise ActivationRefused("включена аварийная остановка отдела — сначала снимите её (release-stop)")
     elig = [c for c in D.candidates(registry, forward_stats=forward_stats) if c["eligible"]["experimental"]]
     if not elig:
         raise ActivationRefused("нет гипотез, проходящих условия режима experimental — включать нечего")
-    login = str(getattr(client.mt5.account_info(), "login", "") or "")
-    if not login.endswith(OWNER_TAIL):
-        raise ActivationRefused("номер счёта не подтвердился при повторном чтении")
     t_env = {**env, "MT5_DEMO_EXECUTION": "1", "MT5_DEMO_ALLOWED_LOGIN": login}
     res = techtest.run(client, Path(data_dir) / "tech_exec", symbol=symbol, env=t_env, clock=clock)
     out = {"account": {k: acc[k] for k in ("tail", "server", "mode", "currency")}, "techtest": res,
@@ -91,3 +107,9 @@ def activate_experimental(client, store: D.DeskStore, registry, data_dir: str | 
 
 def deactivate(store: D.DeskStore) -> None:
     store.set_setting("execution", "off", actor="owner")
+
+
+def reset_account(store: D.DeskStore) -> None:
+    """Смена разрешённого счёта — отдельное решение владельца: исполнение выключается, номер забывается."""
+    store.set_setting("execution", "off", actor="owner")
+    store.set_setting("allowed_login", "", actor="owner")
