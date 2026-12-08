@@ -27,7 +27,7 @@
 | `intelligence.regime_analyst` | Аналитик режима рынка | Market Intelligence (`intelligence`) | algorithmic | active | нет |
 | `intelligence.technical_analyst` | Технический аналитик | Market Intelligence (`intelligence`) | algorithmic | active | нет |
 | `intelligence.volatility_analyst` | Аналитик волатильности | Market Intelligence (`intelligence`) | algorithmic | active | нет |
-| `market_research.arbitrage_analyst` | Аналитик арбитража | Market Research (`market_research`) | algorithmic | unavailable | нет |
+| `market_research.arbitrage_analyst` | Аналитик арбитража | Market Research (`market_research`) | algorithmic | active | нет |
 | `market_research.market_scanner` | Сканер рынка | Market Research (`market_research`) | algorithmic | active | нет |
 | `market_research.quant_researcher` | Квант-исследователь | Market Research (`market_research`) | algorithmic | active | нет |
 | `market_research.strategy_researcher` | Исследователь стратегий (роль объединена с Quant Researcher) | Market Research (`market_research`) | algorithmic | unavailable | нет |
@@ -44,4 +44,4 @@
 | `strategy_lab.skeptic` | Скептик стратегий | Strategy Lab (`strategy_lab`) | risk_gate | active | нет |
 | `strategy_lab.strategy_developer` | Разработчик стратегий | Strategy Lab (`strategy_lab`) | algorithmic | active | нет |
 
-Всего сотрудников: 37; отделов: 10; реализовано (`active`): 34.
+Всего сотрудников: 37; отделов: 10; реализовано (`active`): 35.

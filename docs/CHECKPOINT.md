@@ -14,7 +14,7 @@
 ## Сделано в этой ветке (кратко)
 
 - Торговая исследовательская команда (`corp/trading_desk.py`): 20 задач, передачи, повторы, восстановление.
-- Аудит 36 записей реестра (`corp/agent_audit.py`, `docs/AGENT_REGISTRY.md`, `docs/3d/registry_v2.json`).
+- Аудит 37 записей реестра (`corp/agent_audit.py`, `docs/AGENT_REGISTRY.md`, `docs/3d/registry_v2.json`).
 - Экономика биржи и арбитраж (`economics/`), учёт длительности арбитражных окон и симулятор (`arb_windows.py`).
 - Низкочастотные исследования (`strategy_lab/lowfreq.py`) с Монте-Карло и консервативным рейтингом
   (`strategy_lab/montecarlo.py`): устойчивых конфигураций нет.

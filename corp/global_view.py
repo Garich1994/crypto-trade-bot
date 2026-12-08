@@ -26,7 +26,7 @@ UNAVAILABLE_CLASSES = {
 }
 WORKFLOW_RESULTS = {"global_markets": "intermarket_analysis", "news_scan": "news_scan",
                     "director_review": "director_review", "macro_brief": "owner_report",
-                    "onchain_review": "onchain_analysis"}
+                    "onchain_review": "onchain_analysis", "arbitrage_watch": "arbitrage_watch"}
 
 
 #: после скольких дней без нового периода значение помечается «устарело» (дневные — с запасом на праздники)
@@ -151,6 +151,20 @@ def onchain_block(rt, owner: int) -> dict:
             "attribution": r.get("attribution"), "label": r.get("label")}
 
 
+def arbitrage_block(rt, owner: int) -> dict:
+    w = _latest(rt, owner, "arbitrage_watch")
+    if not w:
+        return {"status": "no_data", "reason": "наблюдение арбитража ещё не запускалось (workflow arbitrage_watch)"}
+    r = w["result"]
+    xex, tri = r.get("cross_exchange") or {}, r.get("triangular") or {}
+    return {"status": r.get("status") or "unavailable", "reason": r.get("reason"), "workflow_id": w["workflow_id"],
+            "finished_ms": w["finished_ms"], "text": r.get("text"), "note": r.get("note"),
+            "directions": xex.get("directions"), "cycles": tri.get("cycles"),
+            "xex_windows": {k: (xex.get("windows") or {}).get(k) for k in ("observations", "windows", "label")},
+            "tri_windows": {k: (tri.get("windows") or {}).get(k) for k in ("observations", "windows", "label")},
+            "tri_fee_per_leg": tri.get("venue_fee_per_leg")}
+
+
 def corporation(rt) -> dict:
     agents = rt.registry.all()
     by = {}
@@ -172,6 +186,7 @@ def build(rt, owner: int) -> dict:
         "news": _safe(lambda: _text_block(rt, owner, "news_scan", "новостной обзор ещё не выполнялся")),
         "director": _safe(lambda: _text_block(rt, owner, "director_review", "обзора директора ещё не было")),
         "onchain": _safe(lambda: onchain_block(rt, owner)),
+        "arbitrage": _safe(lambda: arbitrage_block(rt, owner)),
         "corporation": _safe(lambda: corporation(rt)),
         "workflows": rt.orch.workflows(owner_user_id=owner, is_owner=True, limit=40),
         "disclaimer": "Личная панель владельца. Официальные данные публикуются с задержкой (конец дня, неделя, "

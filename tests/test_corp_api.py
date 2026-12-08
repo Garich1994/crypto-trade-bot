@@ -161,6 +161,23 @@ class AgentsAndEvents(CorpApiBase):
         for w in ("покупай", "продавай", "входи", "сигнал"):
             self.assertNotIn(w, html.lower())
 
+    async def test_3d_finance_read_only_owner_without_market_data(self):
+        self.assertEqual((await self.client.get("/api/3d/finance")).status, 401)
+        ta = await self.login(A)
+        self.assertEqual((await self.client.get("/api/3d/finance", headers=bearer(ta))).status, 403)
+        to = await self.login(OWNER)
+        r = await self.client.get("/api/3d/finance", headers=bearer(to))
+        body = await r.json()
+        self.assertEqual(r.status, 200, body)
+        self.assertEqual(body["contract"], "cp-3d-finance/1")
+        self.assertEqual(body["trading_permission"], "none")
+        self.assertEqual(body["staff"]["llm_agents"], 0)
+        raw = json.dumps(body)
+        for banned in ("entry_price", "exit_price", "series", "quotes", "bids", "asks", "\"symbol\""):
+            self.assertNotIn(banned, raw)
+        self.assertIn("arbitrage_watch", {c["kind"] for c in body["owner_commands"]})
+        self.assertEqual((await self.client.post("/api/3d/finance", headers=bearer(to, write=True))).status, 405)
+
     async def test_command_center_page(self):
         r = await self.client.get("/owner/command")
         self.assertEqual(r.status, 200)

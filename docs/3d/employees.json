@@ -539,17 +539,20 @@
    "agent_id": "market_research.arbitrage_analyst",
    "agent_kind": "algorithmic",
    "capabilities": [
-    "расчётное ядро готово: кросс-биржевой, треугольный, CEX–DEX, DEX–DEX (economics/arbitrage.py, проверено на синтетике)",
-    "заблокирован: нет двух разрешённых текущих источников котировок"
+    "межбиржевое наблюдение Gemini ↔ Binance.US на реальных стаканах",
+    "треугольные циклы Gemini",
+    "окна и их длительность, комиссии площадок"
    ],
    "critical": false,
    "department_id": "market_research",
    "department_name": "Market Research",
    "display_name": "Аналитик арбитража",
-   "enabled": false,
-   "operational_status": "unavailable",
+   "enabled": true,
+   "operational_status": "active",
    "role": "Arbitrage Analyst",
-   "supported_workflows": [],
+   "supported_workflows": [
+    "arbitrage_watch"
+   ],
    "version": "1"
   },
   {

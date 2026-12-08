@@ -22,7 +22,9 @@ KINDS = {"macro_brief": "Макро-бриф по официальным ист�
          "global_markets": "Глобальные рынки: облигации США, доллар, нефть и газ, металлы и сырьё (официальные "
                            "источники) → межрыночный анализ",
          "onchain_review": "On-chain обзор: пул Uniswap v3 ETH/USDC, объём DEX, ликвидность, крупные потоки без "
-                           "атрибуции адресов, активность сети (личный режим)"}
+                           "атрибуции адресов, активность сети (личный режим)",
+         "arbitrage_watch": "Наблюдение арбитража на реальных стаканах: Gemini ↔ Binance.US и треугольные циклы Gemini "
+                            "(личный режим, только сводки без цен)"}
 #: короткие названия рядов для раздела «изменения»
 SERIES_TITLES = {"CUUR0000SA0": "CPI-U (индекс, без сез. корр.)", "CUSR0000SA0": "CPI-U (индекс, с сез. корр.)",
                  "CUUR0000SA0L1E": "Core CPI (индекс)", "LNS14000000": "Безработица США, %",
@@ -89,6 +91,15 @@ class Coordinator:
                                                                  max_attempts=1)],
                                     owner_user_id=owner_user_id, params=params, idempotency_key=idempotency_key,
                                     deadline_s=params.get("deadline_s", 120))
+        if kind == "arbitrage_watch":
+            from corp import arbitrage_desk
+            from market_data import rights, source_policy
+            if owner_user_id is None or not source_policy.owner_scope_allowed(owner_user_id):
+                raise PermissionError("наблюдение арбитража доступно только владельцу (личный режим)")
+            rights.require("private_research")
+            return self.orch.submit("arbitrage_watch", arbitrage_desk.task_specs(params), owner_user_id=owner_user_id,
+                                    params=params, idempotency_key=idempotency_key,
+                                    deadline_s=params.get("deadline_s", 600))
         if kind == "onchain_review":
             from corp import onchain
             from market_data import rights, source_policy

@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from corp import analysts, director, news, onchain, regulatory, validation
 from corp.collectors import bls, eurostat, fed, nyfed
 from corp.coordinator import Coordinator, build_calendar_report, build_report
+from corp.arbitrage_desk import ArbitrageDesk
 from corp.global_desk import GlobalDesk
 from corp.http import Fetcher, FetchError, QuotaExceeded, TemporaryFetchError
 from corp.journal import EventJournal
@@ -56,6 +57,7 @@ class Runtime:
         self.fetcher = fetcher or Fetcher(path("http_quota.db"), clock=clock)
         self.global_desk = GlobalDesk(self)
         self.onchain = onchain.OnchainAnalyst()
+        self.arbitrage = ArbitrageDesk()
         self.orch = Orchestrator(path("orchestrator.db"), self.journal, self.registry, self._handlers(), clock=clock)
         self.coordinator = Coordinator(self.orch, self.registry)
         self.scheduler = Scheduler(path("schedule.db"), clock=clock,
@@ -181,6 +183,7 @@ class Runtime:
         return {"ai_management.ai_director": director.make_handler(self),
                 "intelligence.news_analyst": news.make_handler(self),
                 "intelligence.onchain_analyst": self.onchain.h_onchain,
+                "market_research.arbitrage_analyst": self.arbitrage.h_watch,
                 "data_center.bls_collector": _wrap_fetch(h_bls), "data_center.nyfed_collector": _wrap_fetch(h_nyfed),
                 "data_center.eurostat_collector": _wrap_fetch(h_eurostat), "data_center.fed_calendar": _wrap_fetch(h_fed),
                 "intelligence.macro_analyst": h_macro, "intelligence.market_intelligence_coordinator": h_mi,

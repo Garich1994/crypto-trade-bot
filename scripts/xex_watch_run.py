@@ -60,8 +60,8 @@ def main() -> int:
         rep = watch(fetch, costs, polls=a.polls, interval_s=a.interval, max_base=a.max_base)
     finally:
         loop.run_until_complete(gem.aclose())
-        if hasattr(bus, "aclose"):
-            loop.run_until_complete(bus.aclose())
+        if hasattr(getattr(bus, "t", None), "aclose"):
+            loop.run_until_complete(bus.t.aclose())
         loop.close()
     rep["finished_utc"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     out = Path(a.out)

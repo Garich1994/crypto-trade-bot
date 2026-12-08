@@ -24,6 +24,27 @@
 
 ## Соответствие сотрудников
 
-`registry_v2.json`: 36 записей = 35 ролей + 1 объединённая запись (`market_research.strategy_researcher` →
+`registry_v2.json`: 37 записей = 36 ролей + 1 объединённая запись (`market_research.strategy_researcher` →
 `market_research.quant_researcher`, ID сохранён, чтобы не ломать сцену v1). Новые с v1 рабочие места перечислены в
 `summary.new_since_v1`. Отдел `finance` новый (Financial Controller).
+
+## v1.2 — отдельный защищённый интерфейс для 3D: `GET /api/3d/finance` (контракт `cp-3d-finance/1`)
+
+Только чтение (POST → 405), только владелец (право `corp.read`; гость 401, пользователь 403), `Cache-Control: no-store,
+private`. В отличие от `/api/owner/intel`, ответ НЕ содержит рыночных данных вообще — его можно отдавать 3D-клиенту.
+
+| Поле | Содержимое |
+|---|---|
+| `virtual_accounts.main`, `.experimental` | `label`, `capital_usd`, `cash_usd`, `realized_pnl_usd`, `today_realized_usd`, `fees_paid_usd`, `max_drawdown_pct`, `open_positions` (число), `closed_recent` (число) |
+| `lab` | сводка Strategy Lab: проверено вне выборки, подтверждено, доля отклонённых |
+| `staff` | `records` (37), `levels` (working / partial / blocked / merged), `llm_agents` = 0 |
+| `workflows` | последние 20: `kind`, `status`, `finished_ms` |
+| `owner_commands` | виды заданий, которые владелец может запустить (`POST /api/corp/research`, `kind`) с названиями |
+| `costs.usd` | 0 |
+| `trading_permission` | всегда `none` |
+
+Не передаются: цены входа и выхода, инструменты позиций, свечи, котировки, стаканы, ряды multiasset. Тест
+`test_3d_finance_read_only_owner_without_market_data` проверяет отсутствие этих полей.
+
+Каталог инструментов (без значений): `instruments.json`. Сценарии S1–S8, протокол событий — `PROTOCOL_cp-events-1.md`,
+`TEST_SCENARIOS.md`.

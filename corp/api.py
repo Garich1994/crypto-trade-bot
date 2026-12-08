@@ -41,7 +41,7 @@ _INTEL_PAGE = Path(__file__).resolve().parent / "static" / "owner_intel.html"
 _GLOBAL_PAGE = Path(__file__).resolve().parent / "static" / "owner_global.html"
 #: виды заданий, которые владелец может запустить из веб-интерфейса
 RESEARCH_KINDS = ("macro_brief", "calendar", "market_review", "trading_research", "news_scan", "director_review",
-                  "global_markets", "onchain_review")
+                  "global_markets", "onchain_review", "arbitrage_watch")
 #: официальные источники, чьи суточные лимиты запросов показываются в Command Center
 HTTP_SOURCES = ("bls", "nyfed", "eurostat", "fed_board", "treasury", "eia", "worldbank", "ecb_data")
 HEARTBEAT_S = float(os.environ.get("CORP_SSE_HEARTBEAT_S", 15))
@@ -206,9 +206,8 @@ UNAVAILABLE = [
      "лицензии, Cboe за Cloudflare, FRED с сервера недоступен — обходы не используются"},
     {"feature": "LLM-сотрудники", "why": "платные модели запрещены ($0); локальная модель — только на ПК владельца"},
     {"feature": "Планировщик в фоне", "why": "включается только флагом CORP_SCHEDULER_ENABLED=1 после разрешения"},
-    {"feature": "Арбитраж в workflow", "why": "реальные наблюдения Gemini ↔ Binance.US и треугольные циклы "
-     "выполняются отдельными запусками (scripts/xex_watch_run.py, scripts/tri_watch_run.py); при базовых "
-     "комиссиях возможностей не найдено"},
+    {"feature": "Арбитраж по расписанию", "why": "наблюдение arbitrage_watch запускает владелец вручную; в расписание "
+     "автопилота — после первого рабочего запуска на сервере. При базовых комиссиях возможностей не найдено"},
     {"feature": "Торговля", "why": "у агентов нет торговых прав; реальная и тестовая биржевая торговля выключены"},
 ]
 
@@ -367,6 +366,47 @@ async def api_owner_global(request: web.Request) -> web.Response:
     return json_resp({"ok": True, **data}, headers={"Cache-Control": "no-store, private"})
 
 
+#: поля виртуального счёта, которые разрешено отдавать 3D-клиенту (только учёт; ни цен, ни инструментов)
+FINANCE_3D_FIELDS = ("label", "capital_usd", "cash_usd", "realized_pnl_usd", "today_realized_usd", "fees_paid_usd",
+                     "max_drawdown_pct")
+
+
+def finance_3d(rt, owner: int) -> dict:
+    """Финансовые показатели для 3D: виртуальный счёт (без позиций и цен), исследования, сотрудники, расходы."""
+    from corp import owner_intel
+    from corp.agent_audit import audit
+    from corp.coordinator import KINDS
+    paper = owner_intel._safe(lambda: owner_intel._paper(owner))
+    books = {}
+    if isinstance(paper, dict) and paper.get("status") != "unavailable":
+        for b, x in paper.items():
+            books[b] = {**{k: x.get(k) for k in FINANCE_3D_FIELDS}, "open_positions": len(x.get("open_positions") or []),
+                        "closed_recent": len(x.get("closed_recent") or [])}
+    else:
+        books = {"status": "unavailable", "reason": (paper or {}).get("reason")}
+    lab = owner_intel._safe(owner_intel._lab)
+    rows = audit(rt.registry)
+    levels: dict[str, int] = {}
+    for r in rows:
+        levels[r["level"]] = levels.get(r["level"], 0) + 1
+    return {"contract": "cp-3d-finance/1", "virtual_accounts": books,
+            "lab": (lab or {}).get("summary") if isinstance(lab, dict) else None,
+            "staff": {"records": len(rows), "levels": levels, "llm_agents": 0},
+            "workflows": [{k: w.get(k) for k in ("kind", "status", "finished_ms")}
+                          for w in rt.orch.workflows(is_owner=True, limit=20)],
+            "owner_commands": [{"kind": k, "title": KINDS.get(k, k)} for k in RESEARCH_KINDS],
+            "costs": {"usd": 0.0}, "trading_permission": "none",
+            "note": "Только виртуальный учёт и состояние корпорации. Цены, свечи, стаканы, инструменты позиций и "
+                    "рыночные ряды в 3D не передаются. Реальных сделок нет."}
+
+
+async def api_3d_finance(request: web.Request) -> web.Response:
+    """GET /api/3d/finance — только чтение, только владелец; без рыночных данных (контракт cp-3d-finance/1)."""
+    uid = require_perm(request, "corp.read")
+    data = await asyncio.to_thread(finance_3d, _rt(request), uid)
+    return json_resp({"ok": True, **data}, headers={"Cache-Control": "no-store, private"})
+
+
 async def owner_global_page(request: web.Request) -> web.StreamResponse:
     return web.FileResponse(_GLOBAL_PAGE, headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
@@ -453,6 +493,7 @@ def setup(app: web.Application, runtime=None) -> None:
     app.router.add_get("/owner/intel", owner_intel_page)
     app.router.add_get("/api/owner/global", api_owner_global)
     app.router.add_get("/owner/global", owner_global_page)
+    app.router.add_get("/api/3d/finance", api_3d_finance)
     app.router.add_get("/owner/vendor/{name}", vendor_file)
     app.on_startup.append(_startup)
     app.on_cleanup.append(_cleanup)

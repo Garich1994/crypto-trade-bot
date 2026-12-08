@@ -86,8 +86,8 @@
     "visual_state": "resting"
    },
    "market_research.arbitrage_analyst": {
-    "operational_state": "unavailable",
-    "visual_state": "not_hired"
+    "operational_state": "idle",
+    "visual_state": "resting"
    },
    "market_research.market_scanner": {
     "operational_state": "idle",

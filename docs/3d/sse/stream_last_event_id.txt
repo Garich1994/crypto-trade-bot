@@ -1,16 +1,16 @@
 retry: 5000
 
 event: hello
-data: {"protocol": "cp-events/1", "scope": "user", "since": 83, "heartbeat_s": 0.3, "max_stream_s": 30, "ts": "2026-12-08T07:03:41.773Z"}
+data: {"protocol": "cp-events/1", "scope": "user", "since": 83, "heartbeat_s": 0.3, "max_stream_s": 30, "ts": "2026-12-08T07:52:46.468Z"}
 
 id: 84
 event: agent_event
-data: {"agent_id": "ai_management.ai_coordinator", "agent_kind": "coordinator", "correlation_id": "wf_289528e1e5eb49e1872f287304c6541f", "cost": {"cpu_ms": 0, "llm_cost_usd": 0.0, "llm_tokens_in": 0, "llm_tokens_out": 0}, "department_id": "ai_management", "error": null, "event_id": "9f72b6fe-2e97-4e40-ac52-a545b5b7a596", "handoff": null, "owner_user_id": 1, "parent_task_id": null, "payload": {"name": "owner_report"}, "schema_version": 1, "status": "succeeded", "task_id": "tk_ff1012246b52440da687bea39bd49f23", "ts": "2026-12-07T21:00:00.000Z", "type": "task.succeeded", "visibility": "user", "wf_seq": 84, "workflow_id": "wf_289528e1e5eb49e1872f287304c6541f", "server_seq": 84}
+data: {"agent_id": "ai_management.ai_coordinator", "agent_kind": "coordinator", "correlation_id": "wf_c6a4ab82db634e8a8fc3fb76d7bb07ee", "cost": {"cpu_ms": 0, "llm_cost_usd": 0.0, "llm_tokens_in": 0, "llm_tokens_out": 0}, "department_id": "ai_management", "error": null, "event_id": "6d077eb8-cd2d-46aa-93c0-05b9047bc347", "handoff": null, "owner_user_id": 1, "parent_task_id": null, "payload": {"name": "owner_report"}, "schema_version": 1, "status": "succeeded", "task_id": "tk_1c3be1dcccca4ffcb361ed5fb2ad3479", "ts": "2026-12-07T21:00:00.000Z", "type": "task.succeeded", "visibility": "user", "wf_seq": 84, "workflow_id": "wf_c6a4ab82db634e8a8fc3fb76d7bb07ee", "server_seq": 84}
 
 id: 85
 event: agent_event
-data: {"agent_id": "ai_management.ai_coordinator", "agent_kind": "coordinator", "correlation_id": "wf_289528e1e5eb49e1872f287304c6541f", "cost": {"llm_cost_usd": 0.0, "llm_tokens_in": 0, "llm_tokens_out": 0}, "department_id": "ai_management", "error": null, "event_id": "16c3439c-242a-4d91-a833-fe7a52ef9422", "handoff": null, "owner_user_id": 1, "parent_task_id": null, "payload": {"tasks": {"succeeded": 11}}, "schema_version": 1, "status": "succeeded", "task_id": null, "ts": "2026-12-07T21:00:00.000Z", "type": "workflow.succeeded", "visibility": "user", "wf_seq": 85, "workflow_id": "wf_289528e1e5eb49e1872f287304c6541f", "server_seq": 85}
+data: {"agent_id": "ai_management.ai_coordinator", "agent_kind": "coordinator", "correlation_id": "wf_c6a4ab82db634e8a8fc3fb76d7bb07ee", "cost": {"llm_cost_usd": 0.0, "llm_tokens_in": 0, "llm_tokens_out": 0}, "department_id": "ai_management", "error": null, "event_id": "9b88c71c-f3ae-4320-8a50-4da368805217", "handoff": null, "owner_user_id": 1, "parent_task_id": null, "payload": {"tasks": {"succeeded": 11}}, "schema_version": 1, "status": "succeeded", "task_id": null, "ts": "2026-12-07T21:00:00.000Z", "type": "workflow.succeeded", "visibility": "user", "wf_seq": 85, "workflow_id": "wf_c6a4ab82db634e8a8fc3fb76d7bb07ee", "server_seq": 85}
 
 event: heartbeat
-data: {"server_seq": 85, "cursor": 85, "scope": "user", "ts": "2026-12-08T07:03:42.084Z"}
+data: {"server_seq": 85, "cursor": 85, "scope": "user", "ts": "2026-12-08T07:52:46.815Z"}
 

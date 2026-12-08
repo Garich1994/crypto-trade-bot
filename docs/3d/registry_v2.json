@@ -680,21 +680,23 @@
   },
   {
    "agent_id": "market_research.arbitrage_analyst",
-   "blocker": "наблюдения выполняются скриптами, а не задачей оркестратора; регулярный запуск не подключён",
+   "blocker": null,
    "department_id": "market_research",
    "department_name": "Market Research",
-   "desk": "vacancy",
+   "desk": "staffed",
    "display_name": "Аналитик арбитража",
    "in_3d_v1": false,
    "is_llm": false,
-   "level": "blocked",
+   "level": "working",
    "merged_into": null,
    "nature": "math",
    "receives_from": [],
    "role": "Arbitrage Analyst",
    "sends_to": [],
-   "status": "unavailable",
-   "workflows": []
+   "status": "active",
+   "workflows": [
+    "arbitrage_watch"
+   ]
   },
   {
    "agent_id": "intelligence.news_analyst",

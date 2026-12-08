@@ -27,6 +27,7 @@
 </head>
 <body>
 <main>
+  <div class="ownernav" style="display:flex;gap:14px;flex-wrap:wrap;font-size:13px;padding:6px 0 10px;border-bottom:1px solid #222838;margin-bottom:10px"><a href="/">← Главная</a><a href="/owner/global" aria-current="page" style="color:#e6e8ee;font-weight:600">Глобальный центр</a><a href="/owner/intel">Крипто-центр</a><a href="/owner/command">Command Center</a></div>
   <h1>Глобальная инвестиционная корпорация · панель владельца</h1>
   <div id="disclaimer" class="banner">загрузка…</div>
   <div class="bar" style="margin-top:10px">
@@ -66,7 +67,10 @@ const card = (title, value, note) => el("div", {class: "card"}, el("span", {clas
 const unavailable = (b) => (!b ? el("div", {class: "note"}, "нет данных") : b.status && b.status !== "ok"
   ? el("div", {class: "note"}, pill(b.status), " ", b.reason || "") : null);
 async function api(path, opts) {
-  const r = await fetch(path, {credentials: "same-origin", cache: "no-store", ...(opts || {})});
+  const o = {credentials: "same-origin", cache: "no-store", ...(opts || {})};
+  let tok = null; try { tok = sessionStorage.getItem("cp_token"); } catch (e) {}
+  if (tok) o.headers = {...(o.headers || {}), "Authorization": "Bearer " + tok};   // Telegram WebView: cookie может не дойти
+  const r = await fetch(path, o);
   const j = await r.json().catch(() => ({ok: false, error: "некорректный ответ"}));
   if (r.status === 401) throw new Error("Нужен вход: откройте главную страницу и войдите через Telegram.");
   if (r.status === 403) throw new Error("Страница доступна только владельцу.");
@@ -151,6 +155,23 @@ function viewOnchain() {
   out.push(el("div", {class: "note"}, o.label || ""));
   return out;
 }
+function viewArb() {
+  const a = D.arbitrage, out = [el("h2", {}, "Арбитраж: наблюдение на реальных стаканах"),
+    el("div", {class: "bar"}, el("button", {onclick: () => launch("arbitrage_watch")}, "Запустить наблюдение (≈2 мин)"))];
+  if (!a || a.status === "no_data" || a.status === "unavailable") return out.concat([unavailable(a) || el("div", {class: "note"}, "нет данных")]);
+  out.push(el("div", {class: "note"}, `${a.workflow_id} · ${ts(a.finished_ms)} · `, pill(a.status)), el("pre", {}, a.text || ""),
+    el("h3", {}, "Gemini ↔ Binance.US: расхождение верха стаканов"),
+    table([["направление", (r) => r.k], ["опросов", (r) => r.polls], ["медиана, б.п.", (r) => num(r.top_gap_bps_p50, 2)],
+      ["максимум, б.п.", (r) => num(r.top_gap_bps_max, 2)], ["доля > 0", (r) => num((r.share_top_gap_positive || 0) * 100, 1) + "%"]],
+      Object.entries(a.directions || {}).map(([k, v]) => ({k, ...v})), "нет опросов"),
+    el("div", {class: "note"}, `окон с чистой выгодой: ${a.xex_windows.windows ?? 0} · ${a.xex_windows.label || ""}`),
+    el("h3", {}, "Треугольные циклы Gemini (валовое расхождение до комиссий)"),
+    table([["цикл", (r) => r.k], ["опросов", (r) => r.polls], ["медиана, б.п.", (r) => num(r.gross_bps_p50, 2)],
+      ["максимум, б.п.", (r) => num(r.gross_bps_max, 2)]], Object.entries(a.cycles || {}).map(([k, v]) => ({k, ...v})), "нет опросов"),
+    el("div", {class: "note"}, `комиссия на ногу ${num((a.tri_fee_per_leg || 0) * 100, 2)}% · окон с чистой выгодой: ${a.tri_windows.windows ?? 0}`),
+    el("div", {class: "note"}, a.note || ""));
+  return out;
+}
 function viewCorp() {
   const c = D.corporation, u = unavailable(c); const out = textBlock(D.director, "Сводка директора");
   if (u) return out.concat([u]);
@@ -162,7 +183,7 @@ function viewCorp() {
 }
 function viewSystem() {
   const kinds = [["global_markets", "Глобальные рынки"], ["market_review", "Обзор крипторынка"], ["trading_research", "Исследование торговой команды"],
-    ["macro_brief", "Макро-бриф"], ["news_scan", "Официальные новости"], ["director_review", "Обзор директора"], ["onchain_review", "On-chain обзор"], ["calendar", "Календарь"]];
+    ["macro_brief", "Макро-бриф"], ["news_scan", "Официальные новости"], ["director_review", "Обзор директора"], ["onchain_review", "On-chain обзор"], ["arbitrage_watch", "Наблюдение арбитража"], ["calendar", "Календарь"]];
   return [el("h2", {}, "Запуск заданий"), el("div", {class: "bar"}, ...kinds.map(([k, t]) => el("button", {onclick: () => launch(k)}, t))),
     el("div", {class: "note"}, "Задания идемпотентны и ограничены суточными лимитами; автопилот выполняет их по расписанию, если включён на сервере."),
     el("h2", {}, "Последние задания"),
@@ -176,10 +197,7 @@ const VIEWS = {
   macro: () => textBlock(D.macro, "Макро-бриф (официальные источники)").concat(textBlock(D.news, "Официальные новости")),
   scanner: () => [el("h2", {}, "Глобальный сканер: межрыночные связи")].concat(viewScanner(false)),
   lab: () => pointer("Strategy Lab", "История исследований, активные, подтверждённые и отклонённые гипотезы (отклонённые хранятся навсегда).", "/owner/intel#s-lab", "Открыть Strategy Lab →"),
-  arb: () => [el("h2", {}, "Арбитраж"), el("div", {class: "note"}, pill("partial"), " Наблюдения на реальных стаканах выполняются отдельными запусками: " +
-    "Gemini ↔ Binance.US (личный режим) и треугольные циклы Gemini. При базовых комиссиях (Gemini taker 1,2%, Binance.US 0,02%) " +
-    "чистых возможностей не найдено: полный круг стоит около 122 б.п., а расхождение верха стаканов — единицы б.п.; " +
-    "кросс-пары Gemini имеют спред 2–4%. Синтетические результаты в панели не показываются.")],
+  arb: viewArb,
   portfolio: () => pointer("Портфель", "Виртуальный портфель и лимиты — в крипто-центре. Глобальный портфельный модуль подключается.", "/owner/intel#s-paper", "Открыть портфель →"),
   paper: () => pointer("Виртуальная торговля", "Виртуальный счёт: позиции, закрытые сделки, комиссии, просадка. Это не доказательство прибыльности.", "/owner/intel#s-paper", "Открыть виртуальный счёт →"),
   finance: () => pointer("Финансовые отчёты", "Отчёты торговой команды и финансового контролёра (чистый результат после комиссий, расходы проекта $0).", "/owner/intel#s-tr", "Открыть отчёты →"),

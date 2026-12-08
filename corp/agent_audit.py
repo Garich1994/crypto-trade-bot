@@ -106,11 +106,10 @@ AUDIT: dict[str, tuple] = {
                                      "расхождения дают событие finance.mismatch", None),
     "market_research.arbitrage_analyst": (
         "math", "стаканы Gemini и Binance.US (личный режим владельца)",
-        "economics/arbitrage.py, economics/xex_watch.py, economics/tri_watch.py, economics/arb_windows.py",
-        "реальные наблюдения Gemini ↔ Binance.US и треугольных циклов Gemini выполняются отдельными запусками; "
-        "при базовых комиссиях возможностей нет; DEX–DEX без разрешённого источника состояний второго пула",
-        "регулярное наблюдение в workflow оркестратора с сохранением только сводок (без цен)",
-        "наблюдения выполняются скриптами, а не задачей оркестратора; регулярный запуск не подключён"),
+        "corp/arbitrage_desk.py (workflow arbitrage_watch), economics/xex_watch.py, economics/tri_watch.py",
+        "короткое наблюдение (по умолчанию 6 + 3 опроса); запускает владелец; при базовых комиссиях возможностей "
+        "нет; DEX–DEX без разрешённого источника состояний второго пула; сохраняются только сводки без цен",
+        "сводка окон и расхождений с указанием комиссий каждой площадки", None),
     "intelligence.news_analyst": (
         "rules", "RSS ФРС (press_all), EIA (press, Today in Energy), ЕЦБ (press); календарь BLS из MacroStore",
         "corp/news.py", "только заголовки; классификация по ключевым словам; Минфин/CFTC/SEC не опрашиваются",

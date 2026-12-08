@@ -30,6 +30,7 @@
 </head>
 <body>
 <main>
+  <div class="ownernav" style="display:flex;gap:14px;flex-wrap:wrap;font-size:13px;padding:6px 0 10px;border-bottom:1px solid #222838;margin-bottom:10px"><a href="/">← Главная</a><a href="/owner/global">Глобальный центр</a><a href="/owner/intel" aria-current="page" style="color:#e6e8ee;font-weight:600">Крипто-центр</a><a href="/owner/command">Command Center</a></div>
   <h1>Owner Intelligence Center</h1>
   <div class="note">Личная панель владельца. Данные Gemini — только для личного использования. Это описание рынка,
     исследований и виртуального счёта: не прогноз и не рекомендация. Реальных сделок, торговых ключей и Live Trading нет.</div>
@@ -98,7 +99,10 @@ const card = (title, value, note) => el("div", {class: "card"}, el("span", {clas
                                         note ? el("span", {class: "note"}, note) : "");
 const unavailable = (b) => b && b.status && b.status !== "ok" ? el("div", {class: "note"}, pill(b.status), " ", b.reason || "") : null;
 async function api(path, opts) {
-  const r = await fetch(path, {credentials: "same-origin", cache: "no-store", ...(opts || {})});
+  const o = {credentials: "same-origin", cache: "no-store", ...(opts || {})};
+  let tok = null; try { tok = sessionStorage.getItem("cp_token"); } catch (e) {}
+  if (tok) o.headers = {...(o.headers || {}), "Authorization": "Bearer " + tok};   // Telegram WebView: cookie может не дойти
+  const r = await fetch(path, o);
   const j = await r.json().catch(() => ({ok: false, error: "некорректный ответ"}));
   if (r.status === 401) throw new Error("Нужен вход: откройте главную страницу и войдите через Telegram.");
   if (r.status === 403) throw new Error("Страница доступна только владельцу.");
