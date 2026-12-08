@@ -15,7 +15,7 @@
   * ни каталогов, ни скрытых файлов, ни выхода из корня (resolve() + проверка префикса), ни симлинков наружу;
   * заголовки: CSP (минимум для three.js + Draco/wasm + blob), nosniff, Referrer-Policy, frame-ancestors 'self', Permissions-Policy;
   * кэш: HTML/JSON/модели — `no-cache` + ETag (браузер перепроверяет, 304 — версии файлов всегда согласованы);
-    `assets/*` (имя с хэшем содержимого) — `public, max-age=31536000, immutable`;
+    `assets/*` (имя с хэшем содержимого) — `private, max-age=31536000, immutable` (общие кэши не хранят);
   * `/3d/` -> app.html; `/3d/build.json` — идентификатор сборки и контрольные суммы (для проверки версии);
   * ничего не пишет на диск, не обращается к сети, не читает секреты.
 """
@@ -71,6 +71,28 @@ def _safe_file(root: Path, rel: str) -> Path | None:
     return cand if cand.is_file() else None
 
 
+#: сколько последних релизов просматривать при поиске хэшированного файла уже открытой (старой) сборки
+KEEP_RELEASES = 3
+
+
+def _previous_release_asset(releases: Path | None, rel: str) -> Path | None:
+    """Переключение current атомарно (rename), но вкладка, открытая на старой сборке, позже догружает её
+    хэшированные assets/*-<hash>.*. Их имена определяются содержимым (неизменяемы), поэтому безопасно отдать
+    файл из одного из последних релизов в CP_3D_DIR/releases. Только assets с хэшем в имени, те же проверки пути."""
+    if releases is None or not rel.startswith("assets/") or "-" not in Path(rel).stem:
+        return None
+    try:
+        dirs = sorted((d for d in releases.iterdir() if d.is_dir() and not d.name.startswith(".")),
+                      key=lambda d: d.stat().st_mtime, reverse=True)[:KEEP_RELEASES]
+    except OSError:
+        return None
+    for d in dirs:
+        f = _safe_file(d, rel)
+        if f is not None:
+            return f
+    return None
+
+
 def _wants_html(request: web.Request) -> bool:
     return "text/html" in request.headers.get("Accept", "") and request.headers.get("Sec-Fetch-Dest", "document") in ("document", "iframe")
 
@@ -88,6 +110,8 @@ async def handle(request: web.Request) -> web.StreamResponse:
     if rel in ("", "index"):
         rel = "app.html"
     f = _safe_file(root, rel)
+    if f is None and rel.startswith("assets/"):
+        f = _previous_release_asset(request.app.get("static3d_releases"), rel)
     if f is None:
         return web.json_response({"ok": False, "error": "Не найдено.", "code": "not_found"}, status=404, headers={"Cache-Control": "no-store"})
     ext = f.suffix.lower()
@@ -96,7 +120,9 @@ async def handle(request: web.Request) -> web.StreamResponse:
     if ext in (".html", ".json", ".jsonl"):
         h["Content-Type"] += "; charset=utf-8"
     immutable = rel.startswith("assets/") and any(c in f.stem for c in "-") and ext in (".js", ".css", ".wasm")
-    h["Cache-Control"] = "public, max-age=31536000, immutable" if immutable else "private, no-cache"
+    # Только кэш браузера владельца: «private» запрещает общим кэшам (прокси/CDN) хранить и отдавать файлы без входа.
+    h["Cache-Control"] = "private, max-age=31536000, immutable" if immutable else "private, no-cache"
+    h["Vary"] = "Cookie"
     return web.FileResponse(f, headers=h)
 
 
@@ -110,6 +136,8 @@ def setup(app: web.Application, env=None) -> bool:
         logger.info("3D: CP_3D_DIR не задан или каталога нет — раздача /3d/ выключена")
         return False
     app["static3d_root"] = root
+    rels = root.parent / "releases" if root.name == "current" else None
+    app["static3d_releases"] = rels if rels is not None and rels.is_dir() else None
     app.router.add_get(PREFIX, redirect)
     app.router.add_get(PREFIX + "/{path:.*}", handle)
     logger.info("3D: раздача %s из %s (только владелец/пользователь с сессией)", PREFIX, root)

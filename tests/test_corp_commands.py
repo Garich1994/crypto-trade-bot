@@ -168,14 +168,64 @@ class OrchestratorCommands(unittest.TestCase):
         self.assertEqual((t["status"], t["attempts"]), ("failed", 2))     # одна дополнительная попытка, не бесконечный цикл
 
     # ---- идемпотентность
-    def test_command_log_replay(self):
+    def _paused_candidate(self):
         o = self.make({"a": lambda c: {}})
-        self.assertIsNone(o.command_replay("k"))
-        o.command_record("k", "approve", "tk_1", 7100, {"task_id": "tk_1", "approved": True})
-        self.assertEqual(o.command_replay("k"), {"command": "approve", "target": "tk_1", "task_id": "tk_1", "approved": True})
-        o.command_record("k", "reject", "tk_9", 7100, {"x": 1})            # ключ не перезаписывается
-        self.assertEqual(o.command_replay("k")["command"], "approve")
-        self.assertIsNone(o.command_replay(None))
+        wf = o.submit("t", [TaskSpec("a", "operations.a")], owner_user_id=1)["workflow_id"]
+        return o, wf
+
+    def test_command_log_replay_and_conflict(self):
+        from corp.orchestrator import IdempotencyConflict
+        o, wf = self._paused_candidate()
+        first = o.command("pause", wf, actor_id=1, idem_key="1:k")
+        self.assertEqual(first, {"replayed": False, "workflow_id": wf, "paused": True})
+        again = o.command("pause", wf, actor_id=1, idem_key="1:k")             # тот же ключ — прежний ответ
+        self.assertEqual(again, {"replayed": True, "workflow_id": wf, "paused": True})
+        with self.assertRaises(IdempotencyConflict):
+            o.command("resume", wf, actor_id=1, idem_key="1:k")               # тот же ключ, другая команда
+        with self.assertRaises(IdempotencyConflict):
+            o.command("pause", "wf_other", actor_id=1, idem_key="1:k")        # тот же ключ, другая цель
+        with self.assertRaises(OrchestratorError):
+            o.command("pause", wf, actor_id=1, idem_key="1:k2")               # недопустимый переход: не записан
+        n = o._con.execute("SELECT COUNT(*) FROM command_log").fetchone()[0]
+        self.assertEqual(n, 1)
+
+    def test_concurrent_same_key_executes_once(self):
+        import threading
+        o, wf = self._paused_candidate()
+        emitted = []
+        orig = o.emit
+        o.emit = lambda t, *a, **k: (emitted.append(t), orig(t, *a, **k))[1]
+        res, errs = [], []
+        barrier = threading.Barrier(8)
+
+        def go():
+            barrier.wait()
+            try:
+                res.append(o.command("pause", wf, actor_id=1, idem_key="1:same"))
+            except Exception as exc:  # noqa: BLE001
+                errs.append(exc)
+        th = [threading.Thread(target=go) for _ in range(8)]
+        [t.start() for t in th]
+        [t.join() for t in th]
+        self.assertEqual(errs, [])
+        self.assertEqual(sorted(r["replayed"] for r in res), [False] + [True] * 7)
+        self.assertEqual(emitted.count("workflow.paused"), 1)                # событие ровно одно
+
+    def test_failure_inside_transaction_leaves_nothing(self):
+        o, wf = self._paused_candidate()
+        orig = o._cmd_pause
+
+        def boom(con, target, actor_id):
+            orig(con, target, actor_id)                                       # переход уже выполнен в транзакции…
+            raise RuntimeError("сбой до COMMIT")                              # …и процесс «упал» до записи ответа
+        o._cmd_pause = boom
+        with self.assertRaises(RuntimeError):
+            o.command("pause", wf, actor_id=1, idem_key="1:crash")
+        o._cmd_pause = orig
+        w = o._con.execute("SELECT paused FROM workflows WHERE workflow_id=?", (wf,)).fetchone()
+        self.assertEqual(w[0], 0)                                             # перехода нет
+        self.assertEqual(o._con.execute("SELECT COUNT(*) FROM command_log").fetchone()[0], 0)
+        self.assertFalse(o.command("pause", wf, actor_id=1, idem_key="1:crash")["replayed"])   # повтор выполняет
 
 
 class FinanceExtras(unittest.TestCase):
@@ -227,6 +277,29 @@ class CommandsHttp(CorpApiBase):
                 return items
             await asyncio.sleep(0.05)
         return []
+
+    async def test_controlled_director_review_gate_without_external_sources(self):
+        # контролируемый живой workflow для staging: без BLS и прочих внешних источников
+        to = await self.login(OWNER)
+        st, sub = await self.post(to, "/api/corp/research", json={"kind": "director_review", "require_approval": True})
+        self.assertEqual(st, 200, sub)
+        wf = sub["workflow_id"]
+        items = await self.wait_awaiting(to)
+        self.assertEqual([i["workflow_id"] for i in items], [wf])
+        st, p = await self.post(to, f"/api/corp/workflows/{wf}/pause", key="dr-p")
+        self.assertEqual((st, p["paused"]), (200, True))
+        st, r = await self.post(to, f"/api/corp/workflows/{wf}/resume", key="dr-r")
+        self.assertEqual((st, r["paused"]), (200, False))
+        st, a = await self.post(to, f"/api/corp/approvals/{items[0]['task_id']}/approve", key="dr-a")
+        self.assertEqual((st, a["approved"]), (200, True))
+        w = await self.wait_wf(to, wf, ("succeeded", "failed", "cancelled"))
+        self.assertEqual(w["status"], "succeeded")
+        st, sub2 = await self.post(to, "/api/corp/research", json={"kind": "director_review", "require_approval": True})
+        items = await self.wait_awaiting(to)
+        st, rj = await self.post(to, f"/api/corp/approvals/{items[0]['task_id']}/reject", key="dr-x")
+        self.assertEqual((st, rj["cancelled_tasks"]), (200, 2))                 # ворота + director_review
+        w = await self.wait_wf(to, sub2["workflow_id"], ("cancelled",))
+        self.assertEqual(w["status"], "cancelled")
 
     async def test_permissions_guest_user_owner(self):
         paths = ("/api/corp/approvals/tk_x/approve", "/api/corp/approvals/tk_x/reject",

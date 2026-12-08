@@ -86,11 +86,18 @@ class Coordinator:
                                     owner_user_id=owner_user_id, params=params, idempotency_key=idempotency_key,
                                     deadline_s=params.get("deadline_s", 300))
         if kind == "director_review":
-            return self.orch.submit("director_review", [TaskSpec("director_review", "ai_management.ai_director",
-                                                                 priority=3, input={"submit": False, **params},
-                                                                 max_attempts=1)],
+            # Только локальные данные корпорации (без внешних источников) — поэтому годится как контролируемый
+            # живой workflow для проверки ворот владельца на staging (approve/reject/pause/resume).
+            tasks, deps = [], ()
+            if require_owner_approval:
+                tasks.append(TaskSpec("owner_approval", "owner_office.owner_approval", requires_approval=True,
+                                      input=params))
+                deps = ("owner_approval",)
+            tasks.append(TaskSpec("director_review", "ai_management.ai_director", deps=deps, priority=3,
+                                  input={"submit": False, **params}, max_attempts=1))
+            return self.orch.submit("director_review", tasks,
                                     owner_user_id=owner_user_id, params=params, idempotency_key=idempotency_key,
-                                    deadline_s=params.get("deadline_s", 120))
+                                    deadline_s=params.get("deadline_s", 3600 if require_owner_approval else 120))
         if kind == "arbitrage_watch":
             from corp import arbitrage_desk
             from market_data import rights, source_policy

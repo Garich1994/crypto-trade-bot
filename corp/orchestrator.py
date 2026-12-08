@@ -67,6 +67,10 @@ class OrchestratorError(Exception):
     pass
 
 
+class IdempotencyConflict(OrchestratorError):
+    """Ключ идемпотентности уже использован для другой команды или цели."""
+
+
 class QueueFull(OrchestratorError):
     """Слишком много активных workflow: новое задание отклонено (а не поставлено в бесконечную очередь)."""
 
@@ -481,13 +485,7 @@ class Orchestrator:
         return steps
 
     def approve(self, task_id: str, *, actor_id: int) -> None:
-        with self._tx() as con:
-            r = con.execute("SELECT * FROM tasks WHERE task_id=?", (task_id,)).fetchone()
-            if r is None or r["status"] != "awaiting_approval":
-                raise OrchestratorError("задача не ожидает подтверждения")
-            con.execute("UPDATE tasks SET status='queued', approved_by=? WHERE task_id=?", (int(actor_id), task_id))
-        self.emit("decision.made", "owner_office.owner_approval", workflow_id=r["workflow_id"], task_id=task_id,
-                  owner_user_id=self._owner(r["workflow_id"]), payload={"decision": "approved", "name": r["name"]})
+        self.command("approve", task_id, actor_id=actor_id)
 
     def cancel(self, workflow_id: str, *, actor_id: int | None) -> int:
         now = self._ms()
@@ -510,21 +508,46 @@ class Orchestrator:
     #   pause:   workflow running (не на паузе) → paused    resume: workflow paused → running
     #   retry:   task failed | timed_out → queued (+1 попытка; зависимые skipped → pending; failed workflow → running)
     # Approve относится только к воротам ЭТОЙ задачи: он не меняет реестр, права, режим брокера и не разрешает торговлю.
-    def command_replay(self, idem_key: str | None):
-        """Повторный запрос с тем же ключом идемпотентности возвращает прежний ответ и ничего не выполняет."""
-        if not idem_key:
-            return None
-        with self._lock:
-            r = self._con.execute("SELECT command, target, response FROM command_log WHERE idem_key=?",
-                                  (idem_key,)).fetchone()
-        return None if r is None else {"command": r[0], "target": r[1], **json.loads(r[2])}
-
-    def command_record(self, idem_key: str | None, command: str, target: str, actor_id, response: dict) -> None:
-        if not idem_key:
-            return
+    #
+    # Атомарность: проверка ключа идемпотентности, переход состояния и запись ответа в command_log — ОДНА транзакция
+    # BEGIN IMMEDIATE (сериализует писателей и между процессами). Параллельные запросы с одним ключом: первый выполняет,
+    # второй видит запись и получает прежний ответ (replayed). Сбой процесса до COMMIT не оставляет ни перехода, ни записи;
+    # после COMMIT — есть и переход, и запись, повтор вернёт replayed. События публикуются только после COMMIT.
+    def command(self, name: str, target: str, *, actor_id: int, idem_key: str | None = None) -> dict:
+        impl = {"approve": self._cmd_approve, "reject": self._cmd_reject, "pause": self._cmd_pause,
+                "resume": self._cmd_resume, "retry": self._cmd_retry}.get(name)
+        if impl is None:
+            raise OrchestratorError(f"неизвестная команда {name}")
         with self._tx() as con:
-            con.execute("INSERT OR IGNORE INTO command_log VALUES (?,?,?,?,?,?)",
-                        (idem_key, command, target, actor_id, self._ms(), json.dumps(response, ensure_ascii=False)))
+            if idem_key:
+                r = con.execute("SELECT command, target, response FROM command_log WHERE idem_key=?",
+                                (idem_key,)).fetchone()
+                if r is not None:
+                    if r[0] != name or r[1] != target:
+                        raise IdempotencyConflict("ключ идемпотентности уже использован для другой команды")
+                    return {"replayed": True, **json.loads(r[2])}
+            out, after = impl(con, target, actor_id)
+            if idem_key:
+                con.execute("INSERT INTO command_log VALUES (?,?,?,?,?,?)",
+                            (idem_key, name, target, actor_id, self._ms(), json.dumps(out, ensure_ascii=False)))
+        after()
+        return {"replayed": False, **out}
+
+    def _cmd_approve(self, con, task_id: str, actor_id: int):
+        r = con.execute("SELECT * FROM tasks WHERE task_id=?", (task_id,)).fetchone()
+        if r is None or r["status"] != "awaiting_approval":
+            raise OrchestratorError("задача не ожидает подтверждения")
+        con.execute("UPDATE tasks SET status='queued', approved_by=? WHERE task_id=?", (int(actor_id), task_id))
+        owner = self._owner_con(con, r["workflow_id"])
+
+        def after():
+            self.emit("decision.made", "owner_office.owner_approval", workflow_id=r["workflow_id"], task_id=task_id,
+                      owner_user_id=owner, payload={"decision": "approved", "name": r["name"]})
+        return {"task_id": task_id, "workflow_id": r["workflow_id"], "approved": True}, after
+
+    def _owner_con(self, con, workflow_id: str):
+        w = self._wf(con, workflow_id)
+        return None if w is None else w["owner_user_id"]
 
     def has_work(self) -> bool:
         """Есть задачи, которые будут исполнены сами: идущие или queued в workflow не на паузе."""
@@ -542,90 +565,123 @@ class Orchestrator:
         return [dict(r) for r in rows]
 
     def reject(self, task_id: str, *, actor_id: int) -> dict:
-        now = self._ms()
-        with self._tx() as con:
-            r = con.execute("SELECT * FROM tasks WHERE task_id=?", (task_id,)).fetchone()
-            if r is None:
-                raise OrchestratorError("задача не найдена")
-            if r["status"] != "awaiting_approval":
-                raise OrchestratorError(f"задача не ожидает подтверждения (состояние: {r['status']})")
-            con.execute("UPDATE tasks SET status='cancelled', finished_ms=?, error=? WHERE task_id=?",
-                        (now, json.dumps({"code": "REJECTED", "message": "отклонено владельцем", "retryable": False}),
-                         task_id))
-        owner = self._owner(r["workflow_id"])
-        self.emit("decision.made", "owner_office.owner_approval", workflow_id=r["workflow_id"], task_id=task_id,
-                  owner_user_id=owner, payload={"decision": "rejected", "name": r["name"]})
-        self.emit("task.cancelled", r["agent_id"], workflow_id=r["workflow_id"], task_id=task_id, owner_user_id=owner,
-                  status="cancelled", error={"code": "REJECTED", "message": "отклонено владельцем", "retryable": False},
-                  payload={"name": r["name"], "by": "owner"})
-        n = self.cancel(r["workflow_id"], actor_id=actor_id)       # отказ снимает весь дальнейший план workflow
-        return {"task_id": task_id, "workflow_id": r["workflow_id"], "cancelled_tasks": n + 1}
+        out = self.command("reject", task_id, actor_id=actor_id)
+        out.pop("replayed", None)
+        return out
 
     def pause(self, workflow_id: str, *, actor_id: int) -> dict:
-        with self._tx() as con:
-            w = self._wf(con, workflow_id)
-            if w is None:
-                raise OrchestratorError("workflow не найден")
-            if w["status"] != "running":
-                raise OrchestratorError(f"workflow не выполняется (состояние: {w['status']})")
-            if w["paused"]:
-                raise OrchestratorError("workflow уже на паузе")
-            con.execute("UPDATE workflows SET paused=1 WHERE workflow_id=?", (workflow_id,))
-        self.emit("workflow.paused", "ai_management.ai_coordinator", workflow_id=workflow_id,
-                  owner_user_id=w["owner_user_id"], status="paused",
-                  payload={"by": "owner", "note": "новые задачи не запускаются; уже идущая задача завершится"})
-        return {"workflow_id": workflow_id, "paused": True}
+        out = self.command("pause", workflow_id, actor_id=actor_id)
+        out.pop("replayed", None)
+        return out
 
     def resume(self, workflow_id: str, *, actor_id: int) -> dict:
-        with self._tx() as con:
-            w = self._wf(con, workflow_id)
-            if w is None:
-                raise OrchestratorError("workflow не найден")
-            if w["status"] != "running" or not w["paused"]:
-                raise OrchestratorError("workflow не на паузе")
-            con.execute("UPDATE workflows SET paused=0 WHERE workflow_id=?", (workflow_id,))
-        self.emit("workflow.resumed", "ai_management.ai_coordinator", workflow_id=workflow_id,
-                  owner_user_id=w["owner_user_id"], status="running", payload={"by": "owner", "reason": "resume"})
-        return {"workflow_id": workflow_id, "paused": False}
+        out = self.command("resume", workflow_id, actor_id=actor_id)
+        out.pop("replayed", None)
+        return out
 
     def retry(self, task_id: str, *, actor_id: int) -> dict:
+        out = self.command("retry", task_id, actor_id=actor_id)
+        out.pop("replayed", None)
+        return out
+
+    def _cmd_reject(self, con, task_id: str, actor_id: int):
+        """Отказ и отмена всего дальнейшего плана workflow — в одной транзакции."""
+        now = self._ms()
+        r = con.execute("SELECT * FROM tasks WHERE task_id=?", (task_id,)).fetchone()
+        if r is None:
+            raise OrchestratorError("задача не найдена")
+        if r["status"] != "awaiting_approval":
+            raise OrchestratorError(f"задача не ожидает подтверждения (состояние: {r['status']})")
+        wf = r["workflow_id"]
+        err = {"code": "REJECTED", "message": "отклонено владельцем", "retryable": False}
+        con.execute("UPDATE tasks SET status='cancelled', finished_ms=?, error=? WHERE task_id=?",
+                    (now, json.dumps(err), task_id))
+        con.execute("UPDATE workflows SET cancel_requested=1 WHERE workflow_id=?", (wf,))
+        rows = con.execute("SELECT * FROM tasks WHERE workflow_id=? AND status IN ('pending','queued','awaiting_approval')",
+                           (wf,)).fetchall()
+        con.execute("UPDATE tasks SET status='cancelled', finished_ms=? WHERE workflow_id=? AND status IN "
+                    "('pending','queued','awaiting_approval')", (now, wf))
+        owner = self._owner_con(con, wf)
+
+        def after():
+            self.emit("decision.made", "owner_office.owner_approval", workflow_id=wf, task_id=task_id,
+                      owner_user_id=owner, payload={"decision": "rejected", "name": r["name"]})
+            self.emit("task.cancelled", r["agent_id"], workflow_id=wf, task_id=task_id, owner_user_id=owner,
+                      status="cancelled", error=err, payload={"name": r["name"], "by": "owner"})
+            for x in rows:
+                self.emit("task.cancelled", x["agent_id"], workflow_id=wf, task_id=x["task_id"],
+                          owner_user_id=owner, status="cancelled", payload={"name": x["name"], "by": "owner"})
+            self._finish_workflows()
+        return {"task_id": task_id, "workflow_id": wf, "cancelled_tasks": len(rows) + 1}, after
+
+    def _cmd_pause(self, con, workflow_id: str, actor_id: int):
+        w = self._wf(con, workflow_id)
+        if w is None:
+            raise OrchestratorError("workflow не найден")
+        if w["status"] != "running":
+            raise OrchestratorError(f"workflow не выполняется (состояние: {w['status']})")
+        if w["paused"]:
+            raise OrchestratorError("workflow уже на паузе")
+        con.execute("UPDATE workflows SET paused=1 WHERE workflow_id=?", (workflow_id,))
+
+        def after():
+            self.emit("workflow.paused", "ai_management.ai_coordinator", workflow_id=workflow_id,
+                      owner_user_id=w["owner_user_id"], status="paused",
+                      payload={"by": "owner", "note": "новые задачи не запускаются; уже идущая задача завершится"})
+        return {"workflow_id": workflow_id, "paused": True}, after
+
+    def _cmd_resume(self, con, workflow_id: str, actor_id: int):
+        w = self._wf(con, workflow_id)
+        if w is None:
+            raise OrchestratorError("workflow не найден")
+        if w["status"] != "running" or not w["paused"]:
+            raise OrchestratorError("workflow не на паузе")
+        con.execute("UPDATE workflows SET paused=0 WHERE workflow_id=?", (workflow_id,))
+
+        def after():
+            self.emit("workflow.resumed", "ai_management.ai_coordinator", workflow_id=workflow_id,
+                      owner_user_id=w["owner_user_id"], status="running", payload={"by": "owner", "reason": "resume"})
+        return {"workflow_id": workflow_id, "paused": False}, after
+
+    def _cmd_retry(self, con, task_id: str, actor_id: int):
         now = self._ms()
         revived: list = []
-        with self._tx() as con:
-            r = con.execute("SELECT * FROM tasks WHERE task_id=?", (task_id,)).fetchone()
-            if r is None:
-                raise OrchestratorError("задача не найдена")
-            if r["status"] not in ("failed", "timed_out"):
-                raise OrchestratorError(f"повторить можно только упавшую задачу (состояние: {r['status']})")
-            w = self._wf(con, r["workflow_id"])
-            if w["cancel_requested"] or w["status"] == "cancelled":
-                raise OrchestratorError("workflow отменён — повтор невозможен")
-            if w["deadline_ms"] and now > w["deadline_ms"]:
-                raise OrchestratorError("срок workflow истёк — повтор невозможен")
-            con.execute("UPDATE tasks SET status='queued', max_attempts=attempts+1, not_before_ms=0, finished_ms=NULL, "
-                        "lease_token=NULL WHERE task_id=?", (task_id,))
-            frontier = {task_id}                                  # зависимые, пропущенные из-за этого сбоя, снова ждут
-            while frontier:
-                nxt = set()
-                for d in con.execute("SELECT task_id, deps, status FROM tasks WHERE workflow_id=?",
-                                     (r["workflow_id"],)).fetchall():
-                    if d["status"] == "skipped" and frontier & set(json.loads(d["deps"]).values()):
-                        con.execute("UPDATE tasks SET status='pending', finished_ms=NULL WHERE task_id=?", (d["task_id"],))
-                        nxt.add(d["task_id"])
-                        revived.append(d["task_id"])
-                frontier = nxt
-            reopened = w["status"] != "running"
-            if reopened:
-                con.execute("UPDATE workflows SET status='running', finished_ms=NULL WHERE workflow_id=?",
-                            (r["workflow_id"],))
-        owner = self._owner(r["workflow_id"])
+        r = con.execute("SELECT * FROM tasks WHERE task_id=?", (task_id,)).fetchone()
+        if r is None:
+            raise OrchestratorError("задача не найдена")
+        if r["status"] not in ("failed", "timed_out"):
+            raise OrchestratorError(f"повторить можно только упавшую задачу (состояние: {r['status']})")
+        w = self._wf(con, r["workflow_id"])
+        if w["cancel_requested"] or w["status"] == "cancelled":
+            raise OrchestratorError("workflow отменён — повтор невозможен")
+        if w["deadline_ms"] and now > w["deadline_ms"]:
+            raise OrchestratorError("срок workflow истёк — повтор невозможен")
+        con.execute("UPDATE tasks SET status='queued', max_attempts=attempts+1, not_before_ms=0, finished_ms=NULL, "
+                    "lease_token=NULL WHERE task_id=?", (task_id,))
+        frontier = {task_id}                                  # зависимые, пропущенные из-за этого сбоя, снова ждут
+        while frontier:
+            nxt = set()
+            for d in con.execute("SELECT task_id, deps, status FROM tasks WHERE workflow_id=?",
+                                 (r["workflow_id"],)).fetchall():
+                if d["status"] == "skipped" and frontier & set(json.loads(d["deps"]).values()):
+                    con.execute("UPDATE tasks SET status='pending', finished_ms=NULL WHERE task_id=?", (d["task_id"],))
+                    nxt.add(d["task_id"])
+                    revived.append(d["task_id"])
+            frontier = nxt
+        reopened = w["status"] != "running"
         if reopened:
-            self.emit("workflow.resumed", "ai_management.ai_coordinator", workflow_id=r["workflow_id"],
-                      owner_user_id=owner, status="running", payload={"by": "owner", "reason": "retry"})
-        self.emit("task.retry_scheduled", r["agent_id"], workflow_id=r["workflow_id"], task_id=task_id,
-                  owner_user_id=owner, status="queued", payload={"name": r["name"], "attempt": r["attempts"],
-                                                                 "by": "owner", "manual": True})
-        return {"task_id": task_id, "workflow_id": r["workflow_id"], "revived_tasks": len(revived)}
+            con.execute("UPDATE workflows SET status='running', finished_ms=NULL WHERE workflow_id=?",
+                        (r["workflow_id"],))
+        owner = w["owner_user_id"]
+
+        def after():
+            if reopened:
+                self.emit("workflow.resumed", "ai_management.ai_coordinator", workflow_id=r["workflow_id"],
+                          owner_user_id=owner, status="running", payload={"by": "owner", "reason": "retry"})
+            self.emit("task.retry_scheduled", r["agent_id"], workflow_id=r["workflow_id"], task_id=task_id,
+                      owner_user_id=owner, status="queued", payload={"name": r["name"], "attempt": r["attempts"],
+                                                                     "by": "owner", "manual": True})
+        return {"task_id": task_id, "workflow_id": r["workflow_id"], "revived_tasks": len(revived)}, after
 
     def is_cancel_requested(self, workflow_id: str) -> bool:
         with self._lock:

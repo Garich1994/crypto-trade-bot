@@ -139,6 +139,17 @@ class AgentsAndEvents(CorpApiBase):
         r = await self.client.post("/api/corp/research", headers=bearer(to, write=True), json={"kind": "trade"})
         self.assertEqual(r.status, 400)
 
+    async def test_agent_enabled_requires_json_boolean(self):
+        # раньше bool("false") == True: строка "false" ВКЛЮЧАЛА агента. Теперь только true/false JSON.
+        to = await self.login(OWNER)
+        url = "/api/corp/agents/data_center.eurostat_collector/enabled"
+        r = await self.client.post(url, headers=bearer(to, write=True), json={"enabled": False})
+        self.assertEqual(r.status, 200)
+        r = await self.client.post(url, headers=bearer(to, write=True), json={"enabled": "false"})
+        self.assertEqual(r.status, 400)
+        ag = {a["agent_id"]: a for a in (await (await self.client.get("/api/agents", headers=bearer(to))).json())["agents"]}
+        self.assertFalse(ag["data_center.eurostat_collector"]["enabled"])  # агент остался выключенным
+
     async def test_owner_global_panel(self):
         self.assertEqual((await self.client.get("/api/owner/global")).status, 401)
         ta = await self.login(A)

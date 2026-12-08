@@ -35,7 +35,7 @@ from aiohttp import web
 from core import roles
 from corp import ai_provider, regulatory, sources
 from corp.journal import Viewer, now_iso
-from corp.orchestrator import OrchestratorError, QueueFull
+from corp.orchestrator import IdempotencyConflict, OrchestratorError, QueueFull
 from corp.registry import RegistryError
 from corp.scheduler import enabled_by_env
 from corp.service import CorpService
@@ -49,7 +49,7 @@ _GLOBAL_PAGE = Path(__file__).resolve().parent / "static" / "owner_global.html"
 RESEARCH_KINDS = ("macro_brief", "calendar", "market_review", "trading_research", "news_scan", "director_review",
                   "global_markets", "onchain_review", "arbitrage_watch")
 #: задания с воротами подтверждения владельца (POST /api/corp/research {"require_approval": true})
-APPROVAL_KINDS = ("macro_brief",)
+APPROVAL_KINDS = ("macro_brief", "director_review")
 #: официальные источники, чьи суточные лимиты запросов показываются в Command Center
 HTTP_SOURCES = ("bls", "nyfed", "eurostat", "fed_board", "treasury", "eia", "worldbank", "ecb_data")
 HEARTBEAT_S = float(os.environ.get("CORP_SSE_HEARTBEAT_S", 15))
@@ -337,7 +337,7 @@ def _kick(request: web.Request) -> None:
     t.add_done_callback(request.app["corp_bg"].discard)
 
 
-async def _command(request: web.Request, name: str, target: str, fn, *, kick: bool) -> web.Response:
+async def _command(request: web.Request, name: str, target: str, *, kick: bool) -> web.Response:
     """Единый путь команд владельца: право → идемпотентность → допустимый переход → аудит → ответ."""
     uid = require_perm(request, "corp.manage")
     if not (target.startswith(("wf_", "tk_")) and len(target) <= 40 and all(c.isalnum() or c == "_" for c in target)):
@@ -346,23 +346,21 @@ async def _command(request: web.Request, name: str, target: str, fn, *, kick: bo
     idem = (request.headers.get("X-Idempotency-Key") or "")[:64] or None
     # Ключ общий для всех команд владельца: повтор того же ключа для ДРУГОЙ команды или цели — 409 idempotency_conflict.
     key = f"{uid}:{idem}" if idem else None
-    prior = await asyncio.to_thread(orch.command_replay, key)
-    if prior is not None:
-        if prior["command"] != name or prior["target"] != target:
-            raise ApiError(409, "Ключ идемпотентности уже использован для другой команды.", "idempotency_conflict")
-        audit("corp." + name, actor_id=uid, channel="web", target=target, result="replayed", ip=client_ip(request))
-        prior.pop("command", None), prior.pop("target", None)
-        return json_resp({"ok": True, "replayed": True, **prior})
+    # Проверка ключа, переход состояния и запись ответа — одна транзакция (Orchestrator.command).
     try:
-        out = await asyncio.to_thread(lambda: fn(orch, target, actor_id=uid))
+        out = await asyncio.to_thread(lambda: orch.command(name, target, actor_id=uid, idem_key=key))
+    except IdempotencyConflict:
+        audit("corp." + name, actor_id=uid, channel="web", target=target, result="idempotency_conflict",
+              ip=client_ip(request))
+        raise ApiError(409, "Ключ идемпотентности уже использован для другой команды.", "idempotency_conflict") from None
     except OrchestratorError as exc:
         audit("corp." + name, actor_id=uid, channel="web", target=target, result="conflict", ip=client_ip(request))
         raise ApiError(409, str(exc)[:200], "conflict") from None
-    await asyncio.to_thread(orch.command_record, key, name, target, uid, out)
-    audit("corp." + name, actor_id=uid, channel="web", target=target, result="ok", ip=client_ip(request))
-    if kick:
+    audit("corp." + name, actor_id=uid, channel="web", target=target, result="replayed" if out["replayed"] else "ok",
+          ip=client_ip(request))
+    if kick and not out["replayed"]:
         _kick(request)
-    return json_resp({"ok": True, "replayed": False, **out})
+    return json_resp({"ok": True, **out})
 
 
 async def api_approvals(request: web.Request) -> web.Response:
@@ -373,29 +371,23 @@ async def api_approvals(request: web.Request) -> web.Response:
 
 
 async def api_approve(request: web.Request) -> web.Response:
-    return await _command(request, "approve", request.match_info["tid"],
-                          lambda o, t, actor_id: (o.approve(t, actor_id=actor_id), {"task_id": t, "approved": True})[1],
-                          kick=True)
+    return await _command(request, "approve", request.match_info["tid"], kick=True)
 
 
 async def api_reject(request: web.Request) -> web.Response:
-    return await _command(request, "reject", request.match_info["tid"], lambda o, t, actor_id: o.reject(t, actor_id=actor_id),
-                          kick=False)
+    return await _command(request, "reject", request.match_info["tid"], kick=False)
 
 
 async def api_pause(request: web.Request) -> web.Response:
-    return await _command(request, "pause", request.match_info["wid"], lambda o, t, actor_id: o.pause(t, actor_id=actor_id),
-                          kick=False)
+    return await _command(request, "pause", request.match_info["wid"], kick=False)
 
 
 async def api_resume(request: web.Request) -> web.Response:
-    return await _command(request, "resume", request.match_info["wid"], lambda o, t, actor_id: o.resume(t, actor_id=actor_id),
-                          kick=True)
+    return await _command(request, "resume", request.match_info["wid"], kick=True)
 
 
 async def api_retry(request: web.Request) -> web.Response:
-    return await _command(request, "retry", request.match_info["tid"], lambda o, t, actor_id: o.retry(t, actor_id=actor_id),
-                          kick=True)
+    return await _command(request, "retry", request.match_info["tid"], kick=True)
 
 
 async def api_agent_enabled(request: web.Request) -> web.Response:
@@ -403,7 +395,9 @@ async def api_agent_enabled(request: web.Request) -> web.Response:
     aid = request.match_info["aid"]
     try:
         body = await request.json()
-        enabled = bool(body["enabled"])
+        enabled = body["enabled"]
+        if not isinstance(enabled, bool):          # только настоящий JSON boolean: "false", 0, null → 400
+            raise TypeError("enabled")
     except Exception:  # noqa: BLE001
         raise ApiError(400, "Ожидался JSON {\"enabled\": true|false}.", "bad_request") from None
     rt = _rt(request)

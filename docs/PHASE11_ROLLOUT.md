@@ -1,7 +1,12 @@
 # Phase 11 — выкат единой платформы (Terminal + /3d/) на staging и production
 
 Ветка `integration/3d-headquarters` = патч 3D-команды (`5d9f536`, сборка `cp3d-304db9964efd`) + ветка `multi-broker`
-+ исправления основной команды. Production сейчас: 71a5eee (Phase 08), его 24-часовое наблюдение обязательно.
++ исправления основной команды.
+
+Документ НЕ утверждает, что что-либо развёрнуто. Фактический production SHA проверяется только на сервере:
+`git -C /opt/cryptopilot rev-parse HEAD` и поле версии `/healthz` (`<sha12>-<дата>`); в отчётах указывать именно его.
+Состояние на 2026-12-08 19:30Z (SSH, только чтение): production = 7b48e92 (Phase 03); 71a5eee утверждён к развёртыванию
+после окончания наблюдения 2026-12-08 23:33:57Z, после него — собственное 24-часовое наблюдение.
 
 ## Условия (все обязательны)
 1. 71a5eee развёрнут, его 24-часовое наблюдение (`monitor24.sh`) завершено без отклонений.
@@ -36,6 +41,9 @@ bash ~/cp-staging/staging.sh soak 30
 * гость: `/3d/` → 302 на `/`, `/api/3d/finance` → 401; не владелец → 403 на `/3d/`, `/api/3d/finance`, `/api/corp/approvals`;
 * владелец: `/3d/` 200 + собственный CSP, `/3d/build.json` → `build_id` 304db9964efda3818d5241cfe4a534aa;
 * главная → «3D Headquarters» → CONNECTED без повторного входа → «← Платформа»;
+* контролируемый живой workflow без внешних источников (не зависит от лимитов BLS):
+  `POST /api/corp/research {"kind":"director_review","require_approval":true}` → Pause → Resume → Approve →
+  `succeeded`; второй такой же → Reject → `cancelled`;
 * команды: retry упавшей задачи, повтор того же ключа → `replayed:true`, тот же ключ для другой команды/цели → 409
   `idempotency_conflict`, недопустимый переход → 409 `conflict`; без `X-CP-Request` → 403;
 * перезапуск контейнера: SSE возобновляется с прежнего seq, журнал цел; телефон: по умолчанию Professional Terminal;
@@ -60,5 +68,7 @@ https://pilot.soario.ai/3d/), `build.json`, журнал аудита `corp.*`, 
 ## 4. Откат (проверен)
 * Код: `deploy.sh rollback` → 71a5eee. Совместимость базы проверена 2026-12-08: код 71a5eee на копии базы
   интегрированной версии (колонка `workflows.paused`, таблица `command_log`) — healthy, workflow читается, ошибок нет.
-* 3D-файлы: `ln -sfn releases/<предыдущая> current.new && mv -Tf current.new current` — без перезапуска.
+* 3D-файлы: `ln -sfn releases/<предыдущая> current.new && mv -Tf current.new current` — без перезапуска;
+  переключение атомарно (rename), уже открытые вкладки догружают свои хэшированные `assets/*` из последних 3 релизов
+  (`static3d._previous_release_asset`), поэтому предыдущий релиз в `releases/` не удалять сразу.
 * Выключить 3D полностью: убрать ссылку `current` и каталог сборки → `/3d/` 404; backend не затрагивается.
