@@ -360,6 +360,9 @@ _SQLITE_MAGIC = b"SQLite format 3\x00"
 DEFAULT_KEEP_SETS = 3
 DEFAULT_SETS_MAX_TOTAL_MB = 4096
 MIN_FREE_RESERVE_MB = 1024
+FREEZE_TIMEOUT_SEC = 15.0            # сколько ждать блокировку записи каждой базы для общего снимка
+RESTORE_MARKER = ".restore-in-progress.json"
+QUARANTINE_DIR = "quarantine"
 
 
 def discover_dbs(root, exclude=()) -> list[Path]:
@@ -387,13 +390,70 @@ def _set_name(rel: str) -> str:
     return rel.replace("/", "__")
 
 
+def _freeze_snapshot(dbs: list[Path], timeout: float = FREEZE_TIMEOUT_SEC) -> list[sqlite3.Connection]:
+    """Единая точка во времени для всех баз (Phase 07.3).
+
+    1) Берём блокировку записи (`BEGIN IMMEDIATE`) во ВСЕХ базах сразу, в фиксированном порядке — пока она
+       держится, ни одна база не может зафиксировать изменения; 2) в каждой базе открываем читающую транзакцию —
+       её снимок соответствует одному моменту для всех баз; 3) сразу отпускаем блокировки записи.
+    Для баз в режиме WAL запись приложения останавливается лишь на миллисекунды: дальше копия читается из
+    закреплённого снимка. Для баз без WAL читающая транзакция до конца копирования задерживает фиксацию записей
+    (приложение ждёт по своему busy timeout). Возвращает читающие соединения с открытыми транзакциями.
+    """
+    writers: list[sqlite3.Connection] = []
+    readers: list[sqlite3.Connection] = []
+    try:
+        for p in dbs:
+            w = sqlite3.connect(p, timeout=timeout, isolation_level=None)
+            writers.append(w)
+            w.execute("BEGIN IMMEDIATE")
+        for p in dbs:
+            r = _ro(p)
+            r.isolation_level = None
+            readers.append(r)
+            r.execute("BEGIN")
+            r.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()   # снимок закреплён
+    except sqlite3.Error as exc:
+        for c in readers:
+            c.close()
+        raise BackupError(f"не удалось получить согласованный снимок баз: {exc}") from exc
+    finally:
+        for w in writers:
+            try:
+                w.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+            w.close()
+    return readers
+
+
+def _schema_sig(con: sqlite3.Connection) -> dict:
+    sql = "\n".join(r[0] or "" for r in con.execute(
+        "SELECT sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name"))
+    return {"user_version": int(con.execute("PRAGMA user_version").fetchone()[0]),
+            "schema_sha256": hashlib.sha256(sql.encode("utf-8")).hexdigest(),
+            # без WAL запись приложения в эту базу ждёт до конца её копирования (по busy timeout)
+            "source_journal_mode": str(con.execute("PRAGMA journal_mode").fetchone()[0]).lower()}
+
+
 def create_set(root, dest_dir, kind: str = "predeploy", exclude=(), now: datetime | None = None) -> dict:
-    """Согласованные копии всех баз под root (кроме exclude) в один проверенный набор."""
+    """Набор проверенных копий всех баз под root (кроме exclude), снятых в ОДИН момент времени.
+
+    `complete` в manifest: набор покрывает все базы под root (исключены только каталоги, например
+    data/backups). Только полный набор при восстановлении убирает «лишние» базы, появившиеся позже.
+    """
     import shutil
     if kind not in KINDS:
         raise BackupError(f"неизвестный вид копии: {kind}")
     root, base = Path(root), Path(dest_dir) / SETS_DIR
     dbs = discover_dbs(root, exclude)
+    complete = not any(Path(e).is_file() for e in exclude)
+    rel_excl = []
+    for e in exclude:
+        try:
+            rel_excl.append(Path(e).resolve().relative_to(root.resolve()).as_posix())
+        except ValueError:
+            pass
     base.mkdir(parents=True, exist_ok=True)
     need = sum(p.stat().st_size + (Path(str(p) + "-wal").stat().st_size if Path(str(p) + "-wal").exists() else 0)
                for p in dbs)
@@ -413,21 +473,21 @@ def create_set(root, dest_dir, kind: str = "predeploy", exclude=(), now: datetim
         shutil.rmtree(part, ignore_errors=True)
     part.mkdir()
     files = []
+    readers: list[sqlite3.Connection] = []
     try:
-        for p in dbs:
+        readers = _freeze_snapshot(dbs)
+        frozen_at = _now().isoformat()
+        for p, src in zip(dbs, readers):
             rel = p.relative_to(root).as_posix()
             out = part / _set_name(rel)
-            src = _ro(p)
+            src_tables = _tables(src)
+            sig = _schema_sig(src)
+            dst = sqlite3.connect(out)
             try:
-                src_tables = _tables(src)
-                dst = sqlite3.connect(out)
-                try:
-                    src.backup(dst)
-                    dst.execute("PRAGMA journal_mode=DELETE")      # копия — один самодостаточный файл без WAL
-                finally:
-                    dst.close()
+                src.backup(dst)                                    # читает закреплённый снимок
+                dst.execute("PRAGMA journal_mode=DELETE")          # копия — один самодостаточный файл без WAL
             finally:
-                src.close()
+                dst.close()
             chk = verify_backup(out)
             if not chk["ok"]:
                 raise BackupError(f"{rel}: копия не прошла проверку: {chk['error']}")
@@ -435,17 +495,25 @@ def create_set(root, dest_dir, kind: str = "predeploy", exclude=(), now: datetim
             if missing:
                 raise BackupError(f"{rel}: в копии нет таблиц: " + ", ".join(sorted(missing)))
             files.append({"source": rel, "file": out.name, "size": out.stat().st_size, "sha256": _sha256(out),
-                          "tables": chk["tables"]})
-        man = {"kind": kind, "created_at": now.isoformat(), "root": str(root), "files": files,
-               "note": "базы, кроме базы приложения; копии через SQLite backup API, без WAL"}
+                          "tables": chk["tables"], **sig})
+        for c in readers:
+            c.close()
+        readers = []
+        man = {"format": 2, "kind": kind, "created_at": now.isoformat(), "frozen_at": frozen_at,
+               "consistency": "single-point" if dbs else "empty", "complete": complete, "exclude": rel_excl,
+               "root": str(root), "files": files,
+               "note": "все базы сняты в один момент (блокировка записи во всех базах → читающие снимки); "
+                       "копии через SQLite backup API, без WAL"}
         (part / MANIFEST).write_text(json.dumps(man, ensure_ascii=False, indent=1), encoding="utf-8")
         os.replace(part, final)
     except (sqlite3.Error, OSError) as exc:
         raise BackupError(f"не удалось создать набор копий: {exc}") from exc
     finally:
+        for c in readers:
+            c.close()
         if part.exists():
             shutil.rmtree(part, ignore_errors=True)
-    return {"dir": str(final), "name": final.name, "kind": kind, "files": files,
+    return {"dir": str(final), "name": final.name, "kind": kind, "files": files, "complete": complete,
             "size": sum(f["size"] for f in files)}
 
 
@@ -476,28 +544,94 @@ def verify_set(set_dir) -> dict:
     return res
 
 
-def restore_set(set_dir, root) -> list[str]:
-    """Вернуть базы набора на исходные места под root. Приложение должно быть остановлено (deploy.sh)."""
+def restore_status(root) -> dict | None:
+    """Незавершённое восстановление набора (признак `data/.restore-in-progress.json`) или None."""
+    p = Path(root) / RESTORE_MARKER
+    if not p.exists():
+        return None
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"set": "?", "phase": "unknown", "note": "признак повреждён"}
+
+
+def _unlink_sidecars(target: Path) -> None:
+    for suffix in ("-wal", "-shm", "-journal"):
+        try:
+            Path(str(target) + suffix).unlink()
+        except FileNotFoundError:
+            pass
+
+
+def restore_set(set_dir, root, now: datetime | None = None) -> dict:
+    """Вернуть базы набора на исходные места под root. Приложение должно быть остановлено (deploy.sh).
+
+    Защищено от прерывания (Phase 07.3):
+    1. все файлы сначала копируются рядом как `*.restoring` и сверяются по sha256 — текущие базы не тронуты;
+    2. пишется признак `.restore-in-progress.json`; пока он есть, деплой и проверка здоровья сообщают
+       о незавершённом восстановлении;
+    3. для каждой базы: удаляются её -wal/-shm/-journal (старый WAL не должен попасть в новую базу), затем
+       атомарная замена файла;
+    4. полный набор (`complete`): базы, которых в наборе нет (появились позже, например после деплоя новой
+       фазы), не удаляются, а переносятся в `backups/quarantine/restore-<время>/`;
+    5. признак удаляется только в самом конце.
+    Повторный запуск того же (или другого полного) набора после сбоя доводит восстановление до конца.
+    """
     import shutil
     v = verify_set(set_dir)
     if not v["ok"]:
         raise BackupError("набор не прошёл проверку: " + "; ".join(v["problems"][:3]))
     d, root = Path(set_dir), Path(root)
     man = json.loads((d / MANIFEST).read_text(encoding="utf-8"))
+    prev = restore_status(root)
+    if prev and prev.get("set") != d.name and not man.get("complete"):
+        raise BackupError(f"не завершено восстановление набора {prev.get('set')}: повторите его или восстановите "
+                          "ПОЛНЫЙ набор (частичный набор не приводит базы к одному моменту)")
+    now = now or _now()
+    backups_dir = d.parent.parent
+    excl = [backups_dir] + [root / e for e in man.get("exclude", [])]
+    in_set = {f["source"] for f in man["files"]}
+    extra = []
+    if man.get("complete"):
+        extra = [p for p in discover_dbs(root, excl) if p.relative_to(root).as_posix() not in in_set]
+    staged = []
+    try:
+        for f in man["files"]:                                            # 1. подготовка, базы не тронуты
+            target = root / f["source"]
+            target.parent.mkdir(parents=True, exist_ok=True)
+            tmp = target.with_name(target.name + ".restoring")
+            shutil.copyfile(d / f["file"], tmp)
+            if _sha256(tmp) != f["sha256"]:
+                raise BackupError(f"{f['source']}: подготовленная копия не совпала по sha256")
+            staged.append((tmp, target))
+    except (OSError, BackupError) as exc:
+        for tmp, _ in staged:
+            tmp.unlink(missing_ok=True)
+        raise BackupError(f"подготовка восстановления не удалась, базы не изменены: {exc}") from exc
+    quarantine = backups_dir / QUARANTINE_DIR / f"restore-{_stamp(now)}"
+    marker = root / RESTORE_MARKER
+    marker.write_text(json.dumps({"set": d.name, "set_dir": str(d), "started_at": now.isoformat(),
+                                  "phase": "switching", "files": sorted(in_set),
+                                  "quarantine": [p.relative_to(root).as_posix() for p in extra],
+                                  "quarantine_dir": str(quarantine)}, ensure_ascii=False), encoding="utf-8")
     done = []
-    for f in man["files"]:
-        target = root / f["source"]
-        target.parent.mkdir(parents=True, exist_ok=True)
-        tmp = target.with_name(target.name + ".restoring")
-        shutil.copyfile(d / f["file"], tmp)
+    for tmp, target in staged:                                            # 3. замена
+        _unlink_sidecars(target)
         os.replace(tmp, target)
-        for suffix in ("-wal", "-shm", "-journal"):
-            try:
-                Path(str(target) + suffix).unlink()
-            except OSError:
-                pass
-        done.append(f["source"])
-    return done
+        done.append(target.relative_to(root).as_posix())
+    moved = []
+    for p in extra:                                                       # 4. лишние базы — в карантин
+        rel = p.relative_to(root).as_posix()
+        dst = quarantine / _set_name(rel)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            s = Path(str(p) + suffix)
+            if s.exists():
+                os.replace(s, Path(str(dst) + suffix))
+        moved.append(rel)
+    marker.unlink()                                                       # 5. готово
+    return {"restored": done, "quarantined": moved, "quarantine_dir": str(quarantine) if moved else None,
+            "resumed_from": prev.get("set") if prev else None}
 
 
 def list_sets(dest_dir, kind: str | None = None) -> list[dict]:
@@ -619,6 +753,8 @@ def _cli(argv=None) -> int:
     rs.add_argument("path")
     rs.add_argument("--root", required=True)
     rs.add_argument("--yes", action="store_true")
+    rst = sub.add_parser("restore-status", help="есть ли незавершённое восстановление набора")
+    rst.add_argument("--root", required=True)
     lss = sub.add_parser("list-sets", help="список наборов")
     lss.add_argument("--dir", required=True)
     a = ap.parse_args(argv)
@@ -626,8 +762,9 @@ def _cli(argv=None) -> int:
         if a.cmd == "create-set":
             info = create_set(a.root, a.dir, a.kind, a.exclude)
             apply_set_retention(a.dir)
-            names = ", ".join(f["source"] for f in info["files"]) or "других баз нет"
-            print(f"[ok] набор {info['name']}: {len(info['files'])} баз ({names}), {info['size']} байт, проверен")
+            names = ", ".join(f["source"] for f in info["files"]) or "баз нет"
+            print(f"[ok] набор {info['name']}: {len(info['files'])} баз ({names}), {info['size']} байт, "
+                  f"один момент времени, {'полный' if info['complete'] else 'частичный'}, проверен")
             return 0
         if a.cmd == "verify-set":
             r = verify_set(a.path)
@@ -638,9 +775,22 @@ def _cli(argv=None) -> int:
             if not a.yes:
                 print("[x] восстановление заменит базы — добавьте --yes")
                 return 1
-            done = restore_set(a.path, a.root)
-            print(f"[ok] восстановлено: {', '.join(done) or 'нет баз в наборе'}")
+            r = restore_set(a.path, a.root)
+            if r["resumed_from"]:
+                print(f"[!] завершено прерванное ранее восстановление набора {r['resumed_from']}")
+            print(f"[ok] восстановлено: {', '.join(r['restored']) or 'нет баз в наборе'}")
+            if r["quarantined"]:
+                print(f"[ok] базы, которых не было в наборе, перенесены (не удалены): {', '.join(r['quarantined'])} "
+                      f"→ {r['quarantine_dir']}")
             return 0
+        if a.cmd == "restore-status":
+            st = restore_status(a.root)
+            if not st:
+                print("[ok] незавершённых восстановлений нет")
+                return 0
+            print(f"[x] НЕЗАВЕРШЁННОЕ восстановление набора {st.get('set')} (начато {st.get('started_at')}). "
+                  f"Повторите: bash scripts/deploy.sh restore-set {st.get('set_dir', '<набор>')} --yes")
+            return 1
         if a.cmd == "list-sets":
             for it in list_sets(a.dir):
                 print(f"{it['name']}  {it['size']} байт")

@@ -5,18 +5,20 @@
 #   bash scripts/deploy.sh            # обновить до origin/main (= deploy)
 #   bash scripts/deploy.sh status     # что сейчас запущено, режим, последняя проверенная версия
 #   bash scripts/deploy.sh envfile    # какой файл настроек реально использует docker compose
-#   bash scripts/deploy.sh backup     # внеочередная копия базы + набор копий всех остальных баз (с проверкой)
+#   bash scripts/deploy.sh backup     # внеочередная копия базы + полный набор всех баз в один момент (с проверкой)
 #   bash scripts/deploy.sh rollback [коммит]   # вернуться на последнюю ПРОВЕРЕННУЮ версию
 #   bash scripts/deploy.sh restore ФАЙЛ --yes  # восстановить базу из копии
-#   bash scripts/deploy.sh restore-set КАТАЛОГ --yes  # восстановить остальные базы из набора (data/backups/sets/…)
+#   bash scripts/deploy.sh restore-set КАТАЛОГ --yes  # восстановить базы из набора (data/backups/sets/…);
+#                                                      # прерванное восстановление повторяется той же командой
 #   bash scripts/deploy.sh maintenance         # включить страницу «технические работы»
 #   bash scripts/deploy.sh rollback-legacy --i-accept-known-vulnerabilities
 #
 # Порядок деплоя (каждый шаг печатает результат; при ошибке следующие не выполняются):
 #   1. предполётная проверка: docker, файл настроек, обязательные настройки владельца и лимиты,
 #      live выключен, свободное место, чистая рабочая папка, целостность базы;
-#   2. копия базы (predeploy) + проверка целостности копии; набор копий ВСЕХ остальных баз в data/
-#      (MDE, Strategy Lab, Backtesting, MI, корпорация) с проверкой — без них деплой не начинается;
+#   2. копия базы (predeploy) + проверка целостности копии; ПОЛНЫЙ набор всех баз в data/ (база приложения,
+#      MDE, Strategy Lab, Backtesting, MI, корпорация), снятых в один момент, с проверкой — без них деплой
+#      не начинается; незавершённое восстановление набора тоже останавливает деплой;
 #   3. git pull --ff-only;
 #   4. СБОРКА образа ДО остановки работающей версии: если сборка не удалась, файлы
 #      возвращаются, прежняя версия продолжает работать без изменений;
@@ -55,6 +57,7 @@ PY="${CP_PYTHON:-python3}"
 CURL="${CP_CURL:-curl}"
 BK=data/backups
 DB=data/journal.db
+RESTORE_MARKER=data/.restore-in-progress.json   # пишет backup.py restore-set; есть файл → восстановление не завершено
 TS=$(date -u +%Y%m%d-%H%M%S)
 HEALTH_WAIT="${CP_HEALTH_WAIT:-150}"
 mkdir -p "$BK" 2>/dev/null || true
@@ -330,6 +333,10 @@ preflight() {  # preflight [no-fetch] → 0 если всё готово; печ
     if [ "$free" -lt 1024 ]; then bad "свободно ${free} МБ — мало (нужно ≥ 1024 МБ для сборки)"; blockers=$((blockers+1)); else ok "свободно ${free} МБ"; fi
   fi
   validate_caddy_files || blockers=$((blockers+1))
+  if [ -f "$RESTORE_MARKER" ]; then
+    bad "не завершено восстановление набора баз ($(grep -o '"set": *"[^"]*"' "$RESTORE_MARKER" | cut -d'"' -f4)): сначала повторите bash scripts/deploy.sh restore-set <набор> --yes"
+    blockers=$((blockers+1))
+  fi
   if [ -f "$DB" ]; then
     if "$PY" "$BACKUP_PY" check-db --db "$DB" >/dev/null 2>&1; then ok "целостность базы ($DB) проверена"; else bad "база $DB повреждена (integrity)"; blockers=$((blockers+1)); fi
   else
@@ -369,8 +376,8 @@ cmd_status() {
   [ -n "$BACKUP_PY" ] && "$PY" "$BACKUP_PY" list-sets --dir "$BK" 2>/dev/null | head -3 | sed 's/^/  набор: /'
 }
 
-backup_set() {  # набор копий всех остальных баз в data/ (кроме базы приложения и самих копий)
-  "$PY" "$BACKUP_PY" create-set --root data --dir "$BK" --kind predeploy --exclude "$DB" --exclude "$BK"
+backup_set() {  # ПОЛНЫЙ набор: все базы в data/, включая базу приложения, в один момент времени (кроме самих копий)
+  "$PY" "$BACKUP_PY" create-set --root data --dir "$BK" --kind predeploy --exclude "$BK"
 }
 
 cmd_backup() {
@@ -538,9 +545,18 @@ cmd_restore_set() {
   [ "$yes" = "--yes" ] || die "Восстановление заменит базы из набора. Добавьте --yes. (Текущие базы будут сохранены в новый набор.)"
   preflight_min
   "$PY" "$BACKUP_PY" verify-set "$dir" || die "набор не прошёл проверку — восстановление не выполнено"
-  backup_set || die "не удалось сохранить текущие базы — восстановление остановлено"
-  dc stop bot >/dev/null 2>&1
-  "$PY" "$BACKUP_PY" restore-set "$dir" --root data --yes || { dc up -d bot >/dev/null 2>&1; die "восстановление набора не удалось"; }
+  dc stop bot >/dev/null 2>&1   # сначала остановка: копия текущих баз снимается без записи, затем замена
+  if [ -f "$RESTORE_MARKER" ]; then
+    warn "предыдущее восстановление не было завершено — текущие базы в смешанном состоянии, их копия не делается"
+  else
+    backup_set || { dc up -d bot >/dev/null 2>&1; die "не удалось сохранить текущие базы — восстановление остановлено, бот запущен как был"; }
+  fi
+  if ! "$PY" "$BACKUP_PY" restore-set "$dir" --root data --yes; then
+    if [ -f "$RESTORE_MARKER" ]; then
+      die "восстановление прервано на середине — бот НЕ запущен (базы в смешанном состоянии). Повторите: bash scripts/deploy.sh restore-set $dir --yes"
+    fi
+    dc up -d bot >/dev/null 2>&1; die "восстановление набора не удалось на подготовке — базы не изменены, бот запущен"
+  fi
   dc up -d bot >/dev/null 2>&1
   wait_healthy "$HEALTH_WAIT" && ok "базы восстановлены из $(basename "$dir"), бот работает" || die "бот не поднялся после восстановления: docker compose logs --tail 100 bot"
 }

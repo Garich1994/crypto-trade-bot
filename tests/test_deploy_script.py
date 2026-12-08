@@ -516,7 +516,10 @@ class DeployScriptTests(unittest.TestCase):
         sets = sorted((self.project / "data" / "backups" / "sets").glob("predeploy-*"))
         self.assertEqual(len(sets), 1, out)                          # набор сделан до обновления
         man = json.loads((sets[0] / "manifest.json").read_text(encoding="utf-8"))
-        self.assertEqual([f["source"] for f in man["files"]], ["corp/orchestrator.db"])   # journal.db и копии — нет
+        # Phase 07.3: полный набор — все базы, включая базу приложения, в один момент; сами копии — нет
+        self.assertEqual([f["source"] for f in man["files"]], ["corp/orchestrator.db", "journal.db"])
+        self.assertTrue(man["complete"])
+        self.assertEqual(man["consistency"], "single-point")
         self.assertEqual(man["files"][0]["tables"], {"workflows": 4})
         code, out = self.run_deploy("restore-set", posix(sets[0]))
         self.assertNotEqual(code, 0)                                 # без --yes не восстанавливает
@@ -531,6 +534,16 @@ class DeployScriptTests(unittest.TestCase):
         con.close()
         self.assertTrue(any("compose stop bot" in c for c in self.calls()))   # базы меняются при остановленном боте
         self.assertEqual(len(list((self.project / "data" / "backups" / "sets").glob("predeploy-*"))), 2)  # + текущее
+
+    def test_incomplete_set_restore_blocks_deploy_before_any_change(self):
+        (self.project / "data" / ".restore-in-progress.json").write_text(
+            '{"set": "predeploy-20261208T000000Z"}', encoding="utf-8")
+        code, out = self.run_deploy()
+        self.assertNotEqual(code, 0)
+        self.assertIn("не завершено восстановление", out)
+        self.assertIn("predeploy-20261208T000000Z", out)
+        self.assertEqual(self.mutating(), [])
+        self.assertEqual(self.head(), self.c1)
 
     def test_corrupt_extra_db_blocks_deploy_before_any_change(self):
         (self.project / "data" / "lab.db").write_bytes(b"SQLite format 3\x00" + b"\x00" * 4000)
