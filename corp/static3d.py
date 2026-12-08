@@ -51,6 +51,10 @@ def root_dir(env=None) -> Path | None:
     if not p:
         return None
     d = Path(p)
+    # Раскладка установки: CP_3D_DIR/current -> releases/<build> (атомарное переключение и откат ссылкой).
+    # Ссылка разрешается при КАЖДОМ запросе (_safe_file → resolve), поэтому переключение не требует перезапуска.
+    if (d / "current").is_dir():
+        return d / "current"
     return d if d.is_dir() else None
 
 

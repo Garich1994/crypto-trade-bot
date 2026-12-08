@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import unittest
 import tempfile
 from pathlib import Path
 
@@ -61,3 +62,27 @@ class Static3dOff(CorpApiBase):
 if __name__ == "__main__":
     import unittest
     unittest.main()
+
+
+class Static3dReleaseLayout(unittest.TestCase):
+    """CP_3D_DIR=/app/3d (как в docker-compose) со ссылкой current -> releases/<build>: раздаётся current,
+    переключение ссылки действует без перезапуска."""
+
+    def test_current_symlink_layout(self):
+        from corp import static3d
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            for b in ("cp3d-a", "cp3d-b"):
+                (base / "releases" / b).mkdir(parents=True)
+                (base / "releases" / b / "app.html").write_text(b, encoding="utf-8")
+            try:
+                os.symlink("releases/cp3d-a", base / "current", target_is_directory=True)
+            except (OSError, NotImplementedError):
+                self.skipTest("символические ссылки недоступны в этой среде")
+            root = static3d.root_dir({"CP_3D_DIR": str(base)})
+            self.assertEqual(root, base / "current")
+            self.assertEqual(static3d._safe_file(root, "app.html").read_text(encoding="utf-8"), "cp3d-a")
+            (base / "current").unlink()
+            os.symlink("releases/cp3d-b", base / "current", target_is_directory=True)
+            self.assertEqual(static3d._safe_file(root, "app.html").read_text(encoding="utf-8"), "cp3d-b")
+            self.assertIsNone(static3d._safe_file(root, "../releases/cp3d-a/app.html"))

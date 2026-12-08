@@ -102,7 +102,7 @@ workflow.started ─► … ─► workflow.succeeded | workflow.failed | workfl
 |---|---|---|
 | Задачи | `task.queued`, `task.started`, `task.progress`, `task.succeeded`, `task.failed`, `task.cancelled`, `task.timed_out`, `task.retry_scheduled`, `task.awaiting_approval` | Пересчёт состояния агента (§3) |
 | Передачи | `handoff.sent`, `handoff.received`, `handoff.ack`, `handoff.redelivered`, `handoff.lost` | `walking_to`; `lost` — короткий индикатор ошибки у отправителя |
-| Процесс | `workflow.started`, `workflow.succeeded`, `workflow.failed`, `workflow.cancelled` | Табло процесса (необязательно) |
+| Процесс | `workflow.started`, `workflow.succeeded`, `workflow.failed`, `workflow.cancelled`, `workflow.paused`, `workflow.resumed` (Phase 11) | Табло процесса (необязательно) |
 | Данные | `data.fetch`, `data.stale`, `data.unavailable`, `data.changed` | Значок у сборщика или аналитика. `data.changed` — новое значение или пересмотр официального ряда, **не торговый сигнал** |
 | Решения | `hypothesis.created`, `decision.made`, `action.recorded` | Табло. Торговых решений нет |
 | Сотрудники | `agent.registered`, `agent.enabled`, `agent.disabled` | Появление и уход со стола |

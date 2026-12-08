@@ -67,7 +67,26 @@ private`. В отличие от `/api/owner/intel`, ответ НЕ содер�
 
 Символов, цен и котировок в `contours` нет.
 
-### v1.4 (ветка `multi-broker`, в production ещё нет) — поле `mt5_research`
+### v1.4 (Phase 11, 3D-команда) — команды и учётные поля
+
+Аддитивно, имя контракта не меняется. Поле отсутствует, если надёжного источника нет (ноль не подставляется).
+
+| Ключ | Значение |
+|---|---|
+| `commands` | `["research","cancel","enabled","approve","reject","pause","resume","retry"]` — клиент отправляет только перечисленные |
+| `virtual_accounts.<книга>.realized_roi_pct` | реализованный результат / капитал × 100 |
+| `virtual_accounts.<книга>.book_value_usd` | учётная стоимость: деньги + стоимость открытых позиций по цене входа |
+| `virtual_accounts.<книга>.closed_trades[]` | безымянные закрытые сделки: `closed_at_s`, `result_usd`, `fees_usd` (≤ 20) |
+| `virtual_accounts.<книга>.closed_stats` | `{n, wins, losses}` |
+
+Не передаются: котировки, ряды, нереализованный P&L, инструменты.
+Команды владельца: `GET /api/corp/approvals`; `POST /api/corp/approvals/{task}/approve|reject`,
+`/api/corp/workflows/{wid}/pause|resume|cancel`, `/api/corp/tasks/{task}/retry` — право `corp.manage`, заголовок
+`X-CP-Request: 1`, необязательный `X-Idempotency-Key` (повтор → `replayed:true`; другой цели → 409
+`idempotency_conflict`); недопустимый переход → 409 `conflict`. События `cp-events/1`: `workflow.paused`,
+`workflow.resumed`.
+
+### v1.5 (ветка `multi-broker`) — поле `mt5_research`
 
 Добавлено поле, остальные поля и имя контракта не меняются. Только счётчики исследования стратегий на истории
 MT5 — без названий инструментов, цен и метрик:
