@@ -3,6 +3,7 @@
     python scripts/mt5_quant_audit.py data        # качество данных, время сервера, спреды, ролловер
     python scripts/mt5_quant_audit.py lookahead   # усечённая история vs полная по всем семействам на реальных барах
     python scripts/mt5_quant_audit.py recheck     # повторная проверка экспериментальных стратегий (вход после ролловера)
+    python scripts/mt5_quant_audit.py revalidate  # воспроизводимость OOS (хеш сделок) + PBO/N_eff/DSR задним числом
 
 Читает личное хранилище ~/cp-private/mt5/history.db; отчёт JSON пишется в ~/cp-private/mt5/research/
 (котировки в отчёт не попадают — только счётчики и медианы). Терминал не нужен, ордеров нет.
@@ -119,9 +120,57 @@ def recheck(hist, hyp_ids=EXPERIMENTAL, record: bool = True) -> dict:
     return out
 
 
+def revalidate(hist) -> dict:
+    """Для каждой гипотезы с OOS-прогоном: пересчёт сетки на отрезке разработки и сделок OOS с ТЕМИ ЖЕ
+    параметрами (не новая проверка), сравнение хеша сделок с записанным, PBO/N_eff/CPCV/DSR."""
+    from brokers.mt5.research import families as FAM
+    from strategy_lab import overfit as O
+    from strategy_lab.registry import Registry
+    reg = Registry(PRIVATE / "strategy_lab_mt5.db")
+    tt = reg.total_trials()
+    out = {"trials": tt, "hypotheses": {}}
+    datas: dict = {}
+    for h in reg.hypotheses():
+        runs = {r["segment"]: r for r in reg.runs(h["hypothesis_id"])}
+        if "oos" not in runs:
+            continue
+        st_ = reg.study(h["study_id"])
+        tf = st_["tf"]
+        if tf not in datas:
+            datas[tf] = PR.Data(hist, tf, PR.UNIVERSE)
+        data = datas[tf]
+        dev0, dev1 = st_["split"]["dev"]
+        oos0, oos1 = st_["split"]["oos"]
+        fam = h["strategy"]
+        grid = FAM.combos(PR._family(fam))
+        is_runs = [(p, PR.run(data, fam, p, t0=dev0, t1=dev1), None) for p in grid]
+        ov = PR.overfit_dev(is_runs, dev0, dev1, tf)
+        oos = PR.run(data, fam, h["params"], t0=oos0, t1=oos1)
+        legacy = (PR.run_single_legacy_order(data, fam, h["params"], t0=oos0, t1=oos1, symbols=list(data.bars))
+                  if fam != FAM.PAIR_FAMILY.name else oos)
+        sha = PR._sha(PR._trade_dicts(legacy))
+        srs = [float(np.mean(PR._r(tr)) / np.std(PR._r(tr), ddof=1)) for _, tr, _ in is_runs
+               if len(tr) >= PR.MIN_TRADES and np.std(PR._r(tr), ddof=1) > 0]
+        var_sr = float(np.var(srs, ddof=1)) if len(srs) > 1 else 0.0
+        ov["dsr_oos_global"] = O.dsr(PR._r(oos), max(1, tt["total_trials_lower_bound"]), var_sr)
+        ov["dsr_oos_study_neff"] = O.dsr(PR._r(oos), max(1.0, ov.get("n_eff") or 1.0), var_sr)
+        row = {"strategy": fam, "tf": tf, "status": h["status"], "params": h["params"],
+               "oos_trades": len(oos), "trades_sha_matches_registry": sha == runs["oos"]["trades_sha"],
+               "symbols_now_vs_study": sorted(data.bars) == sorted(st_["symbols"]),
+               "note_order": "хеш сверяется в порядке сделок mt5-1; новые прогоны — канонический порядок",
+               "overfit": ov}
+        out["hypotheses"][h["hypothesis_id"]] = row
+        print(h["hypothesis_id"], fam, tf, "sha_ok", row["trades_sha_matches_registry"],
+              "pbo", (ov.get("cscv") or {}).get("pbo"), "neff", ov.get("n_eff"),
+              "dsr_global", round(ov["dsr_oos_global"]["dsr"] or 0, 3),
+              "dsr_neff", round(ov["dsr_oos_study_neff"]["dsr"] or 0, 3),
+              "cpcv+", (ov.get("cpcv") or {}).get("share_paths_positive"), flush=True)
+    return out
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("what", choices=("data", "lookahead", "recheck"))
+    ap.add_argument("what", choices=("data", "lookahead", "recheck", "revalidate"))
     ap.add_argument("--symbols", default=",".join(PR.UNIVERSE))
     ap.add_argument("--tfs", default="15m,30m,1h,4h,1d")
     a = ap.parse_args(argv)
@@ -132,6 +181,8 @@ def main(argv=None) -> int:
         rep = data_audit(hist, syms, tfs)
     elif a.what == "recheck":
         rep = recheck(hist)
+    elif a.what == "revalidate":
+        rep = revalidate(hist)
     else:
         from brokers.mt5.research import lookahead as LA
         rep = LA.real_data_check(hist, syms, tfs)

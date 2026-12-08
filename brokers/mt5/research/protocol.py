@@ -172,7 +172,17 @@ def run_single(data: Data, fam_name: str, params: dict, *, t0: int, t1: int, sce
         lo, sh = fn(b, sig_p)
         out += simulate(b, lo, sh, data.costs(s, scenario), stop_atr=params["stop_atr"], rr=params["rr"],
                         max_bars=FAM.MAX_BARS[data.tf], start_i=data.idx(s, t0), end_i=data.idx(s, t1))
-    return sorted(out, key=lambda t: t.entry_t)
+    # mt5-2: канонический порядок (время входа, инструмент) — раньше одновременные сделки шли в порядке списка
+    # инструментов, и бутстреп-интервалы зависели от этого порядка
+    return sorted(out, key=lambda t: (t.entry_t, t.symbol))
+
+
+def run_single_legacy_order(data: Data, fam_name: str, params: dict, *, t0: int, t1: int, symbols) -> list:
+    """Порядок сделок методологии mt5-1 (для сверки хеша с реестром): по символам в порядке `symbols`,
+    затем устойчивая сортировка по времени входа."""
+    tr = run_single(data, fam_name, params, t0=t0, t1=t1)
+    pos = {s: i for i, s in enumerate(symbols)}
+    return sorted(sorted(tr, key=lambda t: pos[t.symbol]), key=lambda t: t.entry_t)
 
 
 def run_pairs(data: Data, params: dict, *, t0: int, t1: int, scenario=BASE) -> list[dict]:
@@ -187,7 +197,7 @@ def run_pairs(data: Data, params: dict, *, t0: int, t1: int, scenario=BASE) -> l
             t["symbol"] = f"{a}/{b}"
             t["mae_usd"] = max(0.0, -t["pnl_usd"])
         out += tr
-    return sorted(out, key=lambda t: t["entry_t"])
+    return sorted(out, key=lambda t: (t["entry_t"], t["symbol"]))
 
 
 def run(data: Data, fam_name: str, params: dict, *, t0: int, t1: int, scenario=BASE) -> list:
