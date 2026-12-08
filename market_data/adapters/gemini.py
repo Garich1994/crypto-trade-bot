@@ -23,6 +23,12 @@ WS_URL = "wss://ws.gemini.com"
 TF = {"1m": "1m", "5m": "5m", "15m": "15m", "1h": "1hr", "1d": "1day"}
 #: Символы CryptoPilot → Gemini. Только рынки в USD (USD ≠ USDT ≠ USDC).
 SYMBOLS = {"BTCUSD": "btcusd", "ETHUSD": "ethusd", "SOLUSD": "solusd"}
+#: Дополнительные спотовые рынки Gemini для треугольного арбитража внутри площадки (economics/tri_watch.py):
+#: кросс-пары к BTC/ETH и USD-рынки их ног. Поток WebSocket по-прежнему только по SYMBOLS.
+EXTRA = {"LTCUSD": ("ltcusd", "LTC", "USD"), "LINKUSD": ("linkusd", "LINK", "USD"),
+         "ETHBTC": ("ethbtc", "ETH", "BTC"), "SOLBTC": ("solbtc", "SOL", "BTC"), "SOLETH": ("soleth", "SOL", "ETH"),
+         "LTCBTC": ("ltcbtc", "LTC", "BTC"), "LINKBTC": ("linkbtc", "LINK", "BTC"),
+         "LINKETH": ("linketh", "LINK", "ETH")}
 
 
 def classify(status: int, body, headers) -> MarketDataError | None:
@@ -34,9 +40,11 @@ def classify(status: int, body, headers) -> MarketDataError | None:
 def native(symbol: str) -> tuple[str, str, str]:
     s = symbol.upper().replace("/", "").replace("-", "")
     g = SYMBOLS.get(s)
-    if g is None:
-        raise BadRequest(f"gemini: символ {symbol} не поддерживается (доступны {', '.join(SYMBOLS)})")
-    return g, s[:-3], "USD"
+    if g is not None:
+        return g, s[:-3], "USD"
+    if s in EXTRA:
+        return EXTRA[s]
+    raise BadRequest(f"gemini: символ {symbol} не поддерживается (доступны {', '.join([*SYMBOLS, *EXTRA])})")
 
 
 class GeminiAdapter(MarketDataAdapter):
