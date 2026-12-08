@@ -40,6 +40,7 @@ def main() -> int:
     ap.add_argument("--end", default="2026-12-01")
     ap.add_argument("--band", type=float, default=0.0, help="v2: полоса без сделок (доля капитала)")
     ap.add_argument("--tag", default="")
+    ap.add_argument("--auto", action="store_true", help="автогипотезы из каталога strategy_lab/autohyp.py")
     a = ap.parse_args()
     source_policy.check("binance", "research", "spot")
     st = HistoryStore(a.history)
@@ -50,7 +51,14 @@ def main() -> int:
     cfg = LowFreqConfig(is_range=(ms(a.is_start), ms(a.oos_start)), oos_range=(ms(a.oos_start), ms(a.end)),
                         core=CORE, band=a.band)
     t0 = time.time()
-    rep = run_lowfreq_study(panel, cfg, venue=Venue.of("gemini"), registry=Registry(a.registry),
+    if a.auto:
+        from strategy_lab.autohyp import run as auto_run
+        rep = auto_run(panel, cfg, venue=Venue.of("gemini"), registry=Registry(a.registry), data_source="binance")
+        if rep.get("status") == "nothing_new":
+            print(rep["note"])
+            return 0
+    else:
+        rep = run_lowfreq_study(panel, cfg, venue=Venue.of("gemini"), registry=Registry(a.registry),
                             title="Low-frequency lf1" + (f" v2 (no-trade band {a.band:.0%}, заявлено после v1; разведка)" if a.band else
                                                           ": trend / relative strength / rotation / regime (daily)"),
                             data_source="binance")
