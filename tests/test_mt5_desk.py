@@ -223,6 +223,13 @@ class Observe(Base):
         self.assertEqual(self.desk(env={**PIN, "MT5_DEMO_EXECUTION": ""}).step()["mode"], "observe")
         self.assertEqual(self.f.sent, [])
 
+    def test_same_tail_other_full_login_stays_observe(self):
+        self.admit()
+        self.switch_on()
+        self.side["USDJPY"] = "buy"
+        self.assertEqual(self.desk(env={**PIN, "MT5_DEMO_ALLOWED_LOGIN": "9999345"}).step()["mode"], "observe")
+        self.assertEqual(self.f.sent, [])
+
     def test_stale_admission_is_dropped(self):
         self.admit()
         self.reg.s["s1"] = study(["USDJPY"], {**GOOD, "oos": {"expectancy_r": -0.1, "profit_factor": 0.8}})
@@ -317,6 +324,19 @@ class Execute(Base):
         self.assertAlmostEqual(p["experimental"]["net_usd"], -7.0, places=1)     # две комиссии по 3.5
         self.assertIn("не является доказательством", p["experimental"]["note"])
         self.assertEqual(list(p["experimental"]["by_strategy"]), ["h1"])
+
+    def test_unknown_order_state_blocks_new_orders(self):
+        self.side["USDJPY"] = "buy"
+        d = self.desk()
+        from brokers.mt5.demo_engine import Decision
+        self.eng.ledger.insert(Decision("desk:experimental:hX:NZDUSD:1", "NZDUSD", "buy", 0.01, 0.58, 0.6, "t", "r"), {})
+        self.eng.ledger.update("desk:experimental:hX:NZDUSD:1", state="unknown")
+        self.eng.reconcile = lambda *a, **k: {"changed": []}             # брокер пока не отвечает о судьбе заявки
+        rep = d.step()
+        self.assertEqual(rep["mode"], "observe")
+        self.assertIn("неизвестно", rep["mode_reason"])
+        self.assertEqual(self.f.sent, [])
+        self.assertEqual(self.store.decisions(code="UNKNOWN_ORDER_STATE")[0]["outcome"], "blocked")
 
     def test_kill_switch_blocks_and_is_logged(self):
         self.side["USDJPY"] = "buy"

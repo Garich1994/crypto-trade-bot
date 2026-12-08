@@ -415,8 +415,9 @@ class TradingDesk:
         pin = (self.env.get("MT5_DEMO_ALLOWED_LOGIN") or "").strip()
         if not pin.isdigit():
             return "observe", "в окружении нет MT5_DEMO_ALLOWED_LOGIN — исполнение не разрешено"
-        if str(acc.get("login_tail") or "") != pin[-3:]:
-            return "observe", "подключён не тот счёт, что указан владельцем"
+        live = str(_g(self.c.mt5.account_info(), "login", "") or "")
+        if live != pin or str(acc.get("login_tail") or "") != pin[-3:]:
+            return "observe", "подключён не тот счёт, что разрешён владельцем (сверка полного номера)"
         return "execute", "эксперимент включён владельцем"
 
     # ---- Market Scanner
@@ -495,6 +496,15 @@ class TradingDesk:
             rep["errors"].append(msg)
             S.error(cid, "reconcile", msg)
             return self._save(rep)
+        # неизвестное состояние своей заявки (потерян ответ брокера) после сверки — новых заявок нет
+        pend = [i["decision_id"] for i in self.eng.ledger.intents(("pending", "unknown"))
+                if i["decision_id"].startswith("desk:")]
+        if pend and md == "execute":
+            md = "observe"
+            rep["mode"], rep["mode_reason"] = md, (f"состояние {len(pend)} заявок неизвестно после сверки — новые "
+                                                   "заявки не отправляются до выяснения")
+            S.log(cid, "guard", "risk.risk_manager", "blocked", rep["mode_reason"], code="UNKNOWN_ORDER_STATE",
+                  detail={"decisions": pend})
         # Quant Researcher + Skeptic: допуски владельца перепроверяются по реестру на каждом шаге
         cands = {c["hypothesis_id"]: c for c in candidates(self.reg, forward_stats=self.forward_stats)}
         active = []
