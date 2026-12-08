@@ -11,8 +11,11 @@ services:
       # Журнал сборщика 24/7 (~/cp-private/data) — только на чтение: приложение берёт из него закрытые свечи
       # и статус сборщика вместо повторного сбора. Каталог задаётся PRIVATE_COLLECTOR_DATA_DIR в .env сервера.
       PRIVATE_FORWARD_DB_PATH: /private-collector/forward_journal.db
+      # 3D Headquarters: статическая сборка (каталог 3d/current -> releases/<build>); без каталога маршрут /3d/ выключен.
+      CP_3D_DIR: /app/3d
     volumes:
       - ./data:/app/data
+      - ./3d:/app/3d:ro
       - ${PRIVATE_COLLECTOR_DATA_DIR:-./data/private-collector}:/private-collector:ro
     expose:
       - "8080"

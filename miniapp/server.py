@@ -768,6 +768,8 @@ def create_app() -> web.Application:
     if os.environ.get("CORP_API_ENABLED", "").strip() == "1":   # Phase 07: по умолчанию выключено
         from corp import api as corp_api
         corp_api.setup(app)
+        from corp import static3d          # 3D Headquarters под /3d/ (включается только при CP_3D_DIR; тот же origin и cookie)
+        static3d.setup(app)
     # Статика: локально поставленные библиотеки (TradingView Lightweight Charts).
     _vendor = _INDEX.parent / "vendor"
     if _vendor.is_dir():

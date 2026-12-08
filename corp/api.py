@@ -10,6 +10,12 @@
 - POST /api/corp/research                — (владелец) запустить разрешённое исследование «макро-бриф»
 - POST /api/corp/workflows/{id}/cancel   — (владелец) отменить
 - POST /api/corp/agents/{id}/enabled     — (владелец) включить/выключить модуль (критические — нельзя)
+- GET  /api/corp/approvals                — (владелец) задачи, ожидающие решения владельца
+- POST /api/corp/approvals/{task}/approve | /reject       — (владелец) решение по воротам задачи
+- POST /api/corp/workflows/{id}/pause | /resume           — (владелец) пауза / продолжение workflow
+- POST /api/corp/tasks/{id}/retry         — (владелец) повтор упавшей задачи (+1 попытка)
+  Команды: право corp.manage, допустимые переходы (иначе 409, состояние не меняется), заголовок X-Idempotency-Key
+  (повтор с тем же ключом — прежний ответ без повторного выполнения), запись в аудит и в журнал событий.
 - GET  /owner/command                    — страница Owner Command Center (данные — только через API)
 
 Изоляция: фильтр видимости — в SQL журнала (corp/journal.py). Гость видит только public, пользователь — public и
@@ -29,7 +35,7 @@ from aiohttp import web
 from core import roles
 from corp import ai_provider, regulatory, sources
 from corp.journal import Viewer, now_iso
-from corp.orchestrator import QueueFull
+from corp.orchestrator import OrchestratorError, QueueFull
 from corp.registry import RegistryError
 from corp.scheduler import enabled_by_env
 from corp.service import CorpService
@@ -42,6 +48,8 @@ _GLOBAL_PAGE = Path(__file__).resolve().parent / "static" / "owner_global.html"
 #: виды заданий, которые владелец может запустить из веб-интерфейса
 RESEARCH_KINDS = ("macro_brief", "calendar", "market_review", "trading_research", "news_scan", "director_review",
                   "global_markets", "onchain_review", "arbitrage_watch")
+#: задания с воротами подтверждения владельца (POST /api/corp/research {"require_approval": true})
+APPROVAL_KINDS = ("macro_brief",)
 #: официальные источники, чьи суточные лимиты запросов показываются в Command Center
 HTTP_SOURCES = ("bls", "nyfed", "eurostat", "fed_board", "treasury", "eia", "worldbank", "ecb_data")
 HEARTBEAT_S = float(os.environ.get("CORP_SSE_HEARTBEAT_S", 15))
@@ -291,9 +299,14 @@ async def api_research(request: web.Request) -> web.Response:
     kind = (body or {}).get("kind", "macro_brief")
     if kind not in RESEARCH_KINDS:
         raise ApiError(400, "Разрешены только задания: " + ", ".join(RESEARCH_KINDS) + ".", "bad_request")
+    want_gate = bool((body or {}).get("require_approval"))
+    if want_gate and kind not in APPROVAL_KINDS:          # ворота владельца есть не у всех заданий — молча не игнорируем
+        raise ApiError(400, "Подтверждение владельца поддерживается только для: " + ", ".join(APPROVAL_KINDS) + ".",
+                       "bad_request")
     idem = (request.headers.get("X-Idempotency-Key") or "")[:64] or None
     try:
-        sub = await asyncio.to_thread(lambda: rt.start(kind, owner_user_id=uid, idempotency_key=idem))
+        sub = await asyncio.to_thread(lambda: rt.start(kind, owner_user_id=uid, idempotency_key=idem,
+                                                       require_owner_approval=want_gate))
     except QueueFull as exc:
         raise ApiError(429, str(exc)[:200], "queue_full") from None
     except Exception as exc:  # noqa: BLE001
@@ -312,6 +325,76 @@ async def api_cancel(request: web.Request) -> web.Response:
     n = await asyncio.to_thread(lambda: _rt(request).orch.cancel(wid, actor_id=uid))
     audit("corp.cancel", actor_id=uid, channel="web", target=wid, result="ok", ip=client_ip(request))
     return json_resp({"ok": True, "cancelled_tasks": n})
+
+
+COMMANDS = ("research", "cancel", "enabled", "approve", "reject", "pause", "resume", "retry")   # реально работающие команды
+
+
+def _kick(request: web.Request) -> None:
+    """После решения владельца продолжить исполнение очереди в фоне (как после запуска исследования)."""
+    t = asyncio.create_task(asyncio.to_thread(_rt(request).drain))
+    request.app["corp_bg"].add(t)
+    t.add_done_callback(request.app["corp_bg"].discard)
+
+
+async def _command(request: web.Request, name: str, target: str, fn, *, kick: bool) -> web.Response:
+    """Единый путь команд владельца: право → идемпотентность → допустимый переход → аудит → ответ."""
+    uid = require_perm(request, "corp.manage")
+    if not (target.startswith(("wf_", "tk_")) and len(target) <= 40 and all(c.isalnum() or c == "_" for c in target)):
+        raise ApiError(400, "Неверный идентификатор.", "bad_request")
+    orch = _rt(request).orch
+    idem = (request.headers.get("X-Idempotency-Key") or "")[:64] or None
+    key = f"{name}:{uid}:{idem}" if idem else None
+    prior = await asyncio.to_thread(orch.command_replay, key)
+    if prior is not None:
+        if prior["command"] != name or prior["target"] != target:
+            raise ApiError(409, "Ключ идемпотентности уже использован для другой команды.", "idempotency_conflict")
+        audit("corp." + name, actor_id=uid, channel="web", target=target, result="replayed", ip=client_ip(request))
+        prior.pop("command", None), prior.pop("target", None)
+        return json_resp({"ok": True, "replayed": True, **prior})
+    try:
+        out = await asyncio.to_thread(lambda: fn(orch, target, actor_id=uid))
+    except OrchestratorError as exc:
+        audit("corp." + name, actor_id=uid, channel="web", target=target, result="conflict", ip=client_ip(request))
+        raise ApiError(409, str(exc)[:200], "conflict") from None
+    await asyncio.to_thread(orch.command_record, key, name, target, uid, out)
+    audit("corp." + name, actor_id=uid, channel="web", target=target, result="ok", ip=client_ip(request))
+    if kick:
+        _kick(request)
+    return json_resp({"ok": True, "replayed": False, **out})
+
+
+async def api_approvals(request: web.Request) -> web.Response:
+    require_perm(request, "corp.read")
+    items = await asyncio.to_thread(_rt(request).orch.awaiting_approvals)
+    return json_resp({"ok": True, "approvals": items, "note": "Подтверждение относится только к воротам задачи и не "
+                      "разрешает ни тестовую, ни реальную торговлю."})
+
+
+async def api_approve(request: web.Request) -> web.Response:
+    return await _command(request, "approve", request.match_info["tid"],
+                          lambda o, t, actor_id: (o.approve(t, actor_id=actor_id), {"task_id": t, "approved": True})[1],
+                          kick=True)
+
+
+async def api_reject(request: web.Request) -> web.Response:
+    return await _command(request, "reject", request.match_info["tid"], lambda o, t, actor_id: o.reject(t, actor_id=actor_id),
+                          kick=False)
+
+
+async def api_pause(request: web.Request) -> web.Response:
+    return await _command(request, "pause", request.match_info["wid"], lambda o, t, actor_id: o.pause(t, actor_id=actor_id),
+                          kick=False)
+
+
+async def api_resume(request: web.Request) -> web.Response:
+    return await _command(request, "resume", request.match_info["wid"], lambda o, t, actor_id: o.resume(t, actor_id=actor_id),
+                          kick=True)
+
+
+async def api_retry(request: web.Request) -> web.Response:
+    return await _command(request, "retry", request.match_info["tid"], lambda o, t, actor_id: o.retry(t, actor_id=actor_id),
+                          kick=True)
 
 
 async def api_agent_enabled(request: web.Request) -> web.Response:
@@ -371,6 +454,30 @@ FINANCE_3D_FIELDS = ("label", "capital_usd", "cash_usd", "realized_pnl_usd", "to
                      "max_drawdown_pct")
 
 
+def book_extras(x: dict) -> dict:
+    """cp-3d-finance v1.4 (серверный учёт, без рыночных данных): реализованная доходность, учётная стоимость по цене входа,
+    обезличенный список закрытых сделок (время, результат, комиссии — без инструмента и цен). Поле, которое нельзя
+    вычислить достоверно, не добавляется (клиент покажет «данные недоступны», а не ноль). Нереализованный результат
+    и рыночная оценка здесь не считаются: им нужна лицензионная котировка, в 3D она не передаётся."""
+    def num(v):
+        return isinstance(v, (int, float)) and not isinstance(v, bool)
+    out: dict = {}
+    cap, realized, cash = x.get("capital_usd"), x.get("realized_pnl_usd"), x.get("cash_usd")
+    if num(cap) and cap > 0 and num(realized):
+        out["realized_roi_pct"] = round(realized / cap * 100, 4)          # за всё время, по реализованному результату
+    opens = x.get("open_positions") or []
+    if num(cash) and all(num(p.get("cost_usd")) and num(p.get("entry_fee")) for p in opens):
+        out["book_value_usd"] = round(cash + sum(p["cost_usd"] + p["entry_fee"] for p in opens), 2)   # по цене входа
+    closed = [c for c in (x.get("closed_recent") or []) if num(c.get("pnl_usd"))]
+    if x.get("closed_recent") is not None:
+        out["closed_trades"] = [{"closed_at_s": c.get("closed_at"), "result_usd": round(c["pnl_usd"], 2),
+                                 "fees_usd": round((c.get("entry_fee") or 0) + (c.get("exit_fee") or 0), 4)}
+                                for c in closed[:20]]
+        out["closed_stats"] = {"n": len(closed), "wins": sum(1 for c in closed if c["pnl_usd"] > 0),
+                               "losses": sum(1 for c in closed if c["pnl_usd"] < 0)}
+    return out
+
+
 def finance_3d(rt, owner: int) -> dict:
     """Финансовые показатели для 3D: виртуальный счёт (без позиций и цен), исследования, сотрудники, расходы."""
     from corp import owner_intel
@@ -381,7 +488,7 @@ def finance_3d(rt, owner: int) -> dict:
     if isinstance(paper, dict) and paper.get("status") != "unavailable":
         for b, x in paper.items():
             books[b] = {**{k: x.get(k) for k in FINANCE_3D_FIELDS}, "open_positions": len(x.get("open_positions") or []),
-                        "closed_recent": len(x.get("closed_recent") or [])}
+                        "closed_recent": len(x.get("closed_recent") or []), **book_extras(x)}
     else:
         books = {"status": "unavailable", "reason": (paper or {}).get("reason")}
     lab = owner_intel._safe(owner_intel._lab)
@@ -395,6 +502,7 @@ def finance_3d(rt, owner: int) -> dict:
             "workflows": [{k: w.get(k) for k in ("kind", "status", "finished_ms")}
                           for w in rt.orch.workflows(is_owner=True, limit=20)],
             "owner_commands": [{"kind": k, "title": KINDS.get(k, k)} for k in RESEARCH_KINDS],
+            "commands": list(COMMANDS),
             "costs": {"usd": 0.0}, "trading_permission": "none",
             "note": "Только виртуальный учёт и состояние корпорации. Цены, свечи, стаканы, инструменты позиций и "
                     "рыночные ряды в 3D не передаются. Реальных сделок нет."}
@@ -488,6 +596,12 @@ def setup(app: web.Application, runtime=None) -> None:
     app.router.add_post("/api/corp/research", api_research)
     app.router.add_post("/api/corp/workflows/{wid}/cancel", api_cancel)
     app.router.add_post("/api/corp/agents/{aid}/enabled", api_agent_enabled)
+    app.router.add_get("/api/corp/approvals", api_approvals)
+    app.router.add_post("/api/corp/approvals/{tid}/approve", api_approve)
+    app.router.add_post("/api/corp/approvals/{tid}/reject", api_reject)
+    app.router.add_post("/api/corp/workflows/{wid}/pause", api_pause)
+    app.router.add_post("/api/corp/workflows/{wid}/resume", api_resume)
+    app.router.add_post("/api/corp/tasks/{tid}/retry", api_retry)
     app.router.add_get("/owner/command", command_center)
     app.router.add_get("/api/owner/intel", api_owner_intel)
     app.router.add_get("/owner/intel", owner_intel_page)

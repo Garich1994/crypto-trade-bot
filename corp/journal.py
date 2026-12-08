@@ -37,6 +37,7 @@ EVENT_TYPES = (
     "data.fetch", "data.stale", "data.unavailable", "data.changed",
     "hypothesis.created", "decision.made", "action.recorded",
     "workflow.started", "workflow.succeeded", "workflow.failed", "workflow.cancelled",
+    "workflow.paused", "workflow.resumed",
     "system.heartbeat", "system.recover", "system.maintenance",
     "agent.registered", "agent.enabled", "agent.disabled", "schedule.fired", "schedule.skipped",
 )

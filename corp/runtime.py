@@ -211,8 +211,7 @@ class Runtime:
             for _ in range(max_rounds):
                 n = self.orch.run_until_idle(workers=workers)
                 total += n
-                pending = self.orch.queue(is_owner=True)["counts"] or {}
-                if not pending.get("queued") and not pending.get("running"):
+                if not self.orch.has_work():              # на паузе / ждёт владельца — не крутить цикл вхолостую
                     break
                 if n == 0:
                     sleep(1.0)
