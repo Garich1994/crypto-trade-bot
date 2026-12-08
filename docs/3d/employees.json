@@ -4,16 +4,22 @@
    "agent_id": "ai_management.ai_director",
    "agent_kind": "coordinator",
    "capabilities": [
-    "стратегическое планирование"
+    "оценка отделов",
+    "недостающие данные",
+    "план ≤ 5 задач в сутки с бюджетом",
+    "ресурсы",
+    "сводка владельцу"
    ],
    "critical": false,
    "department_id": "ai_management",
    "department_name": "AI Management",
-   "display_name": "Директор (план)",
-   "enabled": false,
-   "operational_status": "planned",
+   "display_name": "Директор",
+   "enabled": true,
+   "operational_status": "active",
    "role": "AI Director",
-   "supported_workflows": [],
+   "supported_workflows": [
+    "director_review"
+   ],
    "version": "1"
   },
   {
@@ -525,16 +531,20 @@
    "agent_id": "intelligence.news_analyst",
    "agent_kind": "algorithmic",
    "capabilities": [
-    "классификация новостей"
+    "RSS ФРС/EIA/ЕЦБ",
+    "дедупликация",
+    "классификация по таблице правил"
    ],
    "critical": false,
    "department_id": "intelligence",
    "department_name": "Market Intelligence",
    "display_name": "Новостной аналитик",
-   "enabled": false,
-   "operational_status": "unavailable",
+   "enabled": true,
+   "operational_status": "active",
    "role": "News Analyst",
-   "supported_workflows": [],
+   "supported_workflows": [
+    "news_scan"
+   ],
    "version": "1"
   },
   {

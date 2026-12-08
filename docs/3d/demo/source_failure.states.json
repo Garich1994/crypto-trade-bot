@@ -6,8 +6,8 @@
     "visual_state": "at_desk_idle"
    },
    "ai_management.ai_director": {
-    "operational_state": "planned",
-    "visual_state": "not_hired"
+    "operational_state": "idle",
+    "visual_state": "resting"
    },
    "data_center.bls_collector": {
     "operational_state": "error",
@@ -62,8 +62,8 @@
     "visual_state": "not_hired"
    },
    "intelligence.news_analyst": {
-    "operational_state": "unavailable",
-    "visual_state": "not_hired"
+    "operational_state": "idle",
+    "visual_state": "resting"
    },
    "intelligence.onchain_analyst": {
     "operational_state": "planned",

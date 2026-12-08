@@ -2,21 +2,23 @@
  "employees": [
   {
    "agent_id": "ai_management.ai_director",
-   "blocker": "нет определённой функции; LLM на VPS не установлена (бюджет $0, ресурсы — см. docs/LOCAL_LLM.md)",
+   "blocker": null,
    "department_id": "ai_management",
    "department_name": "AI Management",
-   "desk": "vacancy",
-   "display_name": "Директор (план)",
+   "desk": "staffed",
+   "display_name": "Директор",
    "in_3d_v1": true,
    "is_llm": false,
-   "level": "blocked",
+   "level": "working",
    "merged_into": null,
    "nature": "rules",
    "receives_from": [],
    "role": "AI Director",
    "sends_to": [],
-   "status": "planned",
-   "workflows": []
+   "status": "active",
+   "workflows": [
+    "director_review"
+   ]
   },
   {
    "agent_id": "ai_management.ai_coordinator",
@@ -673,21 +675,23 @@
   },
   {
    "agent_id": "intelligence.news_analyst",
-   "blocker": "новостные источники не прошли проверку условий для этого контура",
+   "blocker": null,
    "department_id": "intelligence",
    "department_name": "Market Intelligence",
-   "desk": "vacancy",
+   "desk": "staffed",
    "display_name": "Новостной аналитик",
    "in_3d_v1": true,
    "is_llm": false,
-   "level": "blocked",
+   "level": "working",
    "merged_into": null,
    "nature": "rules",
    "receives_from": [],
    "role": "News Analyst",
    "sends_to": [],
-   "status": "unavailable",
-   "workflows": []
+   "status": "active",
+   "workflows": [
+    "news_scan"
+   ]
   },
   {
    "agent_id": "intelligence.onchain_analyst",

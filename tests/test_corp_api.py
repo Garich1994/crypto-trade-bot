@@ -74,8 +74,8 @@ class AgentsAndEvents(CorpApiBase):
         body = await r.json()
         self.assertEqual(r.status, 200)
         st = {a["agent_id"]: a for a in body["agents"]}
-        self.assertEqual(st["ai_management.ai_director"]["operational_state"], "planned")
-        self.assertEqual(st["ai_management.ai_director"]["visual_state"], "not_hired")
+        self.assertEqual(st["intelligence.market_intelligence_director"]["operational_state"], "unavailable")
+        self.assertEqual(st["ai_management.ai_director"]["operational_state"], "idle")
         self.assertEqual(st["data_center.bls_collector"]["operational_state"], "idle")
         self.assertTrue(all(a["agent_kind"] != "llm" for a in body["agents"]))
         self.emit(A)                                                   # задача пользователя A

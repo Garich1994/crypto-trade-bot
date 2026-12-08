@@ -126,7 +126,7 @@ class Registry(unittest.TestCase):
         with self.assertRaises(RegistryError):
             reg.set_enabled("risk.risk_manager", False, actor_id=1, ts="t")
         with self.assertRaises(RegistryError):
-            reg.set_enabled("ai_management.ai_director", True, actor_id=1, ts="t")
+            reg.set_enabled("intelligence.market_intelligence_director", True, actor_id=1, ts="t")
         reg.set_enabled("data_center.eurostat_collector", False, actor_id=1, ts="t")
         self.assertFalse(reg.runnable("data_center.eurostat_collector"))
         for bad in (dict(agent_kind="llm"), dict(permissions=("trade.execute",)),
@@ -258,7 +258,7 @@ class Orchestration(unittest.TestCase):
     def test_refusals_and_deadline(self):
         o = self.make({"a": lambda c: {}}, names=("a",))
         with self.assertRaises(OrchestratorError):
-            o.submit("t", [TaskSpec("x", "ai_management.ai_director")], owner_user_id=1)   # не реализован
+            o.submit("t", [TaskSpec("x", "intelligence.market_intelligence_director")], owner_user_id=1)   # не реализован
         with self.assertRaises(OrchestratorError):
             o.submit("t", [TaskSpec("a", "operations.a", deps=("b",)), TaskSpec("b", "operations.a", deps=("a",))],
                      owner_user_id=1)

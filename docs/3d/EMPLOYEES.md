@@ -7,7 +7,7 @@
 | agent_id | Сотрудник | Отдел | Вид | Статус | Критичный |
 |---|---|---|---|---|---|
 | `ai_management.ai_coordinator` | Координатор | AI Management (`ai_management`) | coordinator | active | нет |
-| `ai_management.ai_director` | Директор (план) | AI Management (`ai_management`) | coordinator | planned | нет |
+| `ai_management.ai_director` | Директор | AI Management (`ai_management`) | coordinator | active | нет |
 | `data_center.bls_collector` | Сборщик BLS | Data Center (`data_center`) | service | active | нет |
 | `data_center.data_quality_inspector` | Контролёр качества данных | Data Center (`data_center`) | algorithmic | active | нет |
 | `data_center.ecb_collector` | Сборщик ЕЦБ | Data Center (`data_center`) | service | unavailable | нет |
@@ -21,7 +21,7 @@
 | `intelligence.macro_analyst` | Макроаналитик | Market Intelligence (`intelligence`) | algorithmic | active | нет |
 | `intelligence.market_intelligence_coordinator` | Координатор Market Intelligence | Market Intelligence (`intelligence`) | algorithmic | active | нет |
 | `intelligence.market_intelligence_director` | Директор Market Intelligence (Phase 06, не подключён) | Market Intelligence (`intelligence`) | algorithmic | unavailable | нет |
-| `intelligence.news_analyst` | Новостной аналитик | Market Intelligence (`intelligence`) | algorithmic | unavailable | нет |
+| `intelligence.news_analyst` | Новостной аналитик | Market Intelligence (`intelligence`) | algorithmic | active | нет |
 | `intelligence.onchain_analyst` | On-chain аналитик | Market Intelligence (`intelligence`) | algorithmic | planned | нет |
 | `intelligence.regime_analyst` | Аналитик режима рынка | Market Intelligence (`intelligence`) | algorithmic | active | нет |
 | `intelligence.technical_analyst` | Технический аналитик | Market Intelligence (`intelligence`) | algorithmic | active | нет |
@@ -43,4 +43,4 @@
 | `strategy_lab.skeptic` | Скептик стратегий | Strategy Lab (`strategy_lab`) | risk_gate | active | нет |
 | `strategy_lab.strategy_developer` | Разработчик стратегий | Strategy Lab (`strategy_lab`) | algorithmic | active | нет |
 
-Всего сотрудников: 36; отделов: 10; реализовано (`active`): 29.
+Всего сотрудников: 36; отделов: 10; реализовано (`active`): 31.

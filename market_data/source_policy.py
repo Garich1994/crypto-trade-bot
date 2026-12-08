@@ -279,6 +279,58 @@ register(SourcePolicy(
            "перепродажа сырых логов как отдельного продукта запрещена условиями PublicNode"),
 ))
 
+#: Вторая площадка для межбиржевого арбитража (2026-12-08, docs/ARBITRAGE_SECOND_VENUE.md). Условия прочитаны
+#: в браузере (полный текст рендерится скриптом; PDF-копия условий Binance.US отдаёт 403 CloudFront и не читалась).
+_ARB2_REVIEWED = "2026-12-08"
+
+register(SourcePolicy(
+    source="binance_us", status="approved", private_only=True,
+    permissions=frozenset({"collect", "diagnostic", "private_research"}),
+    markets=frozenset({"spot"}), hosts=("https://api.binance.us",),
+    basis=("Binance.US Terms of Use (Last updated: December 2, 2026), раздел Intellectual Property: данные, "
+           "полученные в т. ч. «through the BAM APIs», — «Materials»; лицензия «to access and use the Materials for "
+           "your non-commercial personal or internal business uses»; НЕ разрешены перепродажа, «distribution, public "
+           "performance, or public display», «modification or derivative uses», использование не по назначению. "
+           "Условия обязательны и при простом доступе к «BAM APIs». Запрет роботов (Prohibited Use, «Introduce "
+           "Harmful Code») касается «monitor or copy our Website», а не документированного публичного API; "
+           "публичные эндпоинты рыночных данных документированы без ключа (security type NONE), лимит 6000 веса/мин "
+           "на IP. Страница market-history: коммерческие торговые сервисы и трансляция данных — только с письменного "
+           "согласия. Поэтому — ТОЛЬКО личный режим владельца (житель США): сбор снимков стакана и личные "
+           "исследования (межбиржевой арбитраж, без торговли). Хранение сырых стаканов, показ кому-либо, эталон "
+           "исполнения и коммерческое использование НЕ разрешены."),
+    terms=("https://www.binance.us/terms-of-use", "https://www.binance.us/institutions/market-history",
+           "https://docs.binance.us/", "https://www.binance.us/fees"),
+    reviewed=_ARB2_REVIEWED,
+    decided_by="Second venue research: лицензия ToU на некоммерческое личное использование; владелец может сузить "
+               "через MDE_POLICY_DENY=binance_us",
+    notes=("остаточная неясность: «derivative uses» в условиях не определены — расчёт личной статистики "
+           "(спред после комиссий, длительность окон) трактуется как использование, а не производное произведение; "
+           "результаты никому не показываются и не публикуются",
+           "market-history: данные «for general informational purposes only» — наблюдение, не основание для сделок",
+           "рынки в USD (BTCUSD, ETHUSD): USD ≠ USDT/USDC; комиссия BTC/USD, ETH/USD — 0 % maker / 0,02 % taker",
+           "сервер в Германии: 2026-12-07 api.binance.us отвечал 200 (docs/DATA_SOURCES.md §1); ответ 451/403 geo — "
+           "окончательный, обхода нет; оператор — житель США, сервер не используется для обхода его ограничений"),
+))
+register(SourcePolicy(
+    source="bitstamp", status="unconfirmed", permissions=frozenset({"diagnostic"}),
+    markets=frozenset({"spot"}), hosts=("https://www.bitstamp.net",),
+    basis=("Terms of Use — Bitstamp USA Inc (Last Updated 23 July 2026): §16 запрещает «develop any third-party "
+           "applications that interact with our Services without our prior written consent»; §17 — цены и сделки "
+           "сайта не могут быть «scraped, collected or distributed… whether manual or automated», «Systematically "
+           "download and store Site content» запрещено; лицензия на Materials — «personal, informational and/or "
+           "non-commercial use» только для просмотра/скачивания копии с сайта. Запрет роботов §16 исключает "
+           "«interface… provided by Bitstamp» (публичный API), но явной лицензии на автоматический сбор данных API "
+           "для личных исследований нет; страница API говорит только о коммерческом Data License Agreement "
+           "(partners@bitstamp.net). Допустимость не подтверждена — только разовая диагностика."),
+    terms=("https://www.bitstamp.net/legal/terms-of-use/inc/", "https://www.bitstamp.net/api/",
+           "https://www.bitstamp.net/fee-schedule/"),
+    reviewed=_ARB2_REVIEWED, decided_by="Second venue research: правило «запрет при неподтверждённой допустимости»",
+    notes=("для включения нужно письменное подтверждение Bitstamp (partners@bitstamp.net), что личный "
+           "автоматический сбор публичных данных API допустим — решение владельца, CryptoPilot не пишет поставщикам",
+           "лимит публичного API: 400 запросов/с, 10 000 запросов за 10 минут",
+           "базовая комиссия 0,30 % maker / 0,40 % taker — почти не оставляет арбитражу шансов против Gemini 1,20 %"),
+))
+
 
 def _denied_by_env() -> set[tuple[str, str]]:
     raw = os.environ.get("MDE_POLICY_DENY", "")

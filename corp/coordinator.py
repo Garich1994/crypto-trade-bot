@@ -16,7 +16,9 @@ KINDS = {"macro_brief": "Макро-бриф по официальным ист�
          "calendar": "Календарь экономических публикаций (BLS, FOMC)",
          "market_review": "Обзор рынка BTC/ETH/SOL-USD (личный режим владельца, Gemini)",
          "trading_research": "Торговое исследование: рынок → гипотезы → бэктест → Скептик → риск → портфель → "
-                             "виртуальное исполнение → результаты → финансовый контроль (личный режим)"}
+                             "виртуальное исполнение → результаты → финансовый контроль (личный режим)",
+         "news_scan": "Официальные ленты: ФРС, EIA, ЕЦБ (новостной аналитик)",
+         "director_review": "Обзор директора: состояние отделов, недостающие данные, план с бюджетом"}
 #: короткие названия рядов для раздела «изменения»
 SERIES_TITLES = {"CUUR0000SA0": "CPI-U (индекс, без сез. корр.)", "CUSR0000SA0": "CPI-U (индекс, с сез. корр.)",
                  "CUUR0000SA0L1E": "Core CPI (индекс)", "LNS14000000": "Безработица США, %",
@@ -72,6 +74,17 @@ class Coordinator:
         params.setdefault("as_of_ms", None)
         if kind == "calendar":
             return self._submit_calendar(owner_user_id=owner_user_id, params=params, idempotency_key=idempotency_key)
+        if kind == "news_scan":
+            return self.orch.submit("news_scan", [TaskSpec("news_scan", "intelligence.news_analyst", priority=8,
+                                                           input=params, max_attempts=2, backoff_s=2.0)],
+                                    owner_user_id=owner_user_id, params=params, idempotency_key=idempotency_key,
+                                    deadline_s=params.get("deadline_s", 300))
+        if kind == "director_review":
+            return self.orch.submit("director_review", [TaskSpec("director_review", "ai_management.ai_director",
+                                                                 priority=3, input={"submit": False, **params},
+                                                                 max_attempts=1)],
+                                    owner_user_id=owner_user_id, params=params, idempotency_key=idempotency_key,
+                                    deadline_s=params.get("deadline_s", 120))
         if kind in ("market_review", "trading_research"):
             return self._submit_market(owner_user_id=owner_user_id, params=params, idempotency_key=idempotency_key,
                                        kind=kind)

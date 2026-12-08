@@ -10,7 +10,7 @@ import threading
 import time
 from datetime import datetime, timezone
 
-from corp import analysts, regulatory, validation
+from corp import analysts, director, news, regulatory, validation
 from corp.collectors import bls, eurostat, fed, nyfed
 from corp.coordinator import Coordinator, build_calendar_report, build_report
 from corp.http import Fetcher, FetchError, QuotaExceeded, TemporaryFetchError
@@ -174,7 +174,9 @@ class Runtime:
                                 plan_missing=ctx.input.get("plan_missing", []), collectors=risk["collectors"],
                                 regulatory=ctx.inputs.get("regulatory_scan"))
 
-        return {"data_center.bls_collector": _wrap_fetch(h_bls), "data_center.nyfed_collector": _wrap_fetch(h_nyfed),
+        return {"ai_management.ai_director": director.make_handler(self),
+                "intelligence.news_analyst": news.make_handler(self),
+                "data_center.bls_collector": _wrap_fetch(h_bls), "data_center.nyfed_collector": _wrap_fetch(h_nyfed),
                 "data_center.eurostat_collector": _wrap_fetch(h_eurostat), "data_center.fed_calendar": _wrap_fetch(h_fed),
                 "intelligence.macro_analyst": h_macro, "intelligence.market_intelligence_coordinator": h_mi,
                 "risk.independent_validator": h_validate, "risk.risk_manager": h_risk,

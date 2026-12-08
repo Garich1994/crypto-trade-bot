@@ -54,7 +54,8 @@ SOURCES: dict[str, OfficialSource] = {s.key: s for s in (
     OfficialSource(
         "ecb", "European Central Bank Data Portal", "unavailable", (), ("https://data-api.ecb.europa.eu",),
         "Source: ECB", ("https://www.ecb.europa.eu/home/disclaimer/html/index.en.html",), {},
-        "условия прочитаны только в пересказе; API 2026-12-07 отвечал 503/тайм-аут — не используется."),
+        "условия прочитаны только в пересказе; API 2026-12-07 отвечал 503/тайм-аут — не используется. "
+        "2026-12-08: условия перечитаны, курсы EXR собираются через отдельный ключ ecb_data."),
     OfficialSource(
         "sec", "U.S. Securities and Exchange Commission", "requires_owner_action", (), ("https://www.sec.gov",),
         "Source: U.S. SEC", ("https://www.sec.gov/about/privacy-information#security",),
@@ -66,6 +67,79 @@ SOURCES: dict[str, OfficialSource] = {s.key: s for s in (
     OfficialSource("esma", "European Securities and Markets Authority", "unconfirmed", (), ("https://www.esma.europa.eu",),
                    "Source: ESMA", ("https://www.esma.europa.eu/legal-notice",), {},
                    "воспроизведение с указанием источника разрешено, но подтверждённой RSS-ленты нет (404)."),
+    # --- News Analyst (corp/news.py): официальные ленты пресс-релизов, проверены с этого ПК 2026-12-08 ---
+    OfficialSource(
+        "eia_press", "U.S. Energy Information Administration (press RSS)", "approved", USES, ("https://www.eia.gov",),
+        "Source: U.S. Energy Information Administration", ("https://www.eia.gov/about/copyrights_reuse.php",),
+        {"requests_per_day": 12, "min_interval_s": 2},
+        "общественное достояние; при воспроизведении — ссылка на EIA с датой публикации; логотип EIA не "
+        "использовать. Ленты: press_rss.xml и todayinenergy.xml (200, 2026-12-08). Лента This Week in Petroleum "
+        "не используется: даты в ней испорчены («###»), последняя запись 2025-10-29."),
+    OfficialSource(
+        "ecb_press", "European Central Bank (press RSS)", "approved", USES, ("https://www.ecb.europa.eu",),
+        "Source: European Central Bank", ("https://www.ecb.europa.eu/services/using-our-site/disclaimer/html/"
+                                          "index.en.html",),
+        {"requests_per_day": 6, "min_interval_s": 2},
+        "свободное использование при точном воспроизведении и ссылке на ЕЦБ; изменения помечаются явно; авторские "
+        "документы (Working/Occasional Papers) не перепечатываются — хранятся только заголовок, дата и ссылка. "
+        "Лента rss/press.html (200, 2026-12-08)."),
+    OfficialSource(
+        "treasury_press", "U.S. Department of the Treasury (press releases)", "unavailable", (),
+        ("https://home.treasury.gov",), "Source: U.S. Department of the Treasury",
+        ("https://home.treasury.gov/subfooter/site-policies-and-notices",), {},
+        "официальной RSS-ленты пресс-релизов не найдено (2026-12-08: /news/press-releases/feed и "
+        "/rss/press-releases — 404); есть только подписка по e-mail (GovDelivery), а адрес владельца не "
+        "передаётся. Страницы HTML не разбираются — не запрашивается."),
+    # --- Multi-asset (corp/instruments.py, corp/collectors/{treasury,h10,eia,worldbank,ecb,fred}.py), 2026-12-08 ---
+    # H.10 (курсы и индекс доллара) идёт через существующий ключ fed_board: тот же хост и те же условия.
+    OfficialSource(
+        "treasury", "U.S. Department of the Treasury (Daily Treasury Par Yield Curve Rates, CSV)", "approved", USES,
+        ("https://home.treasury.gov",), "Source: U.S. Department of the Treasury",
+        ("https://catalog.data.gov/dataset/interest-rate-statistics-daily-treasury-yield-curve-rates",
+         "https://home.treasury.gov/policy-issues/financing-the-government/interest-rate-statistics"),
+        {"requests_per_day": 20, "min_interval_s": 2},
+        "работа федерального правительства США; карточка набора на data.gov — лицензия CC0 (Office of Debt "
+        "Management). Кривые — по индикативным котировкам закрытия, которые NY Fed собирает около 15:30 ET; время "
+        "размещения файла не сообщается. Только CSV-выгрузка (2 запроса за сбор), HTML не разбирается."),
+    OfficialSource(
+        "eia", "U.S. Energy Information Administration (daily spot prices, hist_xls)", "approved", USES,
+        ("https://www.eia.gov",), "Source: U.S. Energy Information Administration",
+        ("https://www.eia.gov/about/copyrights_reuse.php",), {"requests_per_day": 12, "min_interval_s": 2},
+        "«U.S. government publications are in the public domain»; атрибуция с датой выпуска. Файлы RWTCd.xls, "
+        "RBRTEd.xls, RNGWHHDd.xls (3 запроса за сбор); выпуск еженедельный (Release Date в листе Contents). "
+        "API v2 требует регистрационный ключ — не используется. Первичный поставщик котировок в файле не указан."),
+    OfficialSource(
+        "worldbank", "World Bank Commodity Markets (Pink Sheet, monthly prices)", "approved", USES,
+        ("https://www.worldbank.org", "https://thedocs.worldbank.org"),
+        "Source: World Bank, Commodity Price Data (The Pink Sheet), CC BY 4.0",
+        ("https://datacatalog.worldbank.org/public-licenses#cc-by",
+         "https://www.worldbank.org/en/about/legal/terms-of-use-for-datasets",
+         "https://data.worldbank.org/summary-terms-of-use"),
+        {"requests_per_day": 6, "min_interval_s": 3},
+        "CC BY 4.0 — лицензия по умолчанию для наборов, созданных самим Всемирным банком: копирование и "
+        "распространение с указанием источника и отметкой изменений; без намёка на одобрение ВБ. Отдельной "
+        "маркировки лицензии в файле нет, часть цен может исходить от третьих лиц — только личное исследование. "
+        "Ссылка на файл меняется ежемесячно и берётся со страницы commodity-markets (2 запроса за сбор)."),
+    OfficialSource(
+        "ecb_data", "European Central Bank Data Portal (euro foreign exchange reference rates, EXR)", "approved",
+        USES, ("https://data-api.ecb.europa.eu",), "Source: ECB statistics",
+        ("https://www.ecb.europa.eu/stats/ecb_statistics/governance_and_quality_framework/html/usage_policy.en.html",
+         "https://www.ecb.europa.eu/home/disclaimer/html/index.en.html",
+         "https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/index.en.html"),
+        {"requests_per_day": 20, "min_interval_s": 2},
+        "условия прочитаны 2026-12-08: статистика ESCB повторно используется бесплатно при указании источника, "
+        "данные и метаданные не изменяются (производные расчёты помечаются как наши); курсы публикуются «for "
+        "information purposes only», для сделок ЕЦБ их не рекомендует. API отвечает 200 (2026-12-08), 1 запрос "
+        "за сбор. Запись `ecb` (регулятор) не меняется."),
+    OfficialSource(
+        "fred", "FRED, Federal Reserve Bank of St. Louis", "unavailable", (),
+        ("https://fred.stlouisfed.org", "https://api.stlouisfed.org"), "Source: FRED, Federal Reserve Bank of St. Louis",
+        ("https://fred.stlouisfed.org/legal/",), {},
+        "с этого ПК fredgraph.csv отвечает, но с production-VPS — тайм-аут (ограничение для IP дата-центров); "
+        "обход (прокси, VPN, зеркала, другие хосты) запрещён. Условия FRED запрещают скрейпинг и автоматическое "
+        "извлечение, коммерческое использование — только с согласия; API требует ключ (регистрации нет). "
+        "Сервером не запрашивается; допустим только ручной импорт CSV владельцем на локальной машине "
+        "(corp/collectors/fred.py: import_local_csv)."),
 )}
 
 

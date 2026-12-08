@@ -77,8 +77,12 @@ def _obj(o: str, r: dict) -> dict:
 
 #: Каталог Phase 07. Реализованные агенты указывают на реальные функции; остальные — planned.
 CATALOG: tuple[AgentSpec, ...] = (
-    AgentSpec("ai_management.ai_director", "ai_management", "AI Director", "Директор (план)", "coordinator",
-              ("стратегическое планирование",), (), operational_status="planned", enabled=False),
+    AgentSpec("ai_management.ai_director", "ai_management", "AI Director", "Директор", "coordinator",
+              ("оценка отделов", "недостающие данные", "план ≤ 5 задач в сутки с бюджетом", "ресурсы",
+               "сводка владельцу"),
+              ("data.read", "events.write", "report.write", "handoff.send"),
+              resource_limits={"timeout_s": 60, "max_memory_mb": 128},
+              supported_workflows=("director_review",), implementation="corp.director:make_handler"),
     AgentSpec("ai_management.ai_coordinator", "ai_management", "AI Coordinator", "Координатор", "coordinator",
               ("выбор модулей", "проверка данных", "создание задач", "сбор результатов", "отчёт"),
               ("events.write", "handoff.send", "report.write", "data.read"),
@@ -189,7 +193,10 @@ CATALOG: tuple[AgentSpec, ...] = (
                               "заблокирован: нет двух разрешённых текущих источников котировок"),
               (), operational_status="unavailable", enabled=False),
     AgentSpec("intelligence.news_analyst", "intelligence", "News Analyst", "Новостной аналитик", "algorithmic",
-              ("классификация новостей",), (), operational_status="unavailable", enabled=False),
+              ("RSS ФРС/EIA/ЕЦБ", "дедупликация", "классификация по таблице правил"),
+              ("data.fetch.public", "data.store", "events.write", "handoff.send"),
+              resource_limits={"timeout_s": 120, "max_memory_mb": 64, "requests_per_run": 4},
+              supported_workflows=("news_scan",), implementation="corp.news:make_handler"),
     AgentSpec("intelligence.onchain_analyst", "intelligence", "On-chain Analyst", "On-chain аналитик",
               "algorithmic", ("свечи DEX",), (), operational_status="planned", enabled=False),
     AgentSpec("regulatory.regulatory_monitor", "regulatory", "Regulatory Monitor", "Регуляторный монитор",

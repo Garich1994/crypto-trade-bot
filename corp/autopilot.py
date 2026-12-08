@@ -19,7 +19,8 @@ from market_data import source_policy
 logger = logging.getLogger(__name__)
 
 #: имя → (интервал, с; лимит запусков в сутки)
-JOBS = {"market_review": (3600, 30), "trading_research": (24 * 3600, 2), "paper_exits": (60, 1500)}
+JOBS = {"market_review": (3600, 30), "trading_research": (24 * 3600, 2), "paper_exits": (60, 1500),
+        "news_scan": (12 * 3600, 2), "director_review": (24 * 3600, 2)}
 
 
 def enabled() -> bool:
