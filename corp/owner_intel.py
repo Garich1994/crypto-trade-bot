@@ -140,7 +140,7 @@ def _mt5() -> dict:
     s = summary.load()
     if s is None:
         return {"status": "not_connected", "reason": "сводка исследования MT5 ещё не выгружена "
-                                                     "(scripts/mt5_research_summary.py на ПК владельца)"}
+                                                     "(торговый отдел scripts/mt5_demo_cycle.py на ПК владельца, sync.env)"}
     return {"status": "ok", **s}
 
 

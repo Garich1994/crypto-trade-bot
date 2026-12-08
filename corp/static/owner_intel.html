@@ -281,7 +281,8 @@ function renderMT5(m) {
   $("#mt5").replaceChildren(
     el("div", {class: "note"}, m.note || ""),
     el("div", {class: "grid"}, card("подключение", c.status || "—", c.detail || ""),
-      card("демо-цикл", cy.mode || cy.status || "—", "внешние демо-ордера: нет"),
+      card("торговый отдел", (m.desk || {}).mode || cy.mode || cy.status || "—",
+        "внешних демо-ордеров: " + ((m.desk || {}).orders_sent_total ?? 0)),
       card("исследований", m.studies ?? 0, m.generated_at ? "отчёт " + m.generated_at : ""),
       card("прошли OOS", (m.confirmed || []).length), card("в наблюдении", (m.forward || []).length)),
     el("div", {class: "note"}, "По статусам: " + (Object.entries(by).map(([k, v]) => `${MT5_STATUS[k] || k}: ${v}`).join(", ") || "нет")
@@ -297,7 +298,43 @@ function renderMT5(m) {
       ["дней", (r) => `${r.days} / ${r.min_days}`], ["сделок", (r) => `${r.trades} / ${r.min_trades}`], ["ожидание R", (r) => r3(r.expectancy_r)]],
       m.forward, "нет кандидатов в наблюдении"),
     el("h3", {}, "Журнал решений ролей"), el("div", {class: "note"}, m.agents_note || ""),
-    table([["роль", (r) => r.role_ru], ["решение", (r) => r.text]], (m.journal || []).slice(-40), "нет записей"));
+    table([["роль", (r) => r.role_ru], ["решение", (r) => r.text]], (m.journal || []).slice(-40), "нет записей"),
+    ...renderDesk(m.desk));
+}
+const MODE_RU = {experimental: "эксперимент", validated: "проверенные"};
+function renderDesk(d) {
+  if (!d || d.status === "not_running" || !d.contract)
+    return [el("h3", {}, "Торговый отдел"), el("div", {class: "note"}, "торговый отдел ещё не запускался на ПК с терминалом")];
+  const r3 = (x) => (x == null ? "—" : num(x, 3));
+  const perf = d.performance || {};
+  const pm = (k) => { const p = perf[k] || {}; return card(MODE_RU[k], `${p.trades ?? 0} сделок`,
+    `результат ${usd(p.net_usd ?? 0)}, ожидание ${r3(p.expectancy_r)} R` + (k === "experimental" ? " · не доказанная прибыльность" : "")); };
+  return [
+    el("h3", {}, "Торговый отдел: сотрудники, решения, риск, результаты"),
+    el("div", {class: "note"}, d.note || ""),
+    el("div", {class: "grid"}, card("режим", d.mode || "—", d.mode_reason || ""),
+      card("исполнение (решение владельца)", d.execution_setting || "off"),
+      card("аварийная остановка", d.kill_switch && d.kill_switch.engaged ? "ВКЛЮЧЕНА" : "нет"),
+      card("отправлено демо-заявок", d.orders_sent_total ?? 0, "последний шаг " + (d.last_step || "—")), pm("experimental"), pm("validated")),
+    el("h3", {}, "Сотрудники (программные алгоритмы)"),
+    table([["роль", (r) => r.title], ["решений", (r) => r.decisions],
+      ["исходы", (r) => Object.entries(r.by_outcome || {}).map(([k, v]) => `${k}: ${v}`).join(", ") || "—"],
+      ["последнее", (r) => r.last ? `${ts(r.last.ts_ms / 1000)} ${r.last.outcome}${r.last.code ? " [" + r.last.code + "]" : ""}: ${r.last.reason}` : "—"]],
+      d.employees, "нет"),
+    el("h3", {}, "Допуски владельца"),
+    table([["режим", (r) => MODE_RU[r.mode] || r.mode], ["стратегия", (r) => r.strategy + " v" + r.version], ["ТФ", (r) => r.tf],
+      ["инструменты", (r) => (r.symbols || []).join(", ")], ["выдан", (r) => ts(r.granted_at / 1000)]], d.admissions, "допусков нет — сделок нет"),
+    el("h3", {}, "Решения (последние): причины открытия и отказа, риск"),
+    table([["время", (r) => ts(r.ts_ms / 1000)], ["роль", (r) => r.agent], ["исход", (r) => pill(r.outcome)], ["код", (r) => r.code || ""],
+      ["режим", (r) => MODE_RU[r.mode] || r.mode || ""], ["стратегия", (r) => r.strategy || ""], ["инструмент", (r) => r.symbol || ""],
+      ["рынок", (r) => r.regime || ""], ["сторона", (r) => r.side || ""], ["объём", (r) => r.volume ?? ""],
+      ["риск, $", (r) => (r.risk ? usd(r.risk.risk_usd) + " / остаток дня " + usd(r.risk.remaining_daily_budget_usd) : "")],
+      ["причина", (r) => r.reason]], (d.decisions || []).slice(0, 60), "решений нет"),
+    el("h3", {}, "Предложения улучшений (применяет только владелец после нового исследования)"),
+    table([["вид", (r) => r.kind], ["предложение", (r) => r.text], ["статус", (r) => pill(r.status)]], d.proposals, "нет"),
+    el("h3", {}, "Ошибки"),
+    table([["время", (r) => ts(r.ts_ms / 1000)], ["этап", (r) => r.stage], ["инструмент", (r) => r.symbol || ""], ["сообщение", (r) => r.message]],
+      d.errors, "ошибок нет")];
 }
 function renderForward(f, c) {
   const series = Object.entries((c && c.series) || {}).map(([k, v]) => ({k, ...v}));
