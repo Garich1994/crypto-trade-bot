@@ -10,6 +10,7 @@
   h1{font-size:20px;margin:0 0 4px} h2{font-size:16px;margin:18px 0 8px;color:#c9cfdb} h3{font-size:14px;margin:12px 0 6px;color:#c9cfdb}
   .note{color:#8d96a8;font-size:12px} .bad{color:#f09aa4} .ok{color:#7fd3a3}
   table{width:100%;border-collapse:collapse;font-size:13px} th,td{padding:5px 7px;border-bottom:1px solid #222838;text-align:left;vertical-align:top}
+  @media (max-width:720px){table{display:block;overflow-x:auto;-webkit-overflow-scrolling:touch} th,td{min-width:72px} td:last-child{min-width:200px}}
   th{color:#8d96a8;font-weight:500} .pill{display:inline-block;padding:1px 7px;border-radius:9px;background:#222838;font-size:12px}
   .pill.ok,.pill.succeeded,.pill.active{background:#173b2a;color:#7fd3a3}
   .pill.unavailable,.pill.failed,.pill.cancelled{background:#4a1d24;color:#f09aa4}
@@ -116,11 +117,14 @@ function viewClass(cls) {
     "Доходности облигаций меняются в базисных пунктах, а не в процентах цены."));
   return out;
 }
+const STATUS_RU = {elsewhere: "в крипто-центре", unavailable: "нет источника", no_data: "нет данных",
+  insufficient_data: "мало данных", stale: "устарело", partial: "частично"};
 function viewOverview() {
   const m = D.markets, out = [];
   const u = unavailable(m); if (u && !m.fixed_income) return [u];
   out.push(el("div", {class: "grid"}, ...Object.entries(m).map(([k, b]) =>
-    card(b.title, b.status === "ok" ? `${b.with_data} рядов` : b.status, b.status === "ok" ? "" : (b.reason || "").slice(0, 90)))));
+    card(b.title, b.status === "ok" ? `${b.with_data} рядов` : (STATUS_RU[b.status] || b.status),
+         b.status === "ok" ? "" : (b.reason || "").slice(0, 90)))));
   const pick = Object.values(m).flatMap((b) => (b.instruments || []).filter((r) => r.value != null).slice(0, 3));
   out.push(el("h2", {}, "Последние значения (до трёх по каждому классу)"), instTable(pick));
   out.push(el("h2", {}, "Межрыночная сводка"), ...viewScanner(true));

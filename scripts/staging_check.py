@@ -171,7 +171,7 @@ def check_corporation(non_owner_uids: list[int]) -> None:
             if j.get("name") not in AUTOPILOT_JOBS:
                 continue
             ls = j.get("last_status")
-            report("OK" if ls == "succeeded" else ("WARN" if ls in (None, "running") else "FAIL"),
+            report("OK" if ls in ("ok", "succeeded") else ("WARN" if ls in (None, "running") else "FAIL"),
                    f"Задание {j['name']}", f"статус {ls or 'ещё не запускалось'}, за сутки {j.get('runs_today')}"
                    + (f"; ошибка: {str(j.get('last_error'))[:100]}" if j.get("last_error") else ""))
     else:
