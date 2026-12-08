@@ -59,6 +59,53 @@ class Causality(unittest.TestCase):
             np.testing.assert_allclose(fn(b)[:cut], fn(b.cut(cut)), equal_nan=True)
 
 
+class NewFamilies(unittest.TestCase):
+    """Scalping M5 и Correlation: часы, сосед, причинность, ограничение таймфреймов."""
+
+    def test_scalping_only_in_liquid_hours(self):
+        b = F.from_rows("EURUSD", "5m", walk(6000, seed=5, step=300, sigma=0.0008))
+        for hours, (lo_h, hi_h) in (("london", (7, 16)), ("overlap", (12, 16))):
+            lo, sh = FAM.scalping_m5(b, {"level": 20, "hours": hours})
+            hr = (b.t // 3600) % 24
+            fired = lo | sh
+            self.assertTrue(fired.any(), hours)
+            self.assertTrue(np.all((hr[fired] >= lo_h) & (hr[fired] < hi_h)), hours)
+        self.assertEqual(FAM.FAMILIES["scalping_m5"][0].tfs, ("5m",))
+
+    def _pair(self, n=1500, cut=None):
+        rng = np.random.default_rng(11)
+        common = np.cumsum(rng.normal(0, 0.002, n))
+        a = 1.10 * np.exp(common + np.cumsum(rng.normal(0, 0.0005, n)))
+        g = 1.25 * np.exp(common + np.cumsum(rng.normal(0, 0.0005, n)))
+        a[1300:1306] *= np.exp(-np.linspace(0.002, 0.012, 6))           # EURUSD отстаёт от GBPUSD вниз
+        rows = lambda px: [{"open_time_ms": (ts(2020, 1, 6) + i * 3600) * 1000, "open": p, "high": p * 1.0005,  # noqa: E731
+                            "low": p * 0.9995, "close": p, "spread_points": 2} for i, p in enumerate(px)]
+        ea, ga = F.from_rows("EURUSD", "1h", rows(a)), F.from_rows("GBPUSD", "1h", rows(g))
+        if cut:
+            ea, ga = ea.cut(cut), ga.cut(cut)
+        uni = {"EURUSD": ea, "GBPUSD": ga}
+        ea.cache["universe"] = uni
+        ga.cache["universe"] = uni
+        return ea, ga
+
+    def test_correlation_laggard_long_and_no_peer_no_signal(self):
+        ea, _ = self._pair()
+        lo, sh = FAM.correlation_divergence(ea, {"n": 5, "z_in": 1.5, "corr": 0.6})
+        self.assertTrue(lo[1300:1310].any())                            # отставший — в сторону соседа (вверх)
+        solo = F.from_rows("USDJPY", "1h", walk(1500, seed=2))
+        lo2, sh2 = FAM.correlation_divergence(solo, {"n": 5, "z_in": 1.5, "corr": 0.6})
+        self.assertFalse(lo2.any() or sh2.any())                        # нет соседа — нет условий
+
+    def test_correlation_is_causal(self):
+        full, _ = self._pair()
+        part, _ = self._pair(cut=1250)
+        p = {"n": 5, "z_in": 1.5, "corr": 0.6}
+        lf, sf = FAM.correlation_divergence(full, p)
+        lc, sc = FAM.correlation_divergence(part, p)
+        np.testing.assert_array_equal(lf[:1250], lc)
+        np.testing.assert_array_equal(sf[:1250], sc)
+
+
 def bars_from(prices, spread=2, start=ts(2026, 3, 2)):
     rows = [{"open_time_ms": (start + i * 3600) * 1000, "open": o, "high": h, "low": lo, "close": c,
              "spread_points": spread} for i, (o, h, lo, c) in enumerate(prices)]
@@ -277,3 +324,16 @@ class NoOOSMode(unittest.TestCase):
                 self.assertNotIn("oos", r)
             self.assertEqual(reg.usage(source=PR.SOURCE), [])               # период OOS не тронут
             self.assertEqual(reg.global_family_size(), 0)
+
+
+class TimeframeSelection(unittest.TestCase):
+    def test_tf_allowed(self):
+        f = lambda n: PR._family(n)  # noqa: E731
+        self.assertTrue(PR.tf_allowed(f("scalping_m5"), "5m"))
+        self.assertFalse(PR.tf_allowed(f("scalping_m5"), "1h"))
+        self.assertFalse(PR.tf_allowed(f("trend_ema"), "5m"))
+        self.assertTrue(PR.tf_allowed(f("trend_ema"), "1d"))
+        self.assertTrue(PR.tf_allowed(f("session_orb"), "15m"))
+        self.assertFalse(PR.tf_allowed(f("session_orb"), "1d"))
+        self.assertTrue(PR.tf_allowed(f("stat_arb_pairs"), "4h"))
+        self.assertFalse(PR.tf_allowed(f("correlation_divergence"), "5m"))

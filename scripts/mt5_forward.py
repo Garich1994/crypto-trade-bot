@@ -80,12 +80,17 @@ def main() -> int:
             client = None
     fw = fj.evaluate(hist, fx=FX.from_history(hist))
     rep = _latest(str(PRIVATE / "mt5" / "research" / "report-*.json"))
-    cyc = None
-    p = PRIVATE / "brokers" / "mt5_demo_cycle.json"
+    cyc, desk_view = None, None
+    p = PRIVATE / "brokers" / "mt5_desk.json"                      # состояние шага торгового отдела
     if p.exists():
         cyc = json.loads(p.read_text(encoding="utf-8"))
         cyc["status"] = cyc.get("stopped") or cyc.get("idle_reason") or "ok"
-    s = summary.build(rep, cyc, fw, connection(client))
+    if (PRIVATE / "mt5" / "trading_desk.db").exists():
+        from brokers.mt5 import desk as D
+        store = D.DeskStore(PRIVATE / "mt5" / "trading_desk.db")
+        desk_view = D.owner_view(store, cyc)
+        store.close()
+    s = summary.build(rep, cyc, fw, connection(client), desk=desk_view)
     out = PRIVATE / "mt5" / "research_summary.json"
     out.write_text(json.dumps(s, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
     print(json.dumps({"forward": fw, "summary": str(out), "studies": s["studies"], "by_status": s["by_status"]},

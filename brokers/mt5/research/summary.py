@@ -14,7 +14,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]
 CONTRACT = "cp-mt5-research/1"
 _FORBIDDEN_KEYS = {"login", "password", "bid", "ask", "price", "entry_px", "exit_px", "stop", "target", "open",
-                   "high", "low", "close", "buy_and_hold_by_symbol"}
+                   "high", "low", "close", "buy_and_hold_by_symbol", "sl", "tp", "allowed_login"}
 
 
 def _scrub(x):
@@ -26,7 +26,7 @@ def _scrub(x):
 
 
 def build(report: dict | None, cycle: dict | None = None, forward: list[dict] | None = None,
-          connection: dict | None = None) -> dict:
+          connection: dict | None = None, desk: dict | None = None) -> dict:
     res = (report or {}).get("results") or []
     rows = []
     for r in res:
@@ -62,6 +62,7 @@ def build(report: dict | None, cycle: dict | None = None, forward: list[dict] | 
         "demo_cycle": {k: (cycle or {}).get(k) for k in ("mode", "status", "ts", "admitted", "decisions", "reason")}
         if cycle else {"status": "not_running"},
         "forward": forward or [],
+        "desk": desk or {"status": "not_running"},
         "agents_note": (report or {}).get("agents_note"),
         "note": "Исследование на исторических котировках демо-сервера MetaQuotes; не прогноз и не рекомендация. "
                 "Внешних демо-ордеров нет; реальная торговля заблокирована.",
@@ -72,9 +73,19 @@ def counts_3d(s: dict | None) -> dict:
     """Только счётчики для 3D (контракт cp-3d-finance): без названий инструментов и метрик."""
     if not s:
         return {"status": "not_connected"}
+    desk = s.get("desk") or {}
+    perf = desk.get("performance") or {}
+    adm = desk.get("admissions") or []
     return {"status": "ok", "studies": s.get("studies", 0), "by_status": s.get("by_status", {}),
             "confirmed": len(s.get("confirmed") or []), "forward_observing": len(s.get("forward") or []),
-            "external_orders": 0}
+            "external_orders": int(desk.get("orders_sent_total") or 0),
+            "desk": {"mode": desk.get("mode") or "not_running",
+                     "admitted": {m: sum(1 for a in adm if a.get("mode") == m) for m in ("experimental", "validated")},
+                     "trades": {m: (perf.get(m) or {}).get("trades", 0) for m in ("experimental", "validated")},
+                     "expectancy_r": {m: (perf.get(m) or {}).get("expectancy_r") for m in ("experimental",
+                                                                                           "validated")},
+                     "employees_active": sum(1 for e in desk.get("employees") or [] if e.get("decisions")),
+                     "open_proposals": sum(1 for p in desk.get("proposals") or [] if p.get("status") == "proposed")}}
 
 
 def path(env=None) -> Path:

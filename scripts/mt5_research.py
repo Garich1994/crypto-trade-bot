@@ -58,11 +58,7 @@ def main() -> int:
             continue
         for fam in a.families.split(","):
             f = PR._family(fam)
-            if f.intraday_only and tf not in PR.INTRADAY_TFS:
-                continue
-            if not f.intraday_only and not f.pair and tf not in PR.TFS:
-                continue
-            if f.pair and tf not in ("1h", "4h", "1d"):
+            if not PR.tf_allowed(f, tf):
                 continue
             r = PR.study(reg, data, fam, journal, allow_oos=not a.scratch)
             results.append(r)
