@@ -17,12 +17,13 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass
 
+from brokers.mt5.servertime import NASDAQ_TZ_ANOMALY_BEFORE, ServerTZ
 from brokers.normalize import NormalizedQuote, listing_id
 
 ADAPTER_VERSION = "mt5-py-1"
-TIMEFRAMES = {"1m": "TIMEFRAME_M1", "5m": "TIMEFRAME_M5", "15m": "TIMEFRAME_M15", "1h": "TIMEFRAME_H1",
-              "4h": "TIMEFRAME_H4", "1d": "TIMEFRAME_D1"}
-TF_SECONDS = {"1m": 60, "5m": 300, "15m": 900, "1h": 3600, "4h": 14400, "1d": 86400}
+TIMEFRAMES = {"1m": "TIMEFRAME_M1", "5m": "TIMEFRAME_M5", "15m": "TIMEFRAME_M15", "30m": "TIMEFRAME_M30",
+              "1h": "TIMEFRAME_H1", "4h": "TIMEFRAME_H4", "1d": "TIMEFRAME_D1", "1w": "TIMEFRAME_W1"}
+TF_SECONDS = {"1m": 60, "5m": 300, "15m": 900, "30m": 1800, "1h": 3600, "4h": 14400, "1d": 86400, "1w": 604800}
 CALC_NATURE = {"SYMBOL_CALC_MODE_FOREX": "forex_otc", "SYMBOL_CALC_MODE_FOREX_NO_LEVERAGE": "forex_otc",
                "SYMBOL_CALC_MODE_CFD": "cfd", "SYMBOL_CALC_MODE_CFDINDEX": "cfd", "SYMBOL_CALC_MODE_CFDLEVERAGE": "cfd",
                "SYMBOL_CALC_MODE_FUTURES": "futures", "SYMBOL_CALC_MODE_EXCH_FUTURES": "futures",
@@ -67,10 +68,14 @@ def _get(obj, k, default=None):
 
 @dataclass
 class ServerClock:
-    offset_s: int | None = None          # время сервера − UTC, секунды (кратно 30 мин)
+    offset_s: int | None = None          # время сервера − UTC сейчас, секунды (кратно 30 мин)
     measured_at: float | None = None
-    basis: str = "unknown"
-    lead_s: float = 0.0                  # насколько часы сервера спешат относительно наших (≥ 0; для оценки возраста)
+    basis: str = "unknown"               # fresh_tick | model_verified | model_mismatch
+    model_offset_s: int | None = None    # что даёт проверенная модель часового пояса сервера на сейчас
+
+
+#: метка тика из будущего больше этого допуска — метке не доверяем, свежесть подтверждается наблюдением изменения
+FUTURE_TOLERANCE_S = 2.0
 
 
 class MT5Client:
@@ -81,21 +86,60 @@ class MT5Client:
         self.mt5 = module
         self.path, self.clock, self.sleep, self.first_tick_wait_s = path, clock, sleep, first_tick_wait_s
         self.server = None
+        self.tz: ServerTZ | None = None
         self.server_clock = ServerClock()
-        #: опережение меток времени отдельных символов (измерено: индексы до ~45 с, металлы до ~15 с впереди форекса)
-        self.symbol_lead_s: dict[str, float] = {}
+        #: последний увиденный тик символа и момент (по НАШИМ часам), когда он впервые появился
+        self._seen: dict[str, tuple[tuple, float]] = {}
 
-    def tick_age_s(self, symbol: str, tick) -> float | None:
-        """Консервативный возраст тика: время по нашим часам минус метка тика (UTC) плюс наибольшее измеренное
-        опережение часов сервера и этого символа. None — часовой пояс сервера неизвестен."""
-        off = self.server_clock.offset_s
-        tms = int(_get(tick, "time_msc") or (_get(tick, "time") or 0) * 1000)
-        if off is None or not tms:
-            return None
-        raw = self.clock() - (tms / 1000 - off)
-        if raw < 0:
-            self.symbol_lead_s[symbol] = max(self.symbol_lead_s.get(symbol, 0.0), -raw)
-        return raw + max(self.server_clock.lead_s, self.symbol_lead_s.get(symbol, 0.0), 0.0)
+    # ------------------------------------------------------------------------------------------ время сервера
+    def utc_s(self, server_s: float) -> int:
+        """Метка сервера → UTC: по проверенной модели с историческими переходами, иначе по живому сдвигу."""
+        if self.tz is not None:
+            return self.tz.to_utc(server_s)
+        if self.server_clock.offset_s is None:
+            raise MT5Unavailable("часовой пояс сервера неизвестен — время не преобразуется")
+        return int(server_s - self.server_clock.offset_s)
+
+    def server_s(self, utc_s: float) -> int:
+        if self.tz is not None:
+            return self.tz.to_server(utc_s)
+        if self.server_clock.offset_s is None:
+            raise MT5Unavailable("часовой пояс сервера неизвестен — время не преобразуется")
+        return int(utc_s + self.server_clock.offset_s)
+
+    def _observe(self, symbol: str, tick) -> tuple[tuple, float]:
+        key = (int(_get(tick, "time_msc") or 0), _get(tick, "bid"), _get(tick, "ask"), _get(tick, "last"))
+        prev = self._seen.get(symbol)
+        if prev is None or prev[0] != key:
+            self._seen[symbol] = (key, self.clock())
+        return self._seen[symbol]
+
+    def freshness(self, symbol: str, tick=None, *, window_s: float = 3.0) -> dict:
+        """Возраст котировки. Метка из будущего НЕ считается свежестью: тогда нужен увиденный нами момент изменения
+        тика (наблюдение до window_s секунд). Возвращает age_s (None — неизвестно) и основание."""
+        tick = tick if tick is not None else self.mt5.symbol_info_tick(symbol)
+        tms = int(_get(tick, "time_msc") or (_get(tick, "time") or 0) * 1000) if tick is not None else 0
+        if not tms:
+            return {"age_s": None, "basis": "no_tick"}
+        try:
+            stamp = self.utc_s(tms / 1000)
+        except MT5Unavailable:
+            return {"age_s": None, "basis": "tz_unknown"}
+        stamp_age = self.clock() - (stamp + (tms % 1000) / 1000)
+        if stamp_age >= -FUTURE_TOLERANCE_S:
+            self._observe(symbol, tick)
+            return {"age_s": max(stamp_age, 0.0), "basis": "stamp", "stamp_age_s": round(stamp_age, 3)}
+        key0, seen0 = self._observe(symbol, tick)
+        if self.clock() - seen0 > 0:                       # этот тик мы видим не впервые: возраст по нашим часам
+            return {"age_s": self.clock() - seen0, "basis": "observed_since", "stamp_age_s": round(stamp_age, 3)}
+        for _ in range(int(window_s / 0.25)):
+            self.sleep(0.25)
+            t2 = self.mt5.symbol_info_tick(symbol)
+            if t2 is not None:
+                key, seen = self._observe(symbol, t2)
+                if key != key0:
+                    return {"age_s": 0.0, "basis": "observed_change", "stamp_age_s": round(stamp_age, 3)}
+        return {"age_s": None, "basis": "future_stamp_no_update", "stamp_age_s": round(stamp_age, 3)}
 
     # -------------------------------------------------------------------------------- подключение и состояние
     def connect(self, timeout_ms: int = 10_000) -> dict:
@@ -110,17 +154,29 @@ class MT5Client:
         if acc is None:
             raise MT5Unavailable("терминал запущен, но не подключён к счёту (владелец подключается к счёту сам в терминале)")
         self.server = _get(acc, "server")
+        try:
+            self.tz = ServerTZ(self.server)
+        except KeyError:
+            self.tz = None                      # непроверенный сервер: только живой сдвиг, история не конвертируется
         self.calibrate()
         return self.status()
 
     def calibrate(self) -> ServerClock:
-        """Часовой пояс сервера — по символам с потоком в реальном времени (не по задержанным акциям)."""
-        for sym in CLOCK_REFERENCES:                # все опорные: максимум опережения часов сервера
+        """Живой сдвиг сервера — по символам с потоком в реальном времени (не по задержанным акциям) — и сверка
+        с моделью часового пояса. Расхождение модели и живого сдвига — `model_mismatch`: исполнение блокируется."""
+        for sym in CLOCK_REFERENCES:
+            if self.server_clock.offset_s is not None:
+                break
             if not self.mt5.symbol_select(sym, True):
                 continue
             t = self.mt5.symbol_info_tick(sym)
             if t is not None and _get(t, "time"):
                 self.calibrate_clock(int(_get(t, "time")))
+        if self.tz is not None:
+            model = self.tz.offset_at_utc(self.clock())
+            self.server_clock.model_offset_s = model
+            if self.server_clock.offset_s is not None:
+                self.server_clock.basis = "model_verified" if self.server_clock.offset_s == model else "model_mismatch"
         return self.server_clock
 
     def shutdown(self) -> None:
@@ -222,8 +278,7 @@ class MT5Client:
         raw = tick_time_s - now
         off = int(round(raw / 1800.0)) * 1800
         if abs(raw - off) <= max_lag_s:
-            lead = max(self.server_clock.lead_s if self.server_clock.offset_s == off else 0.0, raw - off, 0.0)
-            self.server_clock = ServerClock(off, now, "fresh_tick", round(lead, 3))
+            self.server_clock = ServerClock(off, now, "fresh_tick", self.server_clock.model_offset_s)
         return self.server_clock
 
     def quote(self, symbol: str) -> NormalizedQuote:
@@ -244,47 +299,57 @@ class MT5Client:
         lag = self.feed_delay_s(info)
         if not lag:
             self.calibrate_clock(int(_get(t, "time")))
-        off = self.server_clock.offset_s
-        notes = [] if off is not None else ["сдвиг часового пояса сервера неизвестен — время источника сырое"]
+        notes = []
+        try:
+            ts_ms = self.utc_s(tms // 1000) * 1000 + tms % 1000
+        except MT5Unavailable:
+            ts_ms = tms
+            notes.append("часовой пояс сервера неизвестен — время источника сырое")
         if lag:
             notes.append(f"поток группы задержан ≈{lag // 60} мин (измерено) — не для исполнения")
+        else:
+            self._observe(symbol, t)
+        if ts_ms / 1000 - self.clock() > FUTURE_TOLERANCE_S:
+            notes.append("метка времени тика впереди наших часов — свежесть подтверждается только наблюдением")
         last = _get(t, "last") or None
-        if not lag:
-            self.tick_age_s(symbol, t)                      # запоминает опережение меток символа, если оно есть
         return NormalizedQuote(listing_id(symbol, "mt5", self.server or "?"), "mt5", self.server or "?", symbol,
                                self.nature(info), _get(t, "bid") or None, _get(t, "ask") or None, last,
-                               tms - (off or 0) * 1000, int(self.clock() * 1000), "executable_demo",
+                               ts_ms, int(self.clock() * 1000), "executable_demo",
                                "delayed" if lag else "realtime", ADAPTER_VERSION, _get(info, "currency_profit"),
                                tuple(notes))
 
     # ------------------------------------------------------------------------------------------------- история
-    def candles(self, symbol: str, tf: str, start_utc_s: int, end_utc_s: int) -> list[dict]:
-        """Закрытые свечи в UTC. Без известного сдвига сервера — отказ (иначе время было бы неверным)."""
+    def rates(self, symbol: str, tf: str, start_utc_s: int, end_utc_s: int) -> list[dict]:
+        """Все свечи диапазона (включая текущую незакрытую) в UTC с флагами `closed` и `tz_uncertain`."""
         if tf not in TIMEFRAMES:
             raise ValueError(f"таймфрейм {tf} не поддерживается: {', '.join(TIMEFRAMES)}")
-        lag = self.feed_delay_s(self._select(symbol))
-        off = self.server_clock.offset_s
-        if off is None:
-            self.quote(symbol)
-            off = self.server_clock.offset_s
-        if off is None:
-            raise MT5Unavailable("сдвиг часового пояса сервера неизвестен (рынок закрыт?) — свечи не сохраняются как UTC")
+        info = self._select(symbol)
+        lag = self.feed_delay_s(info)
         from datetime import datetime, timezone
-        frm = datetime.fromtimestamp(start_utc_s + off, tz=timezone.utc)
-        to = datetime.fromtimestamp(end_utc_s + off, tz=timezone.utc)
+        frm = datetime.fromtimestamp(self.server_s(start_utc_s), tz=timezone.utc)
+        to = datetime.fromtimestamp(self.server_s(end_utc_s), tz=timezone.utc)
         rates = self.mt5.copy_rates_range(symbol, self._const(TIMEFRAMES[tf]), frm, to)
         if rates is None:
             raise MT5Unavailable(f"copy_rates_range {symbol}: {self.mt5.last_error()}")
         now = self.clock() - lag            # у задержанного потока последние минуты ещё не пришли
+        nasdaq = str(_get(info, "path") or "").startswith("Nasdaq")
         out = []
         for r in rates:
-            t = int(r["time"]) - off
+            t = self.utc_s(int(r["time"]))
+            unc = bool(nasdaq and self.tz is not None and t < NASDAQ_TZ_ANOMALY_BEFORE and self.tz.gap_week(t)
+                       and TF_SECONDS[tf] < 86400)
             out.append({"listing_id": listing_id(symbol, "mt5", self.server or "?"), "tf": tf, "open_time_ms": t * 1000,
                         "open": float(r["open"]), "high": float(r["high"]), "low": float(r["low"]),
                         "close": float(r["close"]), "tick_volume": int(r["tick_volume"]),
                         "spread_points": int(r["spread"]), "real_volume": int(r["real_volume"]),
-                        "closed": t + TF_SECONDS[tf] <= now})
+                        "closed": t + TF_SECONDS[tf] <= now, "tz_uncertain": unc})
         return out
+
+    def candles(self, symbol: str, tf: str, start_utc_s: int, end_utc_s: int) -> list[dict]:
+        """Свечи в UTC (с переходами на летнее время сервера). Без модели и без живого сдвига — отказ."""
+        if self.tz is None and self.server_clock.offset_s is None:
+            self.quote(symbol)
+        return self.rates(symbol, tf, start_utc_s, end_utc_s)
 
     def observed_sessions(self, symbol: str, days: int = 10) -> dict:
         """Фактические часы торговли по 5-минутным свечам за `days` суток (UTC): по дню недели — первая и последняя
@@ -306,14 +371,12 @@ class MT5Client:
 
     def ticks(self, symbol: str, start_utc_s: int, end_utc_s: int) -> list[dict]:
         self._select(symbol)
-        off = self.server_clock.offset_s
-        if off is None:
-            raise MT5Unavailable("сдвиг часового пояса сервера неизвестен — сначала свежая котировка")
         from datetime import datetime, timezone
-        arr = self.mt5.copy_ticks_range(symbol, datetime.fromtimestamp(start_utc_s + off, tz=timezone.utc),
-                                        datetime.fromtimestamp(end_utc_s + off, tz=timezone.utc),
+        arr = self.mt5.copy_ticks_range(symbol, datetime.fromtimestamp(self.server_s(start_utc_s), tz=timezone.utc),
+                                        datetime.fromtimestamp(self.server_s(end_utc_s), tz=timezone.utc),
                                         self._const("COPY_TICKS_ALL"))
         if arr is None:
             raise MT5Unavailable(f"copy_ticks_range {symbol}: {self.mt5.last_error()}")
-        return [{"ts_ms": int(x["time_msc"]) - off * 1000, "bid": float(x["bid"]), "ask": float(x["ask"]),
-                 "last": float(x["last"]), "volume": float(x["volume"]), "flags": int(x["flags"])} for x in arr]
+        return [{"ts_ms": self.utc_s(int(x["time_msc"]) // 1000) * 1000 + int(x["time_msc"]) % 1000,
+                 "bid": float(x["bid"]), "ask": float(x["ask"]), "last": float(x["last"]),
+                 "volume": float(x["volume"]), "flags": int(x["flags"])} for x in arr]

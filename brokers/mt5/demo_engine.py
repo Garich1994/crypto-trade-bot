@@ -262,6 +262,10 @@ class MT5DemoEngine:
             raise DemoBlocked("POSITION_SIZE", f"номинал {notional_ccy:.2f} > лимита владельца {L.max_position_usd:.0f}")
         if L.max_daily_loss_usd is not None and risk_ccy > L.max_daily_loss_usd + 1e-9:
             raise DemoBlocked("RISK_PER_TRADE", f"убыток до стопа {risk_ccy:.2f} > дневного лимита {L.max_daily_loss_usd:.0f}")
+        budget = self.risk_budget(acc)
+        out["risk_budget"] = budget
+        if budget["remaining"] is None or risk_ccy > budget["remaining"] + 1e-9:
+            raise DemoBlocked("RISK_BUDGET", f"риск до стопа {risk_ccy:.2f} > оставшегося дневного бюджета {budget['remaining']}")
         if d.sl and d.tp:
             rr = abs(d.tp - price) / abs(price - d.sl)
             out["rr"] = round(rr, 3)
@@ -283,19 +287,64 @@ class MT5DemoEngine:
             raise DemoBlocked("DAILY_LOSS", "дневной лимит убытка достигнут — включена аварийная остановка")
 
     def _data_age_check(self, symbol: str, tick) -> float:
-        off = self.c.server_clock.offset_s
-        if off is None:
-            raise DemoBlocked("STALE_DATA", "часовой пояс сервера неизвестен — возраст котировки не проверить")
-        tms = int(_g(tick, "time_msc") or (_g(tick, "time") or 0) * 1000)
-        raw = self.ledger.clock() - (tms / 1000 - off)
-        leads = getattr(self.c, "symbol_lead_s", {})
-        if raw < 0:                                  # метка символа впереди наших часов — запоминаем опережение
-            leads[symbol] = max(leads.get(symbol, 0.0), -raw)
-        # консервативно: метка «моложе» истинной на измеренное опережение сервера/символа — добавляем его
-        age = raw + max(0.0, self.c.server_clock.lead_s, leads.get(symbol, 0.0))
-        if not tms or age > self.limits.max_data_age_s:
-            raise DemoBlocked("STALE_DATA", f"котировка старше {self.limits.max_data_age_s:.0f} с ({age:.0f} с)")
+        """Котировка не старше лимита владельца. Метка из будущего свежестью не считается: нужен увиденный нами
+        момент изменения тика (`MT5Client.freshness`). Расхождение модели часового пояса с живым сдвигом — отказ."""
+        if self.c.server_clock.basis == "model_mismatch":
+            raise DemoBlocked("TZ_MISMATCH", "живой сдвиг сервера не совпал с моделью часового пояса — проверьте время")
+        fr = self.c.freshness(symbol, tick)
+        age = fr.get("age_s")
+        if age is None or age > self.limits.max_data_age_s:
+            raise DemoBlocked("STALE_DATA", f"котировка не подтверждена как свежая (≤ {self.limits.max_data_age_s:.0f} с): "
+                                            f"{fr.get('basis')}, возраст {age if age is None else round(age)}")
         return age
+
+    def _margin_mode(self, acc) -> str:
+        mm = _g(acc, "margin_mode")
+        if mm == getattr(self.mt5, "ACCOUNT_MARGIN_MODE_RETAIL_HEDGING", 2):
+            return "hedging"
+        if mm == getattr(self.mt5, "ACCOUNT_MARGIN_MODE_RETAIL_NETTING", 0):
+            return "netting"
+        if mm == getattr(self.mt5, "ACCOUNT_MARGIN_MODE_EXCHANGE", 1):
+            return "exchange"
+        return "unknown"
+
+    def _netting_check(self, d: Decision, acc) -> None:
+        """На неттинговом счёте одна позиция на символ: наша заявка изменила бы ручную позицию владельца или
+        слилась бы с нашей. Поэтому на символе с любой открытой позицией — отказ."""
+        mode = self._margin_mode(acc)
+        if mode == "hedging":
+            return
+        ps = self.mt5.positions_get(symbol=d.symbol) or ()
+        if any(_g(p, "magic") != MAGIC for p in ps):
+            raise DemoBlocked("NETTING_FOREIGN_POSITION", f"{d.symbol}: счёт {mode}, есть ручная позиция владельца — "
+                                                          "заявка изменила бы её")
+        if ps:
+            raise DemoBlocked("NETTING_SYMBOL_BUSY", f"{d.symbol}: счёт {mode}, позиция уже открыта")
+
+    def _position_risk(self, p) -> float:
+        info = self.mt5.symbol_info(_g(p, "symbol"))
+        sl = _g(p, "sl") or 0
+        if info is None or not sl:
+            return math.inf                                         # своя позиция без стопа — риск не ограничен
+        return abs(_g(p, "price_open") - sl) / _g(info, "trade_tick_size") * _g(info, "trade_tick_value") * _g(p, "volume")
+
+    def risk_budget(self, acc=None) -> dict:
+        """Оставшийся дневной бюджет риска: лимит − реализованный убыток сегодня − плавающий убыток − риск до стопа
+        открытых своих позиций. Без лимита в USD — бюджет не ограничен абсолютной суммой."""
+        acc = acc if acc is not None else self.mt5.account_info()
+        cap = float(_g(acc, "equity")) * self.limits.daily_loss_pct / 100
+        if self.limits.max_daily_loss_usd is not None:
+            cap = min(cap, self.limits.max_daily_loss_usd)
+        day0 = calendar.timegm(time.gmtime(self.ledger.clock())[:3] + (0, 0, 0)) * 1000
+        realized = sum((x["profit"] or 0) + (x["commission"] or 0) + (x["swap"] or 0) + (x["fee"] or 0)
+                       for x in self.ledger.deals(day0))
+        ours = self._our_positions()
+        floating = sum(float(_g(p, "profit", 0.0) or 0.0) + float(_g(p, "swap", 0.0) or 0.0) for p in ours)
+        open_risk = sum(self._position_risk(p) for p in ours)
+        remaining = cap - max(0.0, -realized) - max(0.0, -floating) - open_risk
+        return {"daily_cap": round(cap, 2), "realized_today": round(realized, 2), "floating": round(floating, 2),
+                "open_risk_to_stops": round(open_risk, 2) if math.isfinite(open_risk) else None,
+                "remaining": round(remaining, 2) if math.isfinite(remaining) else None, "positions": len(ours)}
 
     def _filling(self, info) -> int:
         m, fm = self.mt5, int(_g(info, "filling_mode") or 0)
@@ -321,6 +370,7 @@ class MT5DemoEngine:
         if self._find_by_tag(d.tag):
             raise DemoBlocked("DUPLICATE_AT_BROKER", "у брокера уже есть сделка с этой меткой")
         self._daily_loss_check(acc)
+        self._netting_check(d, acc)
         m = self.mt5
         info = self.c._select(d.symbol)
         tick = m.symbol_info_tick(d.symbol)
@@ -353,8 +403,13 @@ class MT5DemoEngine:
         rc = _g(res, "retcode")
         if rc in (m.TRADE_RETCODE_DONE, m.TRADE_RETCODE_DONE_PARTIAL):
             pos = next((p for p in self._our_positions(d.symbol) if _g(p, "comment") == d.tag), None)
+            filled = float(_g(res, "volume", d.volume) or 0.0)
+            partial = rc == m.TRADE_RETCODE_DONE_PARTIAL or filled + 1e-12 < d.volume
             self.ledger.update(d.decision_id, state="open", order_ticket=_g(res, "order"), retcode=rc,
-                               price=_g(res, "price"), position_ticket=_g(pos, "ticket") if pos else None)
+                               price=_g(res, "price"), position_ticket=_g(pos, "ticket") if pos else None,
+                               error=f"частичное исполнение: {filled} из {d.volume}" if partial else None)
+            if partial:
+                self.ledger.event("partial_fill", {"decision": d.decision_id, "filled": filled, "requested": d.volume})
             self.ledger.event("opened", {"decision": d.decision_id, "symbol": d.symbol, "side": d.side})
             return {"status": "open", "intent": self.ledger.get(d.decision_id)}
         self.ledger.update(d.decision_id, state="rejected", retcode=rc, error=str(_g(res, "comment")))

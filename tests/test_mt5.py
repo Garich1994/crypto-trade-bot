@@ -67,7 +67,7 @@ class Data(unittest.TestCase):
         self.assertFalse(bars[-1]["closed"] and bars[-1]["open_time_ms"] / 1000 + 3600 > f.now)
 
     def test_stale_tick_leaves_offset_unknown(self):
-        f = FakeMT5()
+        f = FakeMT5(server="Unverified-Demo")                            # сервер без проверенной модели времени
         c = MT5Client(f, clock=lambda: f.now + 5000)                     # тик старше 80 минут — рынок закрыт
         c.connect()
         q = c.quote("EURUSD")
@@ -75,6 +75,10 @@ class Data(unittest.TestCase):
         self.assertTrue(q.notes)
         with self.assertRaises(MT5Unavailable):
             c.candles("EURUSD", "1h", f.now - 7200, f.now)
+        f2 = FakeMT5()                                                    # MetaQuotes-Demo: модель с переходами
+        c2 = MT5Client(f2, clock=lambda: f2.now + 5000)
+        c2.connect()
+        self.assertEqual(c2.candles("EURUSD", "1h", f2.now - 7200, f2.now)[0]["open_time_ms"], (f2.now - 7200) * 1000)
 
 
 class Engine(unittest.TestCase):
@@ -195,6 +199,58 @@ class Engine(unittest.TestCase):
         self.assertEqual(eng2.open(self.dec("r1"))["status"], "duplicate")
 
 
+class AccountModes(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.c, self.f = client()
+        self.ks = KillSwitch(Path(self.tmp.name) / "ks.json")
+        self.eng = MT5DemoEngine(self.c, Ledger(":memory:", clock=lambda: self.f.now), self.ks, env=dict(ENV),
+                                 limits=RELAXED)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_netting_never_touches_manual_position(self):
+        self.f.acc["margin_mode"] = self.f.ACCOUNT_MARGIN_MODE_RETAIL_NETTING
+        self.f.positions.append(NS(ticket=1, symbol="XAUUSD", magic=0, comment="manual", type=0, volume=1.0,
+                                   price_open=2600.0, price_current=2650.0, sl=0, tp=0))
+        with self.assertRaises(DemoBlocked) as cm:
+            self.eng.open(Decision("n1", "XAUUSD", "buy", 0.01, 2649.0, 2655.0, "s", "r"))
+        self.assertEqual(cm.exception.code, "NETTING_FOREIGN_POSITION")
+        self.f.positions.clear()
+        self.assertEqual(self.eng.open(Decision("n2", "XAUUSD", "buy", 0.01, 2649.0, 2655.0, "s", "r"))["status"], "open")
+        with self.assertRaises(DemoBlocked) as cm:
+            self.eng.open(Decision("n3", "XAUUSD", "buy", 0.01, 2649.0, 2655.0, "s", "r"))
+        self.assertEqual(cm.exception.code, "NETTING_SYMBOL_BUSY")
+        self.assertEqual(len(self.f.sent), 1)
+
+    def test_hedging_keeps_manual_position_separate(self):
+        self.f.positions.append(NS(ticket=1, symbol="XAUUSD", magic=0, comment="manual", type=1, volume=1.0,
+                                   price_open=2600.0, price_current=2650.0, sl=0, tp=0))
+        self.assertEqual(self.eng.open(Decision("h1", "XAUUSD", "buy", 0.01, 2649.0, 2655.0, "s", "r"))["status"], "open")
+        self.eng.emergency_stop("тест")
+        self.assertEqual([p.ticket for p in self.f.positions], [1])        # ручная позиция не закрыта
+
+    def test_partial_fill_recorded(self):
+        self.f.partial_volume = 0.05
+        r = self.eng.open(Decision("p1", "XAUUSD", "buy", 0.10, 2640.0, 2680.0, "s", "r"))
+        self.assertEqual(r["status"], "open")
+        self.assertIn("частичное", r["intent"]["error"])
+        self.assertIn("partial_fill", [e["kind"] for e in self.eng.ledger.events()])
+        self.assertEqual(self.f.positions[-1].volume, 0.05)                 # у брокера — исполненная часть
+
+    def test_risk_budget_counts_open_risk_and_floating_loss(self):
+        eng = MT5DemoEngine(self.c, Ledger(":memory:", clock=lambda: self.f.now), self.ks, env=dict(ENV),
+                            limits=DemoLimits(max_position_usd=None))                    # дневной лимит 100 USD
+        self.assertEqual(eng.open(Decision("b1", "XAUUSD", "buy", 0.10, 2645.0, 2700.0, "s", "r"))["status"], "open")
+        b = eng.risk_budget()
+        self.assertAlmostEqual(b["open_risk_to_stops"], (2650.25 - 2645.0) / 0.01 * 0.1, places=2)   # 52.5
+        self.f.positions[-1].profit = -30.0                                                       # плавающий убыток
+        with self.assertRaises(DemoBlocked) as cm:          # 100 − 30 − 52.5 = 17.5 < 52.5
+            eng.open(Decision("b2", "XAUUSD", "buy", 0.10, 2645.0, 2700.0, "s", "r"))
+        self.assertEqual(cm.exception.code, "RISK_BUDGET")
+
+
 class OwnerCaps(unittest.TestCase):
     """Лимиты владельца (SAFETY_*) — потолок и для демо: окружение может только ужесточить."""
 
@@ -235,15 +291,15 @@ class OwnerCaps(unittest.TestCase):
         with self.assertRaises(DemoBlocked) as cm:          # R:R 0.5 < 1.5
             relaxed_pos.open(Decision("c4", "XAUUSD", "buy", 0.01, 2649.0, 2650.8, "s", "r"))
         self.assertEqual(cm.exception.code, "MIN_RR")
+        self.f.tick_shift = 120
         with self.assertRaises(DemoBlocked) as cm:          # котировка старше 60 с
-            self.eng(clock_shift=120).open(Decision("c5", "XAUUSD", "buy", 0.01, 2649.0, 2655.0, "s", "r"))
+            relaxed_pos.open(Decision("c5", "XAUUSD", "buy", 0.01, 2649.0, 2655.0, "s", "r"))
         self.assertEqual(cm.exception.code, "STALE_DATA")
-        # метки символа однажды оказались на 45 с впереди наших часов → это опережение добавляется к возрасту:
-        # тик «возрастом» 20 с по метке считается 65-секундным и блокируется
-        self.c.symbol_lead_s["XAUUSD"] = 45.0
+        self.f.tick_shift = -30                             # метка из будущего и тик не меняется — не «свежая»
         with self.assertRaises(DemoBlocked) as cm:
-            self.eng(clock_shift=20).open(Decision("c6", "XAUUSD", "buy", 0.01, 2649.0, 2655.0, "s", "r"))
+            relaxed_pos.open(Decision("c6", "XAUUSD", "buy", 0.01, 2649.0, 2655.0, "s", "r"))
         self.assertEqual(cm.exception.code, "STALE_DATA")
+        self.assertIn("future_stamp_no_update", str(cm.exception))
         self.assertEqual(self.f.sent, [])
 
     def test_delayed_feed_group_never_executes(self):

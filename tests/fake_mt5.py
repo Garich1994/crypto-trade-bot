@@ -10,6 +10,8 @@ SYMBOL_CALC_MODE_EXCH_STOCKS, SYMBOL_CALC_MODE_EXCH_FUTURES = 32, 33
 (SYMBOL_TRADE_MODE_DISABLED, SYMBOL_TRADE_MODE_LONGONLY, SYMBOL_TRADE_MODE_SHORTONLY, SYMBOL_TRADE_MODE_CLOSEONLY,
  SYMBOL_TRADE_MODE_FULL) = 0, 1, 2, 3, 4
 TIMEFRAME_M1, TIMEFRAME_M5, TIMEFRAME_M15, TIMEFRAME_H1, TIMEFRAME_H4, TIMEFRAME_D1 = 1, 5, 15, 16385, 16388, 16408
+TIMEFRAME_M30, TIMEFRAME_W1 = 30, 32769
+ACCOUNT_MARGIN_MODE_RETAIL_NETTING, ACCOUNT_MARGIN_MODE_EXCHANGE, ACCOUNT_MARGIN_MODE_RETAIL_HEDGING = 0, 1, 2
 COPY_TICKS_ALL = -1
 TRADE_ACTION_DEAL = 1
 ORDER_TYPE_BUY, ORDER_TYPE_SELL = 0, 1
@@ -34,7 +36,8 @@ class FakeMT5:
         self.acc = dict(login=login, server=server, company="MetaQuotes Ltd.", trade_mode=mode, currency="USD",
                         leverage=100, balance=100_000.0, equity=100_000.0, margin=0.0, margin_free=100_000.0,
                         margin_level=0.0, margin_so_call=50.0, margin_so_so=30.0, trade_allowed=True,
-                        trade_expert=True, name="Owner Name")
+                        trade_expert=True, name="Owner Name",
+                        margin_mode=ACCOUNT_MARGIN_MODE_RETAIL_HEDGING)
         self.term = dict(connected=True, trade_allowed=True, build=5000)
         self.syms = {
             "XAUUSD": dict(name="XAUUSD", path="Metals\\XAUUSD", description="Gold vs US Dollar", currency_base="XAU",
@@ -68,6 +71,8 @@ class FakeMT5:
         self.drop_reply = False          # order_send выполняет сделку, но ответ «теряется» (обрыв связи)
         self.reject_with = None
         self.sent = []
+        self.tick_shift = 0          # > 0 — тик старше «сейчас», < 0 — метка тика из будущего
+        self.partial_volume = None   # исполнить только часть объёма (DONE_PARTIAL)
 
     # --- общее
     def initialize(self, **kw):
@@ -100,7 +105,7 @@ class FakeMT5:
         s = self.syms.get(sym)
         if s is None:
             return None
-        t = self.now + self.off
+        t = self.now + self.off - self.tick_shift
         return NS(time=t, bid=s["bid"], ask=s["ask"], last=0.0, volume=0, time_msc=t * 1000 + 123, flags=6,
                   volume_real=0.0)
 
@@ -146,7 +151,12 @@ class FakeMT5:
         if self.drop_reply:
             self.err = (-10004, "No IPC connection")
             return None
-        return NS(retcode=TRADE_RETCODE_DONE, order=tk, deal=tk + 50000, price=req["price"], comment="Request executed")
+        if self.partial_volume is not None and not req.get("position"):
+            self.positions[-1].volume = self.partial_volume
+            return NS(retcode=TRADE_RETCODE_DONE_PARTIAL, order=tk, deal=tk + 50000, price=req["price"],
+                      volume=self.partial_volume, comment="Partial")
+        return NS(retcode=TRADE_RETCODE_DONE, order=tk, deal=tk + 50000, price=req["price"], volume=req["volume"],
+                  comment="Request executed")
 
     def positions_get(self, symbol=None):
         return tuple(p for p in self.positions if symbol is None or p.symbol == symbol)
