@@ -75,10 +75,14 @@ class Limits:
                    env("SAFETY_MAX_DATA_AGE_SEC", base.max_quote_age_sec))
 
 
+from economics.fees import GEMINI as _GEMINI_FEES  # noqa: E402 — единый справочник тарифов
+
+
 @dataclass(frozen=True)
 class FeeModel:
-    taker: float = 0.012
-    maker: float = 0.006
+    """Комиссии площадки исполнения. По умолчанию — базовый уровень Gemini (оборот владельца не подтверждён)."""
+    taker: float = _GEMINI_FEES.base.taker
+    maker: float = _GEMINI_FEES.base.maker
     source: str = "Gemini ActiveTrader Fee Schedule, редакция 1.09.2026, базовый уровень (оборот ≥ $0)"
 
 
@@ -214,6 +218,11 @@ class PrivatePaper:
                 self._con = sqlite3.connect(self.path, check_same_thread=False)
                 self._con.row_factory = sqlite3.Row
                 self._con.executescript(SCHEMA)
+                cols = {r[1] for r in self._con.execute("PRAGMA table_info(positions)")}
+                for c in ("stop_price", "take_price"):          # миграция: защитные уровни позиции
+                    if c not in cols:
+                        self._con.execute(f"ALTER TABLE positions ADD COLUMN {c} REAL")
+                self._con.commit()
             try:
                 yield self._con
                 self._con.commit()
@@ -280,8 +289,13 @@ class PrivatePaper:
 
     # --- операции ---
     async def open(self, user_id: int, *, book: str, strategy: str, version: str, symbol: str, usd: float,
-                   reason: str = "") -> dict:
+                   reason: str = "", stop_pct: float | None = None, take_pct: float | None = None) -> dict:
+        """`stop_pct`/`take_pct` — доля от фактической цены входа (0.05 = 5%) для стоп-лосса и тейк-профита.
+        Уровни проверяет `check_exits` по bid (цена, по которой позицию реально можно продать)."""
         self._guard(user_id, book)
+        for name, v in (("stop_pct", stop_pct), ("take_pct", take_pct)):
+            if v is not None and not (isinstance(v, (int, float)) and math.isfinite(v) and 0 < v < 1):
+                raise PaperError("BAD_LEVEL", f"{name} должен быть долей в интервале (0, 1)")
         sym = symbol.upper().replace("/", "")
         if sym not in SYMBOLS:
             raise PaperError("BAD_SYMBOL", f"символ {symbol} не поддерживается ({', '.join(SYMBOLS)})")
@@ -313,18 +327,53 @@ class PrivatePaper:
         if fill.notional + fill.fee > cash + 1e-9:
             raise PaperError("NO_CASH", f"недостаточно виртуальных средств: нужно ${fill.notional + fill.fee:.2f}")
         pid = "pp_" + uuid.uuid4().hex[:16]
+        stop = fill.avg_price * (1 - stop_pct) if stop_pct else None
+        take = fill.avg_price * (1 + take_pct) if take_pct else None
         with self._db() as con:
             con.execute("UPDATE accounts SET cash=cash-? WHERE book=?", (fill.notional + fill.fee, book))
             con.execute("INSERT INTO positions (position_id, book, strategy, version, symbol, qty, entry_price, entry_fee,"
-                        " cost_usd, opened_at, status, reason, label) VALUES (?,?,?,?,?,?,?,?,?,?, 'open', ?, ?)",
+                        " cost_usd, opened_at, status, reason, label, stop_price, take_price) "
+                        "VALUES (?,?,?,?,?,?,?,?,?,?, 'open', ?, ?, ?, ?)",
                         (pid, book, strategy, version, sym, fill.qty, fill.avg_price, fill.fee, fill.notional, now,
-                         reason, BOOKS[book]))
+                         reason, BOOKS[book], stop, take))
             con.execute("INSERT INTO fills VALUES (?,?,?,?,?)", ("f_" + uuid.uuid4().hex[:16], pid, book, now,
                                                                  json.dumps({"open": fill.to_dict(), "ref": ref},
                                                                             ensure_ascii=False, default=str)))
             self._event(con, book, "open", {"position_id": pid, "symbol": sym, "usd": usd, "partial": fill.partial})
         return {"position_id": pid, "book": book, "label": BOOKS[book], "fill": fill.to_dict(),
-                "fee_model": self.fees.source}
+                "fee_model": self.fees.source, "stop_price": stop, "take_price": take}
+
+    async def check_exits(self, user_id: int, book: str) -> dict:
+        """Проверка стоп-лоссов и тейк-профитов открытых позиций по живой котировке (bid). Уровень сработал →
+        позиция закрывается рыночной заявкой по стакану (с комиссией и проскальзыванием, возможно частично).
+        Нет проверенной котировки → позиция не трогается (пропуск фиксируется)."""
+        self._guard(user_id, book)
+        with self._db() as con:
+            rows = [dict(r) for r in con.execute("SELECT * FROM positions WHERE book=? AND status='open' AND "
+                                                 "(stop_price IS NOT NULL OR take_price IS NOT NULL)", (book,))]
+        closed, skipped, held = [], [], 0
+        for p in rows:
+            try:
+                ref = await self._ref(user_id, p["symbol"])
+            except PaperError as e:
+                skipped.append({"position_id": p["position_id"], "reason": str(e)})
+                continue
+            bid = float(ref["bid"])
+            why = None
+            if p["stop_price"] is not None and bid <= p["stop_price"]:
+                why = "стоп-лосс"
+            elif p["take_price"] is not None and bid >= p["take_price"]:
+                why = "тейк-профит"
+            if why is None:
+                held += 1
+                continue
+            try:
+                r = await self.close_position(user_id, p["position_id"], reason=why)
+                closed.append({"position_id": p["position_id"], "trigger": why, "pnl_usd": r["pnl_usd"],
+                               "partial": r["partial"]})
+            except PaperError as e:
+                skipped.append({"position_id": p["position_id"], "reason": str(e)})
+        return {"book": book, "checked": len(rows), "held": held, "closed": closed, "skipped": skipped}
 
     async def close_position(self, user_id: int, position_id: str, reason: str = "") -> dict:
         with self._db() as con:
@@ -406,6 +455,25 @@ class PrivatePaper:
                 "fee_model": asdict(self.fees),
                 "note": "Виртуальный счёт, реальных сделок нет. Открытые позиции — по цене входа; оценка по рынку "
                         "требует живой котировки Gemini."}
+
+    def reconcile(self, user_id: int, book: str) -> dict:
+        """Сверка учёта: деньги = капитал + реализованный результат − стоимость открытых позиций с комиссиями;
+        и лимиты по открытым позициям. Только чтение."""
+        self._guard(user_id, book)
+        with self._db() as con:
+            acc = self._account(con, book)
+            realized = con.execute("SELECT COALESCE(SUM(pnl_usd),0) FROM positions WHERE book=? AND status='closed'",
+                                   (book,)).fetchone()[0]
+            tied = con.execute("SELECT COALESCE(SUM(cost_usd + entry_fee),0) FROM positions WHERE book=? AND "
+                               "status='open'", (book,)).fetchone()[0]
+            n_open = con.execute("SELECT COUNT(*) FROM positions WHERE book=? AND status='open'", (book,)).fetchone()[0]
+            big = con.execute("SELECT COUNT(*) FROM positions WHERE book=? AND status='open' AND cost_usd>?",
+                              (book, self.limits.max_position_usd + 1e-6)).fetchone()[0]
+            day = self._daily_realized(con, book, self._clock())
+        expect = float(acc["capital"]) + float(realized) - float(tied)
+        return {"book": book, "cash_usd": float(acc["cash"]), "expected_cash_usd": expect,
+                "diff_usd": round(float(acc["cash"]) - expect, 6), "open_positions": int(n_open),
+                "oversized_positions": int(big), "today_realized_usd": round(day, 2)}
 
     async def mark(self, user_id: int, book: str) -> dict:
         self._guard(user_id, book)

@@ -197,3 +197,24 @@ $0. Публичные данные без ключей, существующи�
 - Подтверждённых стратегий 0, поэтому основной виртуальный счёт пуст. Это честный результат.
 - Режимы third_party_ai и future_proprietary_trading выключены до ответа Gemini.
 - Арбитражу нужен второй лицензированный источник.
+
+## 16. Торговая команда (Agent Intelligence Completion, 2026-12-08)
+
+Workflow `trading_research` (только владелец; права private_market_intelligence, private_research,
+private_paper_trading), код `corp/trading_desk.py`:
+
+рыночный отдел (8 задач) → Quant Researcher → Strategy Developer → Backtesting Agent → Skeptic Agent →
+Risk Manager → Portfolio Manager → Paper Execution (экспериментальный контур) → Performance Analyst →
+Financial Controller → отчёт координатора владельцу.
+
+- Отсутствие торговой возможности — нормальный результат (`no_positions`, `nothing_to_execute`).
+- Повторный запуск не регистрирует исследование заново: та же конфигурация → те же гипотезы.
+- Проверено тестами (`tests/test_trading_desk.py`, 15): полная цепочка, повтор без новых гипотез, отказ
+  не-владельцу и при выключенном режиме, повтор задачи после временной ошибки, восстановление после падения
+  исполнителя (перезапуск процесса, истечение аренды), пустой портфель, лимиты и корреляционный потолок, исполнение
+  только при живой котировке, сверка учёта.
+- Реальный локальный прогон (копия реестра, данные Gemini в личном режиме и локальная история): 20/20 задач,
+  50 передач с подтверждением, итог — портфель пуст (Скептик не допустил ни одно семейство), финансовый контроль OK.
+
+Подробнее: `docs/AGENT_REGISTRY.md`, `docs/EXCHANGE_ECONOMICS.md`, `docs/STRATEGY_RESEARCH_LF.md`,
+`docs/LOCAL_LLM.md`, `docs/PHASE08_STAGING_PLAN.md`.

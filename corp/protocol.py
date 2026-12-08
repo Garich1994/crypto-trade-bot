@@ -137,7 +137,7 @@ class Handoffs:
 
     def inbox(self, target_task_id: str) -> list[dict]:
         with self._lock:
-            rows = self._con.execute("SELECT result_id, source_agent, status FROM handoffs WHERE target_task_id=? "
+            rows = self._con.execute("SELECT result_id, task_id, source_agent, status FROM handoffs WHERE target_task_id=? "
                                      "ORDER BY created_ts, result_id", (target_task_id,)).fetchall()
         return [dict(r) for r in rows]
 

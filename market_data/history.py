@@ -166,6 +166,12 @@ class HistoryStore:
         return [Candle(source, market, symbol.upper(), tf, r[0], r[1], r[2], r[3], r[4], r[5], r[6], True)
                 for r in rows]
 
+    def symbols(self, source: str, market: str, tf: str) -> list[str]:
+        """Инструменты, по которым в хранилище есть свечи (источник, рынок, таймфрейм)."""
+        with self._db() as con:
+            return [r[0] for r in con.execute("SELECT DISTINCT symbol FROM candles WHERE source=? AND market=? AND "
+                                              "tf=? ORDER BY symbol", (source, market, tf))]
+
     def last_open_time(self, source, market, symbol, tf) -> int | None:
         with self._db() as con:
             r = con.execute("SELECT MAX(open_time) FROM candles WHERE source=? AND market=? AND symbol=? AND tf=?",

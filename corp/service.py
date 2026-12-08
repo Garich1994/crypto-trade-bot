@@ -20,15 +20,28 @@ logger = logging.getLogger(__name__)
 class CorpService:
     def __init__(self, runtime, jobs: dict | None = None):
         self.rt = runtime
-        self.jobs = dict(jobs or DEFAULT_JOBS)
+        self.jobs = dict(DEFAULT_JOBS if jobs is None else jobs)
+        self.functions: dict = {}
         for name, (interval, per_day) in self.jobs.items():
             self.rt.scheduler.define(name, interval_s=interval, max_runs_per_day=per_day, lease_s=900)
+
+    def add_functions(self, functions: dict, schedule: dict) -> None:
+        """Задания-функции (автопилот владельца): имя → вызываемое; расписание — имя → (интервал, лимит в сутки)."""
+        for name, fn in functions.items():
+            interval, per_day = schedule[name]
+            self.jobs[name] = (interval, per_day)
+            self.functions[name] = fn
+            self.rt.scheduler.define(name, interval_s=interval, max_runs_per_day=per_day,
+                                     lease_s=max(60, min(900, interval * 10)))
 
     def _slot(self, name: str) -> str:
         interval = self.jobs[name][0]
         return str(int(self.rt.clock() // interval))
 
     def _run(self, name: str) -> None:
+        if name in self.functions:
+            self.functions[name]()
+            return
         sub = self.rt.start(name, owner_user_id=None, idempotency_key=f"sched:{name}:{self._slot(name)}")
         self.rt.drain()
         wf = self.rt.orch.workflow(sub["workflow_id"])

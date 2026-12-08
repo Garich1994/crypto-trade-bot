@@ -52,6 +52,9 @@ def operational_states(registry, journal, viewer: Viewer, *, window: int = 5000)
             a["open"].pop(e["task_id"], None)
             a["last_done"] = t
             a["last_task"] = (e.get("payload") or {}).get("name")
+        elif t == "task.retry_scheduled":        # SPEC §3.3: повтор ждёт в очереди — агент не «работает»
+            a["open"].pop(e["task_id"], None)
+            a["last_done"] = t
         elif t == "task.awaiting_approval":
             a["awaiting"].add(e["task_id"])
         elif t == "handoff.sent":
@@ -62,6 +65,8 @@ def operational_states(registry, journal, viewer: Viewer, *, window: int = 5000)
             src = (e.get("handoff") or {}).get("from_agent_id")
             if src in per:
                 per[src]["pending_handoffs"].pop(rid, None)
+        elif t == "handoff.lost":                # SPEC §5: передача прекращена — отправитель больше не «несёт» её
+            a["pending_handoffs"].pop((e.get("handoff") or {}).get("result_id"), None)
     out = {}
     for spec in registry.all():
         aid = spec["agent_id"]

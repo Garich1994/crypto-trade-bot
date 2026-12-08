@@ -37,6 +37,10 @@
     "operational_state": "idle",
     "visual_state": "at_desk_idle"
    },
+   "finance.financial_controller": {
+    "operational_state": "idle",
+    "visual_state": "resting"
+   },
    "intelligence.correlation_analyst": {
     "operational_state": "idle",
     "visual_state": "at_desk_idle"
@@ -86,11 +90,11 @@
     "visual_state": "at_desk_idle"
    },
    "market_research.quant_researcher": {
-    "operational_state": "planned",
-    "visual_state": "not_hired"
+    "operational_state": "idle",
+    "visual_state": "resting"
    },
    "market_research.strategy_researcher": {
-    "operational_state": "planned",
+    "operational_state": "unavailable",
     "visual_state": "not_hired"
    },
    "operations.event_journal": {
@@ -114,32 +118,32 @@
     "visual_state": "at_desk_idle"
    },
    "risk.paper_execution": {
-    "operational_state": "planned",
-    "visual_state": "not_hired"
+    "operational_state": "idle",
+    "visual_state": "resting"
    },
    "risk.performance_analyst": {
-    "operational_state": "planned",
-    "visual_state": "not_hired"
+    "operational_state": "idle",
+    "visual_state": "resting"
    },
    "risk.portfolio_manager": {
-    "operational_state": "planned",
-    "visual_state": "not_hired"
+    "operational_state": "idle",
+    "visual_state": "resting"
    },
    "risk.risk_manager": {
     "operational_state": "idle",
     "visual_state": "at_desk_idle"
    },
    "strategy_lab.backtesting_engine": {
-    "operational_state": "planned",
-    "visual_state": "not_hired"
+    "operational_state": "idle",
+    "visual_state": "resting"
    },
    "strategy_lab.skeptic": {
-    "operational_state": "planned",
-    "visual_state": "not_hired"
+    "operational_state": "idle",
+    "visual_state": "resting"
    },
    "strategy_lab.strategy_developer": {
-    "operational_state": "planned",
-    "visual_state": "not_hired"
+    "operational_state": "idle",
+    "visual_state": "resting"
    }
   },
   "moment": "после завершения обзора рынка (синтетические данные)",

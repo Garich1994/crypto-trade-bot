@@ -1,0 +1,13 @@
+{
+ "package": "lightweight-charts",
+ "version": "5.3.0",
+ "license": "Apache-2.0",
+ "tarball": "https://registry.npmjs.org/lightweight-charts/-/lightweight-charts-5.3.0.tgz",
+ "tarball_integrity": "sha512-w16fu2/FteUkIJdgc9G2tOCKs1fwFSqnqF8+kMgHGv0uGIfcfpEJhziSaQbML1yrkbeg4nQXV3msjmhBzhLNhw==",
+ "tarball_integrity_verified": true,
+ "file": "dist/lightweight-charts.standalone.production.js",
+ "file_sha256": "338a625ece52c5b85fb026e222dad5d0f365f745060afbfae96bda91636142e9",
+ "notice_source": "https://raw.githubusercontent.com/tradingview/lightweight-charts/v5.3.0/NOTICE",
+ "fetched_on": "2026-12-08",
+ "attribution": "README: attribution notice из NOTICE и ссылка на https://www.tradingview.com/ на странице; опция attributionLogo выполняет требование ссылки"
+}

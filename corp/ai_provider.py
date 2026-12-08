@@ -48,21 +48,61 @@ class DeterministicProvider:
 
 
 class OllamaProvider:
-    """Локальная открытая модель через Ollama-совместимый API. Только на ПК владельца; на production — никогда."""
-    name, kind = "ollama", "llm"
+    """Локальная открытая модель через Ollama-совместимый API (`POST /api/generate`).
 
-    def __init__(self, url: str | None = None, model: str | None = None):
+    Только на ПК владельца и только по адресу обратной петли (127.0.0.1 / localhost / ::1); на production —
+    никогда. Выключено по умолчанию: нужны CORP_LLM_ALLOWED=1, CORP_OLLAMA_URL и CORP_OLLAMA_MODEL. Модель
+    получает только уже проверенный структурированный вход задачи из белого списка; торговый движок от неё не
+    зависит — при любой ошибке `LimitedAI` берёт детерминированный результат."""
+    name, kind = "ollama", "llm"
+    LOOPBACK = ("127.0.0.1", "localhost", "::1")
+
+    def __init__(self, url: str | None = None, model: str | None = None, *, opener=None, timeout_s: float = 60.0):
         self.url = url or os.environ.get("CORP_OLLAMA_URL", "")
         self.model = model or os.environ.get("CORP_OLLAMA_MODEL", "")
+        self.timeout_s = timeout_s
+        self._open = opener
+
+    def _loopback(self) -> bool:
+        from urllib.parse import urlparse
+        try:
+            u = urlparse(self.url)
+        except ValueError:
+            return False
+        return u.scheme == "http" and u.hostname in self.LOOPBACK and not u.username and not u.password
 
     def available(self) -> bool:
         if os.environ.get("CORP_ENV", "").lower() == "production":
             return False
-        return bool(self.url.startswith("http://127.0.0.1") or self.url.startswith("http://localhost")) \
-            and bool(self.model) and os.environ.get("CORP_LLM_ALLOWED", "") == "1"
+        return self._loopback() and bool(self.model) and os.environ.get("CORP_LLM_ALLOWED", "") == "1"
 
-    def run(self, task: str, data: dict) -> dict:     # pragma: no cover — не используется без разрешения
-        raise ProviderUnavailable("локальная модель не подключена (Phase 07: только детерминированный режим)")
+    def run(self, task: str, data: dict) -> dict:
+        if not self.available():
+            raise ProviderUnavailable("локальная модель не разрешена или не настроена")
+        if task != "summarize_report":
+            raise ProviderUnavailable(f"задача {task} не поддерживается локальной моделью")
+        import json
+        import urllib.request
+        facts = "\n".join("- " + (o if isinstance(o, str) else str(o.get("text", "")))
+                          for o in (data.get("observations") or [])[:20])
+        miss = "\n".join("- " + str(m) for m in (data.get("missing_data") or [])[:20])
+        prompt = ("Перескажи проверенные факты простым русским языком для владельца, 3–6 предложений. Не добавляй "
+                  "новых фактов, прогнозов и рекомендаций, не используй призывов к сделкам. Если данных нет — так и "
+                  f"скажи.\nФакты:\n{facts or '- нет'}\nНет данных:\n{miss or '- нет'}")
+        body = json.dumps({"model": self.model, "prompt": prompt, "stream": False,
+                           "options": {"temperature": 0.2, "num_predict": 400}}).encode()
+        req = urllib.request.Request(self.url.rstrip("/") + "/api/generate", data=body, method="POST",
+                                     headers={"Content-Type": "application/json"})
+        opener = self._open or urllib.request.build_opener(urllib.request.ProxyHandler({})).open   # без прокси
+        try:
+            with opener(req, timeout=self.timeout_s) as r:
+                out = json.loads(r.read().decode("utf-8"))
+        except Exception as e:  # noqa: BLE001 — любая ошибка модели = откат на детерминированный результат
+            raise ProviderUnavailable(f"локальная модель недоступна: {type(e).__name__}") from None
+        text = str(out.get("response", "")).strip()
+        if not text:
+            raise ProviderUnavailable("пустой ответ модели")
+        return {"text": text}
 
 
 class RemoteProvider:

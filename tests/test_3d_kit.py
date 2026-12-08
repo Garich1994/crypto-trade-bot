@@ -146,6 +146,81 @@ console.log(JSON.stringify(out));
         self.assertEqual(out["snapshot"], {"before": "walking_to:ai_management", "after": "at_desk_idle"})
 
 
+#: Согласованный сценарий (docs/3d/TEST_SCENARIOS.md, S5/S6): повтор задачи и потерянная передача.
+RETRY_LOST = [
+    {"server_seq": 1, "type": "task.started", "agent_id": "data_center.bls_collector", "task_id": "t1",
+     "ts": "2026-12-08T10:00:00.000Z", "payload": {"name": "collect_bls"}},
+    {"server_seq": 2, "type": "task.retry_scheduled", "agent_id": "data_center.bls_collector", "task_id": "t1",
+     "ts": "2026-12-08T10:00:01.000Z", "error": {"code": "TEMPORARY", "message": "сеть", "retryable": True}},
+    {"server_seq": 3, "type": "task.started", "agent_id": "data_center.bls_collector", "task_id": "t1",
+     "ts": "2026-12-08T10:00:31.000Z", "payload": {"name": "collect_bls"}},
+    {"server_seq": 4, "type": "task.succeeded", "agent_id": "data_center.bls_collector", "task_id": "t1",
+     "ts": "2026-12-08T10:00:32.000Z"},
+    {"server_seq": 5, "type": "handoff.sent", "agent_id": "data_center.bls_collector", "task_id": "t1",
+     "ts": "2026-12-08T10:00:32.000Z", "handoff": {"result_id": "r1", "to_agent_id": "intelligence.macro_analyst"}},
+    {"server_seq": 6, "type": "handoff.redelivered", "agent_id": "data_center.bls_collector", "task_id": "t1",
+     "ts": "2026-12-08T10:01:32.000Z", "handoff": {"result_id": "r1", "to_agent_id": "intelligence.macro_analyst"}},
+    {"server_seq": 7, "type": "handoff.lost", "agent_id": "data_center.bls_collector", "task_id": "t1",
+     "ts": "2026-12-08T10:02:32.000Z", "handoff": {"result_id": "r1", "to_agent_id": "intelligence.macro_analyst"},
+     "error": {"code": "HANDOFF_LOST", "message": "получение не подтверждено", "retryable": False}},
+]
+RETRY_LOST_WANT = {1: ("running", "at_desk_working"), 2: ("idle", "at_desk_idle"), 3: ("running", "at_desk_working"),
+                   4: ("idle", "at_desk_idle"), 5: ("idle", "walking_to:intelligence"),
+                   6: ("idle", "walking_to:intelligence"), 7: ("idle", "at_desk_idle")}
+
+
+class _Journal:
+    def __init__(self, evs):
+        self.evs = evs
+
+    def head_seq(self):
+        return self.evs[-1]["server_seq"] if self.evs else 0
+
+    def query(self, viewer, since=0, limit=1000):
+        return {"events": [e for e in self.evs if e["server_seq"] > since], "more": False, "next_since": None}
+
+
+class RetryAndLostServer(unittest.TestCase):
+    def test_server_state_follows_spec(self):
+        from datetime import datetime
+        from corp.journal import Viewer
+        from corp.registry import AgentRegistry
+        from corp.state import operational_states, visual_state
+        reg = AgentRegistry(":memory:")
+        for n, (op, vis) in RETRY_LOST_WANT.items():
+            st = operational_states(reg, _Journal(RETRY_LOST[:n]), Viewer(1, is_owner=True))["states"]
+            got = st["data_center.bls_collector"]
+            self.assertEqual(got["operational_state"], op, n)
+            self.assertEqual(visual_state(got, idle_s=1.0, registry=reg), vis, n)
+
+
+@unittest.skipUnless(NODE, "нет Node.js")
+class RetryAndLostAdapter(unittest.TestCase):
+    def test_adapter_follows_spec(self):
+        script = r"""
+const fs = require("fs"), path = require("path");
+const kit = process.argv[process.argv.length - 2], evs = JSON.parse(process.argv[process.argv.length - 1]);
+const A = require(path.join(kit, "adapter", "cp_events_adapter.js"));
+const emps = JSON.parse(fs.readFileSync(path.join(kit, "employees.json"), "utf8")).employees;
+const out = {};
+for (let n = 1; n <= evs.length; n++) {
+  const r = new A.CorpStateReducer(emps);
+  evs.slice(0, n).forEach((e) => r.apply(e));
+  const s = r.states(Date.parse(evs[n - 1].ts) + 1000)["data_center.bls_collector"];
+  out[n] = [s.operational_state, s.visual_state, (r.agents["data_center.bls_collector"].indicator || {}).type || null];
+}
+console.log(JSON.stringify(out));
+"""
+        r = subprocess.run([NODE, "-e", script, str(KIT), json.dumps(RETRY_LOST)], capture_output=True, text=True,
+                           encoding="utf-8", timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = json.loads(r.stdout)
+        for n, (op, vis) in RETRY_LOST_WANT.items():
+            self.assertEqual(out[str(n)][:2], [op, vis], n)
+        self.assertEqual(out["2"][2], "retry")
+        self.assertEqual(out["7"][2], "handoff_lost")
+
+
 class ReplayToolTests(unittest.TestCase):
     def test_replay_serves_protocol_frames(self):
         sys.path.insert(0, str(KIT / "tools"))

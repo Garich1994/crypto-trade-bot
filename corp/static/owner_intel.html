@@ -21,7 +21,10 @@
   .card{background:#151a24;border:1px solid #222838;border-radius:8px;padding:10px} .card b{font-size:18px;display:block}
   nav a{color:#9db4e8;margin-right:12px;font-size:13px;text-decoration:none}
   .charts{display:grid;grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:10px}
-  canvas{width:100%;height:220px;background:#151a24;border:1px solid #222838;border-radius:8px}
+  canvas.fallback{width:100%;height:220px;background:#151a24;border:1px solid #222838;border-radius:8px}
+  .lwc{position:relative;height:320px;background:#151a24;border:1px solid #222838;border-radius:8px;overflow:hidden}
+  .legend{position:absolute;left:8px;top:6px;z-index:3;font-size:12px;color:#c9cfdb;pointer-events:none;line-height:1.35}
+  .tf button.on{background:#3b5a8f;border-color:#4f74b3}
   .banner{background:#2a2410;border:1px solid #4a3c14;color:#e8c26a;padding:8px 10px;border-radius:6px;font-size:12.5px;margin-top:8px}
 </style>
 </head>
@@ -33,18 +36,29 @@
   <div id="disclaimer" class="banner">загрузка…</div>
   <div class="bar" style="margin-top:10px">
     <button id="review">Запустить обзор рынка (BTC/ETH/SOL)</button>
+    <button id="trading">Запустить исследование торговой команды</button>
     <button id="reload">Обновить</button>
     <span id="msg" class="note"></span>
   </div>
   <nav style="margin-top:8px"><a href="/owner/command">← Command Center</a><a href="#s-q">котировки</a><a
-    href="#s-ch">графики</a><a href="#s-rep">отчёт</a><a href="#s-ag">агенты</a><a href="#s-paper">виртуальный счёт</a><a
+    href="#s-ch">графики</a><a href="#s-rep">отчёт</a><a href="#s-tr">торговая команда</a><a href="#s-ag">агенты</a><a href="#s-paper">виртуальный счёт</a><a
     href="#s-risk">риски</a><a href="#s-lab">исследования</a><a href="#s-fw">перспективные проверки</a><a
     href="#s-src">источники</a><a href="#s-rights">права</a></nav>
 
   <h2 id="s-q">Котировки (поток WebSocket Gemini)</h2><div id="quotes"></div>
-  <h2 id="s-ch">Графики: свечи 1h из личного хранилища</h2><div id="chartnote" class="note"></div>
+  <h2 id="s-ch">Графики: свечи из личного хранилища</h2>
+  <div class="bar tf" id="tfbar"><span class="note">таймфрейм:</span><button data-tf="1h">1h</button><button data-tf="4h">4h</button><button data-tf="1d">1d</button>
+    <span class="note">· EMA 20 / EMA 50 · колесо мыши — масштаб, перетаскивание — сдвиг, наведение — значения свечи</span></div>
+  <div id="chartnote" class="note"></div>
   <div class="charts" id="charts"></div>
+  <div class="note" id="lwc-attr" style="margin-top:6px">Графики: TradingView Lightweight Charts™ v5.3.0 —
+    Copyright (с) 2025 TradingView, Inc. <a href="https://www.tradingview.com/" target="_blank" rel="noopener noreferrer"
+    style="color:#9db4e8">https://www.tradingview.com/</a> · лицензия Apache-2.0
+    (<a href="/owner/vendor/lightweight-charts.LICENSE" style="color:#9db4e8">LICENSE</a>,
+    <a href="/owner/vendor/lightweight-charts.NOTICE" style="color:#9db4e8">NOTICE</a>). Библиотека отдаётся с нашего
+    сервера (закреплённая версия); данные графиков — только из собственного бэкенда, сторонним сервисам не передаются.</div>
   <h2 id="s-rep">Последний отчёт рыночного отдела</h2><div id="report"></div>
+  <h2 id="s-tr">Последний отчёт торговой команды</h2><div id="trading-report"></div>
   <h2 id="s-ag">Работа агентов рыночного отдела</h2><div id="agents"></div><h3>Последние обзоры</h3><div id="wfs"></div>
   <h2 id="s-paper">Виртуальный счёт (paper trading)</h2><div id="paper"></div>
   <h2 id="s-risk">Риски и лимиты</h2><div id="risk"></div>
@@ -54,6 +68,7 @@
   <h2 id="s-rights">Матрица прав использования данных</h2><div id="rights"></div>
   <h2>Расходы</h2><div id="costs"></div>
 </main>
+<script src="/owner/vendor/lightweight-charts.js"></script>
 <script>
 "use strict";
 const H = {"X-CP-Request": "1", "Content-Type": "application/json"};
@@ -129,15 +144,66 @@ function renderQuotes(q) {
     ["ask", (r) => num(r.ask, 4)], ["середина", (r) => num(r.price, 4)], ["возраст, с", (r) => num(r.age_sec, 1)],
     ["примечание", (r) => r.reason || r.label || ""]], rows));
 }
-function renderCharts(c) {
-  const box = $("#charts"); box.replaceChildren();
-  const u = unavailable(c); if (u) { $("#chartnote").replaceChildren(u); return; }
-  $("#chartnote").textContent = `Источник: ${c.source}, таймфрейм ${c.tf}, только закрытые свечи (последние ${CHART_BARS}).`;
-  for (const [s, rows] of Object.entries(c.series || {})) {
-    const cv = el("canvas", {}); box.append(cv); drawCandles(cv, rows, s + " · 1h");
-  }
+let TF = "1h";
+let CHARTS = [];
+function ema(rows, n) {
+  const k = 2 / (n + 1), out = []; let e = null;
+  rows.forEach((r, i) => { e = e == null ? r[4] : r[4] * k + e * (1 - k); if (i >= n - 1) out.push({time: r[0] / 1000, value: e}); });
+  return out;
 }
-const CHART_BARS = 240;
+function lwcChart(box, sym, rows, c) {
+  const LC = window.LightweightCharts;
+  const wrap = el("div", {class: "lwc"}), legend = el("div", {class: "legend"});
+  wrap.append(legend); box.append(wrap);
+  const chart = LC.createChart(wrap, {autoSize: true,
+    layout: {background: {type: "solid", color: "#151a24"}, textColor: "#c9cfdb", attributionLogo: true},
+    grid: {vertLines: {color: "#1c2230"}, horzLines: {color: "#1c2230"}},
+    crosshair: {mode: LC.CrosshairMode.Normal}, rightPriceScale: {borderColor: "#222838"},
+    timeScale: {borderColor: "#222838", timeVisible: c.tf !== "1d", secondsVisible: false},
+    localization: {locale: "ru-RU", timeFormatter: (t) => new Date(t * 1000).toISOString().replace("T", " ").slice(0, 16) + "Z"}});
+  const candles = chart.addSeries(LC.CandlestickSeries, {upColor: "#5fbf8f", downColor: "#e07a86", borderVisible: false,
+    wickUpColor: "#5fbf8f", wickDownColor: "#e07a86"});
+  candles.setData(rows.map((r) => ({time: r[0] / 1000, open: r[1], high: r[2], low: r[3], close: r[4]})));
+  const vol = chart.addSeries(LC.HistogramSeries, {priceFormat: {type: "volume"}, priceScaleId: "vol", lastValueVisible: false, priceLineVisible: false});
+  chart.priceScale("vol").applyOptions({scaleMargins: {top: 0.8, bottom: 0}});
+  vol.setData(rows.map((r) => ({time: r[0] / 1000, value: r[5], color: r[4] >= r[1] ? "rgba(95,191,143,.45)" : "rgba(224,122,134,.45)"})));
+  const e20 = chart.addSeries(LC.LineSeries, {color: "#e8c26a", lineWidth: 1, lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false});
+  const e50 = chart.addSeries(LC.LineSeries, {color: "#9db4e8", lineWidth: 1, lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false});
+  e20.setData(ema(rows, 20)); e50.setData(ema(rows, 50));
+  const head = `${sym} · ${c.tf} · ${c.source}`;
+  const base = () => legend.replaceChildren(el("b", {}, head), el("br"),
+    el("span", {class: "note"}, `последняя закрытая свеча до ${ts(c.last_closed_ms)} · свечей ${rows.length}`));
+  base();
+  chart.subscribeCrosshairMove((p) => {
+    const d = p && p.time ? p.seriesData.get(candles) : null;
+    if (!d) return base();
+    const v = p.seriesData.get(vol), a = p.seriesData.get(e20), b = p.seriesData.get(e50);
+    legend.replaceChildren(el("b", {}, head), el("br"), el("span", {}, `${ts(p.time)} · O ${num(d.open, 4)} H ${num(d.high, 4)} L ${num(d.low, 4)} C ${num(d.close, 4)}`),
+      el("br"), el("span", {class: "note"}, `объём ${num(v && v.value, 4)} · EMA20 ${num(a && a.value, 2)} · EMA50 ${num(b && b.value, 2)}`));
+  });
+  chart.timeScale().fitContent();
+  CHARTS.push(chart);
+}
+function renderCharts(c) {
+  CHARTS.forEach((ch) => ch.remove()); CHARTS = [];
+  const box = $("#charts"); box.replaceChildren();
+  document.querySelectorAll("#tfbar button").forEach((b) => b.classList.toggle("on", b.dataset.tf === TF));
+  const u = unavailable(c); if (u) { $("#chartnote").replaceChildren(u); return; }
+  const skipped = Object.entries(c.partial_buckets_skipped || {}).filter(([, n]) => n).map(([s, n]) => `${s}: ${n}`).join(", ");
+  $("#chartnote").textContent = `Источник: ${c.source}. Таймфрейм ${c.tf}` + (c.built_from ? ` (собран из ${c.built_from} по UTC)` : "") +
+    `. Только закрытые свечи. Последнее обновление данных: ${ts(c.last_closed_ms)}.` + (skipped ? ` Неполные интервалы не показаны: ${skipped}.` : "");
+  for (const [s, rows] of Object.entries(c.series || {})) {
+    if (window.LightweightCharts && rows.length) lwcChart(box, s, rows, c);
+    else { const cv = el("canvas", {class: "fallback"}); box.append(cv); drawCandles(cv, rows, s + " · " + c.tf); }
+  }
+  if (!window.LightweightCharts) $("#chartnote").append(" Библиотека графиков не загрузилась — показан упрощённый график.");
+}
+function renderTrading(r) {
+  if (!r) return $("#trading-report").replaceChildren(el("div", {class: "note"}, "Исследований торговой команды ещё не было."));
+  const u = unavailable(r); if (u) return $("#trading-report").replaceChildren(u);
+  $("#trading-report").replaceChildren(el("div", {class: "note"}, `${r.workflow_id} · ${ts(r.finished_ms)} · исследование ${r.study_id || "—"} · торговое разрешение: ${r.trading_permission}`),
+    el("pre", {}, r.text || "текст отчёта отсутствует"));
+}
 function renderReport(r) {
   if (!r) return $("#report").replaceChildren(el("div", {class: "note"}, "Обзоров рынка ещё не было. Нажмите «Запустить обзор рынка»."));
   const u = unavailable(r); if (u) return $("#report").replaceChildren(u);
@@ -223,9 +289,9 @@ function renderSources(src, rights) {
 
 async function refresh() {
   try {
-    const d = await api("/api/owner/intel");
+    const d = await api("/api/owner/intel?tf=" + encodeURIComponent(TF));
     $("#disclaimer").textContent = d.disclaimer;
-    renderQuotes(d.quotes); renderCharts(d.charts); renderReport(d.market_report);
+    renderQuotes(d.quotes); renderCharts(d.charts); renderReport(d.market_report); renderTrading(d.trading_report);
     $("#agents").replaceChildren(table([["сотрудник", (r) => r.display_name], ["отдел", (r) => r.department_name],
       ["статус", (r) => pill(r.operational_status)], ["включён", (r) => (r.enabled ? "да" : "нет")]], d.agents));
     $("#wfs").replaceChildren(table([["workflow", (r) => r.workflow_id], ["статус", (r) => pill(r.status)],
@@ -237,6 +303,16 @@ async function refresh() {
   } catch (e) { msg(e.message, true); $("#disclaimer").textContent = e.message; }
 }
 $("#reload").addEventListener("click", refresh);
+document.querySelectorAll("#tfbar button").forEach((b) => b.addEventListener("click", () => { TF = b.dataset.tf; refresh(); }));
+$("#trading").addEventListener("click", async () => {
+  $("#trading").disabled = true;
+  try {
+    const j = await api("/api/corp/research", {method: "POST", headers: {...H, "X-Idempotency-Key": "tr-" + Date.now()},
+                                               body: JSON.stringify({kind: "trading_research"})});
+    msg("исследование поставлено в очередь: " + j.workflow_id); setTimeout(refresh, 8000);
+  } catch (e) { msg(e.message, true); }
+  finally { setTimeout(() => { $("#trading").disabled = false; }, 8000); }
+});
 $("#review").addEventListener("click", async () => {
   $("#review").disabled = true;
   try {

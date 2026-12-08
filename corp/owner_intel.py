@@ -26,6 +26,16 @@ def _safe(fn, default=None):
         return {"status": "unavailable", "reason": f"{type(e).__name__}: {e}"[:200]} if default is None else default
 
 
+def _latest_trading(rt, owner: int) -> dict | None:
+    for w in rt.orch.workflows(owner_user_id=owner, is_owner=True, limit=100):
+        if w["kind"] == "trading_research" and w["status"] == "succeeded":
+            rep = rt.orch.result(w["workflow_id"], "trading_report") or {}
+            return {"workflow_id": w["workflow_id"], "finished_ms": w.get("finished_ms"), "text": rep.get("text"),
+                    "study_id": rep.get("study_id"), "experimental_eligible": rep.get("experimental_eligible"),
+                    "trading_permission": rep.get("trading_permission")}
+    return None
+
+
 def _latest_market(rt, owner: int) -> dict | None:
     for w in rt.orch.workflows(owner_user_id=owner, is_owner=True, limit=100):
         if w["kind"] == "market_review" and w["status"] == "succeeded":
@@ -37,16 +47,49 @@ def _latest_market(rt, owner: int) -> dict | None:
     return None
 
 
-def _charts(rt, owner: int) -> dict:
+TIMEFRAMES = {"1h": 3_600_000, "4h": 14_400_000, "1d": 86_400_000}
+
+
+def aggregate(rows: list, tf: str) -> tuple[list, int]:
+    """1h → 4h/1d (UTC-границы). Корзина попадает в график, только если в ней все часовые свечи закрыты и
+    присутствуют; неполные корзины не дорисовываются (возвращается их число)."""
+    step = TIMEFRAMES[tf]
+    if tf == "1h":
+        return [r for r in rows], 0
+    need = step // TIMEFRAMES["1h"]
+    buckets: dict[int, list] = {}
+    for r in rows:
+        buckets.setdefault(r[0] - r[0] % step, []).append(r)
+    out, partial = [], 0
+    for t in sorted(buckets):
+        b = sorted(buckets[t], key=lambda r: r[0])
+        if len(b) != need or len({r[0] for r in b}) != need:
+            partial += 1
+            continue
+        out.append([t, b[0][1], max(r[2] for r in b), min(r[3] for r in b), b[-1][4], sum(r[5] for r in b)])
+    return out, partial
+
+
+def _charts(rt, owner: int, tf: str = "1h") -> dict:
+    if tf not in TIMEFRAMES:
+        raise ValueError("таймфрейм: 1h, 4h или 1d")
     desk = getattr(rt, "market", None)
     if desk is None or not Path(desk.store_path).exists():
         return {"status": "no_data", "reason": "личное хранилище свечей ещё не создано (запустите обзор рынка)"}
-    out = {}
+    out, partial, last = {}, {}, None
+    span = CHART_BARS * TIMEFRAMES[tf] // TIMEFRAMES["1h"]          # сколько часовых свечей нужно для tf
     with source_policy.owner_scope(owner):
         for s in SYMBOLS:
-            rows = desk.store().query("gemini", "spot", s, "1h")[-CHART_BARS:]
-            out[s] = [[c.open_time, c.open, c.high, c.low, c.close] for c in rows if c.closed]
-    return {"status": "ok", "tf": "1h", "source": "Gemini spot (USD)", "series": out}
+            rows = [c for c in desk.store().query("gemini", "spot", s, "1h") if c.closed][-span:]
+            base = [[c.open_time, c.open, c.high, c.low, c.close, c.volume] for c in rows]
+            out[s], partial[s] = aggregate(base, tf)
+            out[s] = out[s][-CHART_BARS:]
+            if rows:
+                last = max(last or 0, rows[-1].close_time)
+    return {"status": "ok", "tf": tf, "timeframes": list(TIMEFRAMES), "source": "Gemini spot (USD), личное хранилище",
+            "built_from": "1h" if tf != "1h" else None, "partial_buckets_skipped": partial,
+            "last_closed_ms": last, "volume_unit": "базовый актив", "series": out,
+            "note": "Только закрытые свечи из собственного бэкенда; 4h и 1d собраны из часовых по UTC-границам."}
 
 
 def _lab() -> dict:
@@ -124,19 +167,22 @@ def _sources(owner: int) -> list[dict]:
     return [r for r in rows if r.get("source") in ("gemini", "chainlink", "uniswap_v3")]
 
 
-def build(rt, owner: int, quotes_block: dict | None = None) -> dict:
+def build(rt, owner: int, quotes_block: dict | None = None, tf: str = "1h") -> dict:
     if not source_policy.owner_scope_allowed(owner):
         raise PermissionError("панель доступна только владельцу")
     rights.require("owner_display")
-    agents = [a for a in rt.registry.all() if "market_review" in a["supported_workflows"]]
+    if tf not in TIMEFRAMES:
+        raise ValueError("таймфрейм: 1h, 4h или 1d")
+    agents = [a for a in rt.registry.all() if {"market_review", "trading_research"} & set(a["supported_workflows"])]
     return {
         "quotes": quotes_block or {"status": "not_running", "reason": "поток WebSocket Gemini не запущен"},
-        "charts": _safe(lambda: _charts(rt, owner)),
+        "charts": _safe(lambda: _charts(rt, owner, tf)),
         "market_report": _safe(lambda: _latest_market(rt, owner)),
+        "trading_report": _safe(lambda: _latest_trading(rt, owner)),
         "agents": [{k: a[k] for k in ("agent_id", "display_name", "department_name", "operational_status",
                                       "enabled")} for a in agents],
         "workflows": [w for w in rt.orch.workflows(owner_user_id=owner, is_owner=True, limit=30)
-                      if w["kind"] == "market_review"],
+                      if w["kind"] in ("market_review", "trading_research")],
         "lab": _safe(_lab),
         "forward": _safe(lambda: _forward(owner)),
         "paper": _safe(lambda: _paper(owner)),

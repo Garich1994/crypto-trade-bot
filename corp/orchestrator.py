@@ -330,8 +330,11 @@ class Orchestrator:
         deps = json.loads(r["deps"])
         for name, tid in deps.items():
             items = [h for h in self.handoffs.inbox(r["task_id"])]
-            src = self._agent_of(tid)
-            got = [h for h in items if h["source_agent"] == src]
+            # сопоставление по задаче-источнику: два входа от одного агента (fan-in) не путаются
+            got = [h for h in items if h.get("task_id") == tid]
+            if not got:
+                src = self._agent_of(tid)
+                got = [h for h in items if h["source_agent"] == src and not h.get("task_id")]
             if not got:
                 raise ProtocolError(f"нет переданного результата от {name}")
             rec = self.handoffs.receive(got[-1]["result_id"], receiver_agent=r["agent_id"],
@@ -589,7 +592,8 @@ class Orchestrator:
                 "ORDER BY finished_ms DESC LIMIT ?", (int(limit),))]
         for w in wfs:
             rep = (self.result(w["workflow_id"], "owner_report") or self.result(w["workflow_id"], "calendar_report")
-                   or self.result(w["workflow_id"], "market_report"))
+                   or self.result(w["workflow_id"], "market_report")
+                   or self.result(w["workflow_id"], "trading_report"))
             text = (rep or {}).get("text") or ""
             out.append({**w, "headline": text.splitlines()[:2], "verdict": ((rep or {}).get("sections") or {})
                         .get("summary", {}).get("validation_verdict") or (rep or {}).get("validation_verdict")})

@@ -17,6 +17,7 @@ from corp.http import Fetcher, FetchError, QuotaExceeded, TemporaryFetchError
 from corp.journal import EventJournal
 from corp.macro_store import MacroStore
 from corp.market_desk import MarketDesk
+from corp.trading_desk import TradingDesk
 from corp.orchestrator import Orchestrator, RetryableError, human_gate
 from corp.registry import AgentRegistry
 from corp.scheduler import Scheduler
@@ -38,7 +39,7 @@ def _wrap_fetch(fn):
 
 class Runtime:
     def __init__(self, data_dir: str | None = None, *, clock=time.time, fetcher: Fetcher | None = None,
-                 memory: bool = False, market_desk=None):
+                 memory: bool = False, market_desk=None, trading_desk=None):
         self.clock = clock
         d = data_dir or os.environ.get("CORP_DATA_DIR", os.path.join("data", "corp"))
         if not memory:
@@ -47,6 +48,7 @@ class Runtime:
         self.data_dir = None if memory else d
         self.journal = EventJournal(path("agent_events.db"), clock=clock)
         self.market = market_desk or MarketDesk(clock=clock)
+        self.trading = trading_desk or TradingDesk(market_desk=self.market, clock=clock)
         self.registry = AgentRegistry(path("agent_registry.db"))
         self.store = MacroStore(path("macro.db"))
         self.fetcher = fetcher or Fetcher(path("http_quota.db"), clock=clock)
@@ -140,6 +142,8 @@ class Runtime:
         def h_risk(ctx):
             if ctx.name == "market_risk":
                 return self.market.h_risk(ctx)
+            if ctx.name == "strategy_risk":
+                return self.trading.h_risk(ctx)
             return validation.risk_review(ctx.inputs["independent_validation"])
 
         def h_regulatory(ctx):
@@ -163,6 +167,8 @@ class Runtime:
                 return h_calendar_report(ctx)
             if ctx.name == "market_report":
                 return self.market.build_report(ctx)
+            if ctx.name == "trading_report":
+                return self.trading.build_report(ctx)
             risk = ctx.inputs["risk_review"]
             return build_report(risk, workflow_id=ctx.workflow_id, as_of_ms=risk["as_of_ms"],
                                 plan_missing=ctx.input.get("plan_missing", []), collectors=risk["collectors"],
@@ -173,7 +179,8 @@ class Runtime:
                 "intelligence.macro_analyst": h_macro, "intelligence.market_intelligence_coordinator": h_mi,
                 "risk.independent_validator": h_validate, "risk.risk_manager": h_risk,
                 "ai_management.ai_coordinator": h_report, "owner_office.owner_approval": human_gate,
-                "regulatory.regulatory_monitor": h_regulatory, **self.market.handlers()}
+                "regulatory.regulatory_monitor": h_regulatory, **self.market.handlers(),
+                **self.trading.handlers()}
 
     # ------------------------------------------------------------------ запуск
     def start_macro_brief(self, *, owner_user_id: int | None, idempotency_key: str | None = None,

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import time
 from pathlib import Path
@@ -281,8 +282,9 @@ async def api_research(request: web.Request) -> web.Response:
     except Exception:  # noqa: BLE001
         body = {}
     kind = (body or {}).get("kind", "macro_brief")
-    if kind not in ("macro_brief", "calendar", "market_review"):
-        raise ApiError(400, "Разрешены только задания macro_brief, calendar и market_review.", "bad_request")
+    if kind not in ("macro_brief", "calendar", "market_review", "trading_research"):
+        raise ApiError(400, "Разрешены только задания macro_brief, calendar, market_review и trading_research.",
+                       "bad_request")
     idem = (request.headers.get("X-Idempotency-Key") or "")[:64] or None
     try:
         sub = await asyncio.to_thread(lambda: rt.start(kind, owner_user_id=uid, idempotency_key=idem))
@@ -329,10 +331,13 @@ async def api_owner_intel(request: web.Request) -> web.Response:
     from corp import owner_intel
     from market_data import rights
     uid = require_perm(request, "corp.read")
+    tf = request.query.get("tf", "1h")
+    if tf not in owner_intel.TIMEFRAMES:
+        raise ApiError(400, "таймфрейм: 1h, 4h или 1d", "bad_request")
     try:
         rights.require("owner_display")
         q = await owner_intel.quotes(request.app, uid)
-        data = await asyncio.to_thread(owner_intel.build, _rt(request), uid, q)
+        data = await asyncio.to_thread(owner_intel.build, _rt(request), uid, q, tf)
     except (PermissionError, rights.ModeDenied) as exc:
         raise ApiError(403, f"Недоступно: {exc}"[:200], "forbidden") from None
     audit("owner.intel", actor_id=uid, channel="web", target="intel", result="ok", ip=client_ip(request))
@@ -341,6 +346,23 @@ async def api_owner_intel(request: web.Request) -> web.Response:
 
 async def owner_intel_page(request: web.Request) -> web.StreamResponse:
     return web.FileResponse(_INTEL_PAGE, headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
+
+
+_VENDOR = Path(__file__).resolve().parent / "static" / "vendor"
+#: локально закреплённые сторонние файлы (только эти, без обхода каталогов); версия — в пути
+_VENDOR_FILES = {"lightweight-charts.js": ("lightweight-charts-5.3.0/lightweight-charts.standalone.production.js",
+                                           "application/javascript"),
+                 "lightweight-charts.LICENSE": ("lightweight-charts-5.3.0/LICENSE", "text/plain"),
+                 "lightweight-charts.NOTICE": ("lightweight-charts-5.3.0/NOTICE", "text/plain")}
+
+
+async def vendor_file(request: web.Request) -> web.StreamResponse:
+    item = _VENDOR_FILES.get(request.match_info["name"])
+    if item is None:
+        raise web.HTTPNotFound()
+    return web.FileResponse(_VENDOR / item[0], headers={"Content-Type": item[1] + "; charset=utf-8",
+                                                        "Cache-Control": "public, max-age=86400",
+                                                        "X-Content-Type-Options": "nosniff"})
 
 
 async def command_center(request: web.Request) -> web.StreamResponse:
@@ -358,12 +380,19 @@ async def _startup(app: web.Application) -> None:
         loop.call_soon_threadsafe(_wake_all)
     app["corp_on_append"] = _on_append
     app["corp"].journal.listeners.append(_on_append)
-    if enabled_by_env():                              # по умолчанию выключено; в production — только с разрешения
+    if enabled_by_env():                              # по умолчанию выключено
         app["corp_stop"] = asyncio.Event()
         app["corp_loop"] = asyncio.create_task(app["corp_service"].loop(app["corp_stop"]))
+    from corp import autopilot
+    try:
+        await autopilot.start(app)                    # только при CORP_OWNER_AUTOPILOT=1
+    except Exception:  # noqa: BLE001 — сбой автопилота не должен мешать запуску сервера
+        logging.getLogger(__name__).exception("автопилот владельца не запущен")
 
 
 async def _cleanup(app: web.Application) -> None:
+    from corp import autopilot
+    await autopilot.stop(app)
     if app.get("corp_on_append") in app["corp"].journal.listeners:
         app["corp"].journal.listeners.remove(app["corp_on_append"])
     if app.get("corp_stop") is not None:
@@ -399,5 +428,6 @@ def setup(app: web.Application, runtime=None) -> None:
     app.router.add_get("/owner/command", command_center)
     app.router.add_get("/api/owner/intel", api_owner_intel)
     app.router.add_get("/owner/intel", owner_intel_page)
+    app.router.add_get("/owner/vendor/{name}", vendor_file)
     app.on_startup.append(_startup)
     app.on_cleanup.append(_cleanup)

@@ -1,11 +1,16 @@
 {
- "built_from_commit_parent": "000e3b3fc991417f9163c7022656fbc3eb4e8736",
+ "built_from_commit_parent": "b5833a8cf256046eaee127a6389c3a4e2145f3dc",
  "event_schema_version": 1,
  "files": [
   {
+   "generated": false,
+   "path": "CONTRACT_OWNER_FINANCE.md",
+   "sha256": "94631c86ddd676618a15e6808328f9fde6c4aa493abd28f21171f591dd7dc449"
+  },
+  {
    "generated": true,
    "path": "EMPLOYEES.md",
-   "sha256": "63676171d6da54b7ae88a0d4f9a517edef10b1532f543b6ddad6d1ac4195ee84"
+   "sha256": "ec56a7268514724862ec7d4c42aba4be1dafb6a21b3c27199fa2f245ebc0c2e8"
   },
   {
    "generated": false,
@@ -34,53 +39,63 @@
   },
   {
    "generated": false,
+   "path": "TEST_SCENARIOS.md",
+   "sha256": "85e46806f70382c04e34bfa0d91e55155a890ed52431cd44455a02dc12a89184"
+  },
+  {
+   "generated": false,
    "path": "adapter/cp_events_adapter.js",
-   "sha256": "9b61409d21f52dd373dc0ed7a6aece1c60a6b8baea60c55d989a5456eabe21f5"
+   "sha256": "c6dcfb4b3eaac715c1e72edcfc18381fe184832a060d47600b835ba0802d620a"
   },
   {
    "generated": true,
    "path": "demo/calendar.jsonl",
-   "sha256": "fc639671a3324c7743ae9f25818730e17fae219eb6339017777a92175c99edc6"
+   "sha256": "7d847b247e499f5eb766ea266b1814df979ad94b8d5baaf90b12cdeb775f1246"
   },
   {
    "generated": true,
    "path": "demo/calendar.states.json",
-   "sha256": "902d7890144209c7fdf0ef6a8aab4aa9b439e0542a326b33c3c7cf8c36829baf"
+   "sha256": "4b64dc7355fa713346523f7be79943b9cb7c144b6b4d6d86f7f92c0ab5ae6865"
   },
   {
    "generated": true,
    "path": "demo/macro_brief_approval.jsonl",
-   "sha256": "c35b94baa2c815b1def3e5842e5dcd75a03c57eb6fab50f8cfccdea0d278bb3c"
+   "sha256": "44a1bbd3d08f3f8c0bf8a8a429941cb9c2a34d009564cb8ff6824d8a1d44212f"
   },
   {
    "generated": true,
    "path": "demo/macro_brief_approval.states.json",
-   "sha256": "eb11f3523c68a2cf5355f12ab73a003392bfcd4d1339cc70a2c655f9f22f83b7"
+   "sha256": "abb0c3805c7e803599472fb7c380cc4595533dd015e0d84feaf4f2f77bc0c286"
   },
   {
    "generated": true,
    "path": "demo/market_review.jsonl",
-   "sha256": "310c79d06ff5bc7eac247a1bcd402c9b6d67153911e36a842bb1c96a7ada8cc6"
+   "sha256": "af8c88745abd613e0e73e56009e15677b7ae7d4cc4b13d9af8bb33db58391234"
   },
   {
    "generated": true,
    "path": "demo/market_review.states.json",
-   "sha256": "60aa5123e48243250290f9c5741a84eae726619477f0cf090a9646a101ad9940"
+   "sha256": "b003d11a794afef66d2083876997516fa702b82f5fb4e11c7764fa3c28871af3"
   },
   {
    "generated": true,
    "path": "demo/source_failure.jsonl",
-   "sha256": "431a0fae3992a8c78355bd20e9310d7b48e2df81fcf07f5cea09725c5fdb9459"
+   "sha256": "3bee287a66ff7e8b9881a77e7c4a7c77abbcdd2d677fa20e1ee62e97443aaccc"
   },
   {
    "generated": true,
    "path": "demo/source_failure.states.json",
-   "sha256": "b27b7f70096c067c8f9c7715eaa0439523479da6eafa748401ec85385675b3d0"
+   "sha256": "fc4627970e1d0360ebbc2bbc277f7c1b96495f6943d9cd8ad5a26523f77f1a85"
   },
   {
    "generated": true,
    "path": "employees.json",
-   "sha256": "03a5e7cfe99ab3dc484f214137083a73603f4a89424a1bf29c697b9d1630aca4"
+   "sha256": "f8ce0f1a2426cf32f59d056dde52cb986e44d8ad471388efc8c73ef907f4fd38"
+  },
+  {
+   "generated": true,
+   "path": "registry_v2.json",
+   "sha256": "31a390ddb2fddd16779a9e75b9732320f48343afbe40644424e25f06a5d7628a"
   },
   {
    "generated": false,
@@ -90,17 +105,17 @@
   {
    "generated": true,
    "path": "sse/stream_last_event_id.txt",
-   "sha256": "0ac90a2c3390752de7ffd0cc50a17d7df231039ebdbede1a2fb06427f6a492e0"
+   "sha256": "0e3914304ba9c8c22617f062a78fe37cca27d8179fed0dfd4847a93bb3f8942e"
   },
   {
    "generated": true,
    "path": "sse/stream_resume_since.txt",
-   "sha256": "777a04f1c8ef5965b05a67faabd5932d74a44657ff8824bb6fd8785dc6554273"
+   "sha256": "c9057c9814ca6f2e267ed3b20d66399f373ea9eecdb89de14174eeb3035418e4"
   },
   {
    "generated": true,
    "path": "sse/stream_snapshot.txt",
-   "sha256": "064cdf62ca464238cfe745d0280428c194660b4195146516af1505f988d249b9"
+   "sha256": "7086db8fb077f721855055dec42dfd5ac1ca2dd84e07ae38ce4900fcb817ef6f"
   },
   {
    "generated": false,

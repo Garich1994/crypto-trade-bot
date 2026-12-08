@@ -130,11 +130,63 @@ class OwnerIntelHttp(tca.CorpApiBase):
         self.assertEqual(r.status, 200)
         html = await r.text()
         self.assertIn("/api/owner/intel", html)
-        self.assertNotIn("https://", html)                               # ни CDN, ни внешних скриптов
-        self.assertNotIn("http://", html)
+        import re
+        self.assertEqual(re.findall(r'<script[^>]*src="([^"]+)"', html), ["/owner/vendor/lightweight-charts.js"])
+        bare = html.replace('href="https://www.tradingview.com/"', "").replace(">https://www.tradingview.com/<", "")
+        self.assertNotIn("https://", bare)            # ни CDN, ни внешних скриптов; единственная ссылка — атрибуция
+        self.assertNotIn("http://", bare)
+        self.assertIn("TradingView Lightweight Charts", html)              # атрибуция по лицензии (NOTICE)
         for w in FORBIDDEN_UI:
             self.assertNotIn(w, html.lower())
         self.assertIn("/owner/intel", await (await self.client.get("/owner/command")).text())
+
+
+    async def test_timeframes_volume_and_last_update(self):
+        to = await self.login(OWNER)
+        await self.run_review(to)
+        for tf, n in (("1h", owner_intel.CHART_BARS), ("4h", None), ("1d", None)):
+            r = await self.client.get(f"/api/owner/intel?tf={tf}", headers=bearer(to))
+            c = (await r.json())["charts"]
+            self.assertEqual(c["status"], "ok", c)
+            self.assertEqual(c["tf"], tf)
+            self.assertIsNotNone(c["last_closed_ms"])
+            rows = c["series"]["BTCUSD"]
+            self.assertTrue(rows)
+            self.assertTrue(all(len(x) == 6 for x in rows))                   # время, OHLC, объём
+            step = owner_intel.TIMEFRAMES[tf]
+            self.assertTrue(all(x[0] % step == 0 for x in rows))
+            if n:
+                self.assertEqual(len(rows), n)
+        self.assertEqual((await self.client.get("/api/owner/intel?tf=5m", headers=bearer(to))).status, 400)
+
+    async def test_vendor_library_is_local_and_pinned(self):
+        import hashlib
+        import json as _json
+        prov = _json.loads((ROOT / "corp" / "static" / "vendor" / "lightweight-charts-5.3.0" /
+                            "PROVENANCE.json").read_text(encoding="utf-8"))
+        r = await self.client.get("/owner/vendor/lightweight-charts.js")
+        self.assertEqual(r.status, 200)
+        body = await r.read()
+        self.assertEqual(hashlib.sha256(body).hexdigest(), prov["file_sha256"])
+        self.assertIn(b"Lightweight Charts", body[:300])
+        for name in ("lightweight-charts.LICENSE", "lightweight-charts.NOTICE"):
+            self.assertEqual((await self.client.get(f"/owner/vendor/{name}")).status, 200)
+        for bad in ("x.js", "..%2Fapi.py", "lightweight-charts-5.3.0%2FLICENSE"):
+            self.assertEqual((await self.client.get(f"/owner/vendor/{bad}")).status, 404, bad)
+
+
+class Aggregation(unittest.TestCase):
+    def test_full_buckets_only(self):
+        H = 3_600_000
+        rows = [[i * H, 10 + i, 11 + i, 9 + i, 10.5 + i, 1.0] for i in range(0, 10)]     # 0..9 ч
+        out, partial = owner_intel.aggregate(rows, "4h")
+        self.assertEqual([r[0] for r in out], [0, 4 * H])                   # 8–9 ч — неполная корзина
+        self.assertEqual(partial, 1)
+        self.assertEqual(out[0], [0, 10, 14, 9, 13.5, 4.0])
+        gap = [r for r in rows if r[0] != 5 * H]
+        out2, partial2 = owner_intel.aggregate(gap, "4h")
+        self.assertEqual([r[0] for r in out2], [0])                          # пропуск часа — корзина не рисуется
+        self.assertEqual(partial2, 2)
 
 
 class IsolationUnit(unittest.TestCase):

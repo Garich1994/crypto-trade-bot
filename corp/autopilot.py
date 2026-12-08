@@ -1,0 +1,111 @@
+"""Автопилот владельца: круглосуточная работа корпорации в личном режиме (виртуальная торговля, без реальных сделок).
+
+Включается одним флагом `CORP_OWNER_AUTOPILOT=1` (и `OWNER_TELEGRAM_IDS`). Что делает в процессе сервера:
+- держит поток котировок Gemini WebSocket (личный режим владельца, Market Data Agreement — личное использование);
+- по расписанию запускает workflow владельца: `market_review` каждый час, `trading_research` раз в сутки;
+- каждую минуту проверяет стоп-лоссы и тейк-профиты виртуальных позиций по живой котировке.
+
+Расписание хранится в SQLite и переживает перезапуск; запуск под арендой и с ключом слота (без дублей).
+Ошибка одного задания не останавливает другие. Реальных ордеров, ключей и торговых разрешений нет.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+
+from market_data import source_policy
+
+logger = logging.getLogger(__name__)
+
+#: имя → (интервал, с; лимит запусков в сутки)
+JOBS = {"market_review": (3600, 30), "trading_research": (24 * 3600, 2), "paper_exits": (60, 1500)}
+
+
+def enabled() -> bool:
+    return os.environ.get("CORP_OWNER_AUTOPILOT", "").strip() == "1"
+
+
+def owner_id() -> int | None:
+    from core import roles
+    ids = sorted(roles.owner_ids())
+    return ids[0] if ids else None
+
+
+class OwnerAutopilot:
+    def __init__(self, runtime, owner: int, *, live=None, paper_factory=None):
+        if not source_policy.owner_scope_allowed(owner):
+            raise PermissionError("автопилот работает только от имени владельца")
+        self.rt, self.owner, self.live = runtime, int(owner), live
+        self.paper_factory = paper_factory or (self._default_paper if live is not None else None)
+        if self.paper_factory is not None:
+            self.rt.trading.paper_factory = self.paper_factory      # исполнение в workflow — по живой котировке
+
+    def _default_paper(self):
+        from market_data.adapters.gemini import GeminiAdapter
+        from market_data.private import PrivateMarketData
+        from private_paper import PrivatePaper
+        return PrivatePaper(market=PrivateMarketData({"gemini": GeminiAdapter()}, live=self.live))
+
+    def _slot(self, name: str) -> str:
+        return str(int(self.rt.clock() // JOBS[name][0]))
+
+    def run_workflow(self, kind: str) -> dict:
+        with source_policy.owner_scope(self.owner):
+            sub = self.rt.start(kind, owner_user_id=self.owner, idempotency_key=f"auto:{kind}:{self._slot(kind)}")
+            self.rt.drain()
+            wf = self.rt.orch.workflow(sub["workflow_id"])
+        if wf["status"] != "succeeded":
+            raise RuntimeError(f"workflow {sub['workflow_id']}: {wf['status']}")
+        return {"workflow_id": sub["workflow_id"], "status": wf["status"]}
+
+    def check_exits(self) -> dict:
+        if self.paper_factory is None:
+            return {"status": "skipped", "reason": "нет потока котировок — уровни не проверяются"}
+        pp = self.paper_factory()
+
+        async def go():
+            return {b: await pp.check_exits(self.owner, b) for b in ("experimental", "main")}
+        try:
+            with source_policy.owner_scope(self.owner):
+                res = asyncio.run(go())
+        finally:
+            pp.close()
+        closed = sum(len(r["closed"]) for r in res.values())
+        if closed:
+            self.rt.orch.emit("action.recorded", "risk.paper_execution", owner_user_id=self.owner,
+                              status="succeeded", payload={"kind": "paper_exits", "closed": closed})
+        return res
+
+    def functions(self) -> dict:
+        return {"market_review": lambda: self.run_workflow("market_review"),
+                "trading_research": lambda: self.run_workflow("trading_research"),
+                "paper_exits": self.check_exits}
+
+
+async def start(app) -> None:
+    """Запуск из aiohttp on_startup. Без флага — ничего не делает."""
+    if not enabled():
+        return
+    owner = owner_id()
+    if owner is None:
+        logger.warning("автопилот: OWNER_TELEGRAM_IDS не задан — не запускается")
+        return
+    from market_data.adapters.gemini import GeminiLiveQuotes
+    live = GeminiLiveQuotes()
+    with source_policy.owner_scope(owner):          # контекст владельца копируется в задачу потока
+        live.start()
+    app["owner_live"] = live
+    pilot = OwnerAutopilot(app["corp"], owner, live=live)
+    app["owner_autopilot"] = pilot
+    app["corp_service"].add_functions(pilot.functions(), JOBS)
+    if app.get("corp_loop") is None:
+        app["corp_stop"] = asyncio.Event()
+        app["corp_loop"] = asyncio.create_task(app["corp_service"].loop(app["corp_stop"]))
+    logger.info("автопилот владельца запущен: %s", ", ".join(JOBS))
+
+
+async def stop(app) -> None:
+    live = app.get("owner_live")
+    if live is not None:
+        await live.stop()

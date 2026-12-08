@@ -36,7 +36,8 @@
    "supported_workflows": [
     "macro_brief",
     "calendar",
-    "market_review"
+    "market_review",
+    "trading_research"
    ],
    "version": "1"
   },
@@ -208,7 +209,8 @@
    "operational_status": "active",
    "role": "Market Data Collector",
    "supported_workflows": [
-    "market_review"
+    "market_review",
+    "trading_research"
    ],
    "version": "1"
   },
@@ -229,7 +231,8 @@
    "operational_status": "active",
    "role": "Data Quality Inspector",
    "supported_workflows": [
-    "market_review"
+    "market_review",
+    "trading_research"
    ],
    "version": "1"
   },
@@ -248,7 +251,8 @@
    "operational_status": "active",
    "role": "Market Scanner",
    "supported_workflows": [
-    "market_review"
+    "market_review",
+    "trading_research"
    ],
    "version": "1"
   },
@@ -270,7 +274,8 @@
    "operational_status": "active",
    "role": "Technical Analyst",
    "supported_workflows": [
-    "market_review"
+    "market_review",
+    "trading_research"
    ],
    "version": "1"
   },
@@ -291,7 +296,8 @@
    "operational_status": "active",
    "role": "Liquidity Analyst",
    "supported_workflows": [
-    "market_review"
+    "market_review",
+    "trading_research"
    ],
    "version": "1"
   },
@@ -311,7 +317,8 @@
    "operational_status": "active",
    "role": "Volatility Analyst",
    "supported_workflows": [
-    "market_review"
+    "market_review",
+    "trading_research"
    ],
    "version": "1"
   },
@@ -329,7 +336,8 @@
    "operational_status": "active",
    "role": "Market Regime Analyst",
    "supported_workflows": [
-    "market_review"
+    "market_review",
+    "trading_research"
    ],
    "version": "1"
   },
@@ -348,7 +356,8 @@
    "operational_status": "active",
    "role": "Correlation Analyst",
    "supported_workflows": [
-    "market_review"
+    "market_review",
+    "trading_research"
    ],
    "version": "1"
   },
@@ -356,65 +365,81 @@
    "agent_id": "market_research.quant_researcher",
    "agent_kind": "algorithmic",
    "capabilities": [
-    "предрегистрация исследований",
-    "множественные проверки"
+    "повестка исследования из фактов рынка",
+    "выбор таймфрейма по издержкам",
+    "семейства гипотез из каталога"
    ],
    "critical": false,
    "department_id": "market_research",
    "department_name": "Market Research",
    "display_name": "Квант-исследователь",
-   "enabled": false,
-   "operational_status": "planned",
+   "enabled": true,
+   "operational_status": "active",
    "role": "Quant Researcher",
-   "supported_workflows": [],
+   "supported_workflows": [
+    "trading_research"
+   ],
    "version": "1"
   },
   {
    "agent_id": "strategy_lab.strategy_developer",
    "agent_kind": "algorithmic",
    "capabilities": [
-    "каталог стратегий"
+    "спецификации стратегий",
+    "версия и хэш кода",
+    "сетка параметров"
    ],
    "critical": false,
    "department_id": "strategy_lab",
    "department_name": "Strategy Lab",
    "display_name": "Разработчик стратегий",
-   "enabled": false,
-   "operational_status": "planned",
+   "enabled": true,
+   "operational_status": "active",
    "role": "Strategy Developer",
-   "supported_workflows": [],
+   "supported_workflows": [
+    "trading_research"
+   ],
    "version": "1"
   },
   {
    "agent_id": "strategy_lab.skeptic",
    "agent_kind": "risk_gate",
    "capabilities": [
-    "проверка заявлений бэктеста"
+    "независимый пересчёт OOS",
+    "правила допуска",
+    "отказ по умолчанию"
    ],
    "critical": false,
    "department_id": "strategy_lab",
    "department_name": "Strategy Lab",
    "display_name": "Скептик стратегий",
-   "enabled": false,
-   "operational_status": "planned",
+   "enabled": true,
+   "operational_status": "active",
    "role": "Skeptic Agent",
-   "supported_workflows": [],
+   "supported_workflows": [
+    "trading_research"
+   ],
    "version": "1"
   },
   {
    "agent_id": "risk.portfolio_manager",
    "agent_kind": "algorithmic",
    "capabilities": [
-    "распределение между стратегиями"
+    "распределение виртуального капитала",
+    "лимиты позиций",
+    "учёт корреляции",
+    "пустой портфель"
    ],
    "critical": false,
    "department_id": "risk",
    "department_name": "Risk Management",
    "display_name": "Портфельный менеджер",
-   "enabled": false,
-   "operational_status": "planned",
+   "enabled": true,
+   "operational_status": "active",
    "role": "Portfolio Manager",
-   "supported_workflows": [],
+   "supported_workflows": [
+    "trading_research"
+   ],
    "version": "1"
   },
   {
@@ -423,16 +448,19 @@
    "capabilities": [
     "стакан",
     "комиссии",
-    "частичные исполнения"
+    "частичные исполнения",
+    "только экспериментальный контур"
    ],
    "critical": false,
    "department_id": "risk",
    "department_name": "Risk Management",
    "display_name": "Виртуальное исполнение (личный режим)",
-   "enabled": false,
-   "operational_status": "planned",
+   "enabled": true,
+   "operational_status": "active",
    "role": "Paper Execution Agent",
-   "supported_workflows": [],
+   "supported_workflows": [
+    "trading_research"
+   ],
    "version": "1"
   },
   {
@@ -441,23 +469,47 @@
    "capabilities": [
     "P&L",
     "просадка",
-    "комиссии"
+    "комиссии",
+    "результаты исследований"
    ],
    "critical": false,
    "department_id": "risk",
    "department_name": "Risk Management",
    "display_name": "Аналитик результатов",
-   "enabled": false,
-   "operational_status": "planned",
+   "enabled": true,
+   "operational_status": "active",
    "role": "Performance Analyst",
-   "supported_workflows": [],
+   "supported_workflows": [
+    "trading_research"
+   ],
+   "version": "1"
+  },
+  {
+   "agent_id": "finance.financial_controller",
+   "agent_kind": "risk_gate",
+   "capabilities": [
+    "сверка виртуального учёта",
+    "соблюдение лимитов",
+    "расходы проекта"
+   ],
+   "critical": false,
+   "department_id": "finance",
+   "department_name": "Finance",
+   "display_name": "Финансовый контролёр",
+   "enabled": true,
+   "operational_status": "active",
+   "role": "Financial Controller",
+   "supported_workflows": [
+    "trading_research"
+   ],
    "version": "1"
   },
   {
    "agent_id": "market_research.arbitrage_analyst",
    "agent_kind": "algorithmic",
    "capabilities": [
-    "расхождения цен"
+    "расчётное ядро готово: кросс-биржевой, треугольный, CEX–DEX, DEX–DEX (economics/arbitrage.py, проверено на синтетике)",
+    "заблокирован: нет двух разрешённых текущих источников котировок"
    ],
    "critical": false,
    "department_id": "market_research",
@@ -523,14 +575,14 @@
    "agent_id": "market_research.strategy_researcher",
    "agent_kind": "algorithmic",
    "capabilities": [
-    "гипотезы"
+    "объединено с market_research.quant_researcher"
    ],
    "critical": false,
    "department_id": "market_research",
    "department_name": "Market Research",
-   "display_name": "Исследователь стратегий",
+   "display_name": "Исследователь стратегий (роль объединена с Quant Researcher)",
    "enabled": false,
-   "operational_status": "planned",
+   "operational_status": "unavailable",
    "role": "Strategy Researcher",
    "supported_workflows": [],
    "version": "1"
@@ -539,16 +591,22 @@
    "agent_id": "strategy_lab.backtesting_engine",
    "agent_kind": "algorithmic",
    "capabilities": [
-    "исторический прогон"
+    "предрегистрация",
+    "перебор in-sample",
+    "однократный OOS",
+    "издержки площадки",
+    "maker-модель"
    ],
    "critical": false,
    "department_id": "strategy_lab",
    "department_name": "Strategy Lab",
-   "display_name": "Бэктест (Phase 05)",
-   "enabled": false,
-   "operational_status": "planned",
+   "display_name": "Бэктест",
+   "enabled": true,
+   "operational_status": "active",
    "role": "Backtesting Engine",
-   "supported_workflows": [],
+   "supported_workflows": [
+    "trading_research"
+   ],
    "version": "1"
   },
   {
@@ -568,7 +626,8 @@
    "role": "Independent Validation",
    "supported_workflows": [
     "macro_brief",
-    "market_review"
+    "market_review",
+    "trading_research"
    ],
    "version": "1"
   },
@@ -588,7 +647,8 @@
    "role": "Risk Manager",
    "supported_workflows": [
     "macro_brief",
-    "market_review"
+    "market_review",
+    "trading_research"
    ],
    "version": "1"
   },

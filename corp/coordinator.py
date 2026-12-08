@@ -14,7 +14,9 @@ from corp.orchestrator import TaskSpec
 
 KINDS = {"macro_brief": "Макро-бриф по официальным источникам",
          "calendar": "Календарь экономических публикаций (BLS, FOMC)",
-         "market_review": "Обзор рынка BTC/ETH/SOL-USD (личный режим владельца, Gemini)"}
+         "market_review": "Обзор рынка BTC/ETH/SOL-USD (личный режим владельца, Gemini)",
+         "trading_research": "Торговое исследование: рынок → гипотезы → бэктест → Скептик → риск → портфель → "
+                             "виртуальное исполнение → результаты → финансовый контроль (личный режим)"}
 #: короткие названия рядов для раздела «изменения»
 SERIES_TITLES = {"CUUR0000SA0": "CPI-U (индекс, без сез. корр.)", "CUSR0000SA0": "CPI-U (индекс, с сез. корр.)",
                  "CUUR0000SA0L1E": "Core CPI (индекс)", "LNS14000000": "Безработица США, %",
@@ -70,8 +72,9 @@ class Coordinator:
         params.setdefault("as_of_ms", None)
         if kind == "calendar":
             return self._submit_calendar(owner_user_id=owner_user_id, params=params, idempotency_key=idempotency_key)
-        if kind == "market_review":
-            return self._submit_market(owner_user_id=owner_user_id, params=params, idempotency_key=idempotency_key)
+        if kind in ("market_review", "trading_research"):
+            return self._submit_market(owner_user_id=owner_user_id, params=params, idempotency_key=idempotency_key,
+                                       kind=kind)
         params.setdefault("changes_since_ms", self.last_brief_as_of())
         p = self.plan(kind, params)
         if not p["collectors"]:
@@ -117,19 +120,24 @@ class Coordinator:
                                 idempotency_key=idempotency_key, deadline_s=params.get("deadline_s", 300))
 
 
-    def _submit_market(self, *, owner_user_id, params, idempotency_key) -> dict:
-        """Обзор рынка — только владельцу (личный режим): проверка ДО создания задач."""
-        from corp import market_desk
+    def _submit_market(self, *, owner_user_id, params, idempotency_key, kind: str = "market_review") -> dict:
+        """Обзор рынка и торговое исследование — только владельцу (личный режим): проверка ДО создания задач."""
+        from corp import market_desk, trading_desk
         from market_data import rights, source_policy
         if owner_user_id is None or not source_policy.owner_scope_allowed(owner_user_id):
             raise PermissionError("обзор рынка (данные Gemini) доступен только владельцу")
         rights.require("private_market_intelligence")
-        missing = [a for a in market_desk.AGENTS.values() if not self.registry.runnable(a)]
+        specs = market_desk.task_specs(params)
+        if kind == "trading_research":
+            rights.require("private_research")
+            rights.require("private_paper_trading")
+            specs = trading_desk.task_specs(params)
+        missing = sorted({t.agent_id for t in specs if not self.registry.runnable(t.agent_id)})
         if missing:
-            raise RuntimeError("агенты рыночного отдела выключены: " + ", ".join(missing))
-        return self.orch.submit("market_review", market_desk.task_specs(params), owner_user_id=owner_user_id,
-                                params=params, idempotency_key=idempotency_key,
-                                deadline_s=params.get("deadline_s", 900))
+            raise RuntimeError("агенты выключены или не реализованы: " + ", ".join(missing))
+        return self.orch.submit(kind, specs, owner_user_id=owner_user_id, params=params,
+                                idempotency_key=idempotency_key,
+                                deadline_s=params.get("deadline_s", 900 if kind == "market_review" else 1800))
 
 
 def _fmt_ts(ms) -> str:

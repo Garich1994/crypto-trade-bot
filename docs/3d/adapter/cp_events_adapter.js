@@ -70,6 +70,13 @@
     } else if (TERMINAL[t]) {
       delete a.open[e.task_id]; delete a.open[SNAP]; delete a.awaiting[SNAP];
       a.lastDone = t;
+    } else if (t === "task.retry_scheduled") {   // SPEC §3.3: повтор ждёт в очереди — агент не «работает»
+      delete a.open[e.task_id]; delete a.open[SNAP];
+      a.lastDone = t; a.indicator = {type: "retry", ts: e.ts};
+    } else if (t === "handoff.lost") {          // SPEC §5: отправитель больше не «несёт» результат; краткий индикатор
+      if (h.result_id in a.pending) delete a.pending[h.result_id];
+      else { for (var j in a.pending) { if (j.indexOf(SNAP) === 0 && a.pending[j] === h.to_agent_id) { delete a.pending[j]; break; } } }
+      a.indicator = {type: "handoff_lost", ts: e.ts};
     } else if (t === "task.awaiting_approval") {
       a.awaiting[e.task_id] = 1;
     } else if (t === "handoff.sent") {

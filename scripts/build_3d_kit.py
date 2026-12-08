@@ -25,6 +25,7 @@ sys.path.insert(0, ROOT)
 KIT = os.path.join(ROOT, "docs", "3d")
 DEMO_USER = 1                     # условный пользователь DEMO (не реальный Telegram id)
 _HANDWRITTEN = ("README.md", "SPEC_v1.md", "INTEGRATION.md", "PROTOCOL_cp-events-1.md", "SSE_ADAPTER.md",
+                "TEST_SCENARIOS.md", "CONTRACT_OWNER_FINANCE.md",
                 "adapter/cp_events_adapter.js", "tools/replay_sse.py", "sample_events.jsonl")
 
 
@@ -194,6 +195,65 @@ async def capture_sse(rt) -> dict[str, str]:
     return out
 
 
+NATURE_RU = {"math": "математический расчёт", "rules": "правила", "service": "служба данных/инфраструктура",
+             "human": "решение человека", "llm": "LLM"}
+LEVEL_RU = {"working": "работает", "partial": "частично (ядро готово, данные заблокированы)", "blocked": "заблокирован",
+            "merged": "объединён с другой ролью"}
+
+
+def registry_v2(rt) -> dict:
+    """Канонический реестр для 3D (v2): все роли бэкенда без дублирования, с отметкой новых и объединённых."""
+    from corp.agent_audit import audit
+    rows = audit(rt.registry)
+    keep = ("agent_id", "display_name", "role", "department_id", "department_name", "nature", "is_llm", "status",
+            "level", "in_3d_v1", "merged_into", "sends_to", "receives_from", "workflows", "blocker")
+    out = [{k: r[k] for k in keep} for r in rows]
+    for r in out:
+        r["desk"] = "vacancy" if r["level"] in ("blocked", "merged") else "staffed"
+    return {"source": "corp/registry.py + corp/agent_audit.py", "version": 2, "employees": out,
+            "summary": {"records": len(out), "roles": len(out) - sum(1 for r in out if r["merged_into"]),
+                        "in_3d_v1": sum(r["in_3d_v1"] for r in out),
+                        "new_since_v1": sorted(r["agent_id"] for r in out if not r["in_3d_v1"]),
+                        "merged": {r["agent_id"]: r["merged_into"] for r in out if r["merged_into"]},
+                        "llm_agents": sum(r["is_llm"] for r in out)},
+            "rules": ["agent_id не меняются; объединённая роль остаётся записью с merged_into (рабочее место — вакансия "
+                      "с табличкой «объединено»)",
+                      "состав отделов брать из GET /api/agents, не зашивать в клиент",
+                      "nature=llm сейчас нет ни у одного сотрудника"]}
+
+
+def agent_registry_md(reg: dict, rows: list[dict]) -> str:
+    s = reg["summary"]
+    L = ["# Реестр и аудит сотрудников CryptoPilot AI", "",
+         "Генерируется `scripts/build_3d_kit.py` из `corp/registry.py` и `corp/agent_audit.py`. Взаимодействия "
+         "вычислены из реальных цепочек задач.", "",
+         f"Записей: {s['records']} (ролей: {s['roles']}; объединённых записей: {len(s['merged'])}). "
+         f"Работают: {sum(r['level'] == 'working' for r in rows)}, частично: "
+         f"{sum(r['level'] == 'partial' for r in rows)}, заблокированы: {sum(r['level'] == 'blocked' for r in rows)}. "
+         f"LLM-агентов: {s['llm_agents']} — все сотрудники являются программными модулями (расчёт, правила, службы).",
+         ""]
+    for lvl in ("working", "partial", "blocked", "merged"):
+        part = [r for r in rows if r["level"] == lvl]
+        if not part:
+            continue
+        L += [f"## {LEVEL_RU[lvl].capitalize()} ({len(part)})", ""]
+        for r in sorted(part, key=lambda x: (x["department_id"], x["agent_id"])):
+            L += [f"### `{r['agent_id']}` — {r['display_name']}",
+                  f"- Отдел: {r['department_name']} · вид в реестре: {r['registry_kind']} · по сути: "
+                  f"{NATURE_RU[r['nature']]} · статус: {r['status']}",
+                  f"- Назначение / что реализовано: {r['purpose']}",
+                  f"- Код: {r['implementation'] or r['tools']}",
+                  f"- Источники: {r['sources']}",
+                  f"- Получает от: {', '.join(r['receives_from']) or '—'}; передаёт: {', '.join(r['sends_to']) or '—'}",
+                  f"- Workflow: {', '.join(r['workflows']) or '—'}",
+                  f"- Ограничения: {r['limitations']}",
+                  f"- Критерий готовности: {r['readiness']}"]
+            if r["blocker"]:
+                L.append(f"- Блокер: {r['blocker']}")
+            L.append("")
+    return "\n".join(L)
+
+
 def manifest() -> dict:
     files = []
     for base, _dirs, names in os.walk(KIT):
@@ -230,6 +290,11 @@ def main() -> int:
     _dump_json(os.path.join(KIT, "employees.json"), {"source": "corp/registry.py", "employees": emps})
     with open(os.path.join(KIT, "EMPLOYEES.md"), "w", encoding="utf-8", newline="\n") as f:
         f.write(employees_md(emps))
+    reg = registry_v2(first)
+    _dump_json(os.path.join(KIT, "registry_v2.json"), reg)
+    from corp.agent_audit import audit
+    with open(os.path.join(ROOT, "docs", "AGENT_REGISTRY.md"), "w", encoding="utf-8", newline="\n") as f:
+        f.write(agent_registry_md(reg, audit(first.registry)))
     rt, _ = scenario_macro_brief_approval()
     for fname, text in asyncio.run(capture_sse(rt)).items():
         with open(os.path.join(KIT, "sse", fname), "w", encoding="utf-8", newline="\n") as f:
