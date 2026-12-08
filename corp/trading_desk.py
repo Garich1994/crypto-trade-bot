@@ -29,13 +29,15 @@ from pathlib import Path
 
 import numpy as np
 
+from corp import portfolio_global
 from corp.ai_provider import FORBIDDEN
 from market_data import rights, source_policy
 
 ROOT = Path(__file__).resolve().parent.parent
 DAY_MS = 86_400_000
-#: защитный стоп-лосс виртуальной позиции (доля от цены исполнения). Дневные трендовые стратегии выходят по целевой
-#: доле 0; стоп ограничивает убыток между пересмотрами. Тейк-профит не ставится: он обрезал бы тренд.
+#: ВЕРХНЯЯ ГРАНИЦА и запасной вариант защитного стопа (доля от цены исполнения). Сам стоп — свойство инструмента:
+#: `portfolio_global.stop_for_order` считает его от волатильности (market_risk); 10 % — только если волатильность
+#: неизвестна (помечается fallback). Тейк-профит не ставится: он обрезал бы тренд.
 PROTECTIVE_STOP_PCT = 0.10
 PAPER_SYMBOLS = {"BTCUSDT": "BTCUSD", "ETHUSDT": "ETHUSD", "SOLUSDT": "SOLUSD",
                  "BTCUSD": "BTCUSD", "ETHUSD": "ETHUSD", "SOLUSD": "SOLUSD"}
@@ -328,8 +330,10 @@ class TradingDesk:
             if size < 10:
                 notes.append(f"{ps}: доля меньше $10 — не исполняется")
                 continue
+            stop = portfolio_global.stop_for_order(ps, ctx.inputs.get("market_risk"))
             orders.append({"action": "open", "symbol": ps, "usd": round(size, 2), "strategy": fam,
-                           "version": "lf1-2b", "book": "experimental", "stop_pct": PROTECTIVE_STOP_PCT})
+                           "version": "lf1-2b", "book": "experimental",
+                           "stop_pct": min(stop["stop_pct"], PROTECTIVE_STOP_PCT), "stop_policy": stop})
             budget -= size
         for (strat, sym), p in held.items():
             if sym not in targets:
@@ -504,7 +508,7 @@ def task_specs(params: dict):
             "backtest": ("strategy_develop", "quant_research"),
             "skeptic_review": ("backtest", "strategy_develop"),
             "strategy_risk": ("skeptic_review",),
-            "portfolio_plan": ("strategy_risk", "backtest", "correlation_analysis"),
+            "portfolio_plan": ("strategy_risk", "backtest", "correlation_analysis", "market_risk"),
             "paper_execution": ("portfolio_plan",),
             "performance_review": ("paper_execution", "backtest"),
             "financial_control": ("performance_review",),

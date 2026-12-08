@@ -139,6 +139,28 @@ class AgentsAndEvents(CorpApiBase):
         r = await self.client.post("/api/corp/research", headers=bearer(to, write=True), json={"kind": "trade"})
         self.assertEqual(r.status, 400)
 
+    async def test_owner_global_panel(self):
+        self.assertEqual((await self.client.get("/api/owner/global")).status, 401)
+        ta = await self.login(A)
+        self.assertEqual((await self.client.get("/api/owner/global", headers=bearer(ta))).status, 403)
+        to = await self.login(OWNER)
+        r = await self.client.get("/api/owner/global", headers=bearer(to))
+        body = await r.json()
+        self.assertEqual(r.status, 200, body)
+        self.assertEqual(r.headers["Cache-Control"], "no-store, private")
+        m = body["markets"]
+        self.assertEqual(m["equities"]["status"], "unavailable")              # нет источника — явная отметка
+        self.assertTrue(m["indices"]["reason"])
+        self.assertEqual(m["fixed_income"]["status"], "no_data")              # ещё не собирали
+        self.assertEqual(body["intermarket"]["status"], "no_data")
+        self.assertEqual(body["corporation"]["llm_agents"], 0)
+        page = await self.client.get("/owner/global")
+        html = await page.text()
+        self.assertEqual(page.status, 200)
+        self.assertIn("/api/owner/global", html)
+        for w in ("покупай", "продавай", "входи", "сигнал"):
+            self.assertNotIn(w, html.lower())
+
     async def test_command_center_page(self):
         r = await self.client.get("/owner/command")
         self.assertEqual(r.status, 200)

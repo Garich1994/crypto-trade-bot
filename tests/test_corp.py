@@ -135,6 +135,22 @@ class Registry(unittest.TestCase):
             with self.assertRaises(RegistryError):
                 spec.validate()
 
+    def test_upgrade_enables_new_roles_but_keeps_owner_choice(self):
+        import tempfile
+        from dataclasses import replace
+        d = tempfile.mkdtemp()
+        path = os.path.join(d, "reg.db")
+        old = tuple(replace(s, operational_status="planned", enabled=False, implementation=None, permissions=())
+                    if s.agent_id == "intelligence.onchain_analyst" else s for s in CATALOG)
+        r1 = AgentRegistry(path, catalog=old)                          # прошлая версия: роль — вакансия
+        self.assertFalse(r1.is_enabled("intelligence.onchain_analyst"))
+        r1.set_enabled("data_center.eurostat_collector", False, actor_id=1, ts="t")   # выбор владельца
+        r1._con.close()
+        r2 = AgentRegistry(path)                                       # новая версия: роль реализована
+        self.assertTrue(r2.runnable("intelligence.onchain_analyst"))
+        self.assertFalse(r2.is_enabled("data_center.eurostat_collector"))
+        r2._con.close()
+
     def test_every_active_agent_has_real_implementation(self):
         import importlib
         for s in CATALOG:

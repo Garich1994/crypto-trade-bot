@@ -18,8 +18,8 @@
     "visual_state": "resting"
    },
    "data_center.ecb_collector": {
-    "operational_state": "unavailable",
-    "visual_state": "not_hired"
+    "operational_state": "idle",
+    "visual_state": "resting"
    },
    "data_center.eurostat_collector": {
     "operational_state": "idle",
@@ -28,6 +28,10 @@
    "data_center.fed_calendar": {
     "operational_state": "idle",
     "visual_state": "at_desk_idle"
+   },
+   "data_center.global_markets_collector": {
+    "operational_state": "idle",
+    "visual_state": "resting"
    },
    "data_center.nyfed_collector": {
     "operational_state": "idle",
@@ -66,8 +70,8 @@
     "visual_state": "resting"
    },
    "intelligence.onchain_analyst": {
-    "operational_state": "planned",
-    "visual_state": "not_hired"
+    "operational_state": "idle",
+    "visual_state": "resting"
    },
    "intelligence.regime_analyst": {
     "operational_state": "idle",
@@ -168,8 +172,8 @@
     "visual_state": "resting"
    },
    "data_center.ecb_collector": {
-    "operational_state": "unavailable",
-    "visual_state": "not_hired"
+    "operational_state": "idle",
+    "visual_state": "resting"
    },
    "data_center.eurostat_collector": {
     "operational_state": "idle",
@@ -178,6 +182,10 @@
    "data_center.fed_calendar": {
     "operational_state": "idle",
     "visual_state": "at_desk_idle"
+   },
+   "data_center.global_markets_collector": {
+    "operational_state": "idle",
+    "visual_state": "resting"
    },
    "data_center.nyfed_collector": {
     "operational_state": "idle",
@@ -216,8 +224,8 @@
     "visual_state": "resting"
    },
    "intelligence.onchain_analyst": {
-    "operational_state": "planned",
-    "visual_state": "not_hired"
+    "operational_state": "idle",
+    "visual_state": "resting"
    },
    "intelligence.regime_analyst": {
     "operational_state": "idle",

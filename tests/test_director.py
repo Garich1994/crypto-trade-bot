@@ -207,7 +207,7 @@ class Summary(unittest.TestCase):
             self.assertIn("agent_events.db", r2["db_bytes"])
             self.assertGreater(r2["data_bytes"], 0)
             self.assertIsNotNone(r2["disk"]["free_ratio"])
-            for c in (rt2.journal, rt2.store, rt2.registry, rt2.orch, rt2.scheduler, rt2.fetcher):
+            for c in (rt2.journal, rt2.store, rt2.multi_store, rt2.registry, rt2.orch, rt2.scheduler, rt2.fetcher):
                 c._con.close()
 
 

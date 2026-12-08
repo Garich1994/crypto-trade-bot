@@ -11,7 +11,10 @@ from unittest import mock
 
 from tests.helpers import fresh_env  # noqa: F401
 
+import urllib.error
+
 from corp import autopilot
+from corp.http import Fetcher
 from corp.market_desk import MarketDesk
 from corp.runtime import Runtime
 from corp.service import CorpService
@@ -108,7 +111,15 @@ class Pilot(Base):
         desk = MarketDesk(store_path=os.path.join(self.dir, "m.db"), provider=FakeProvider(), clock=lambda: NOW)
         td = TradingDesk(market_desk=desk, daily=SyntheticDaily(), lab_path=os.path.join(self.dir, "lab.db"),
                          clock=lambda: NOW)
-        return Runtime(os.path.join(self.dir, "corp"), clock=lambda: NOW, market_desk=desk, trading_desk=td)
+        def offline(req, timeout):                       # официальные источники в тесте «недоступны»
+            raise urllib.error.URLError("нет сети в тесте")
+        rt = Runtime(os.path.join(self.dir, "corp"), clock=lambda: NOW, market_desk=desk, trading_desk=td,
+                     fetcher=Fetcher(clock=lambda: NOW, sleep=lambda s: None, opener=offline))
+
+        def no_rpc(params):
+            raise ValueError("нет сети в тесте")
+        rt.onchain.collector_factory = no_rpc
+        return rt
 
     def test_jobs_run_as_owner_and_survive_restart(self):
         rt = self.rt()
@@ -116,9 +127,15 @@ class Pilot(Base):
         svc = CorpService(rt, jobs={})
         svc.add_functions(pilot.functions(), autopilot.JOBS)
         res = svc.tick()
-        self.assertEqual(res, {"market_review": "ok", "trading_research": "ok", "paper_exits": "ok"})
-        kinds = {w["kind"]: w["status"] for w in rt.orch.workflows(owner_user_id=OWNER, is_owner=True, limit=10)}
-        self.assertEqual(kinds, {"market_review": "succeeded", "trading_research": "succeeded"})
+        self.assertEqual(set(res), set(autopilot.JOBS))                     # каждое задание расписания исполняется
+        self.assertEqual(res["market_review"], "ok")
+        self.assertEqual(res["trading_research"], "ok")
+        self.assertEqual(res["paper_exits"], "ok")
+        kinds = {w["kind"]: w["status"] for w in rt.orch.workflows(owner_user_id=OWNER, is_owner=True, limit=20)}
+        self.assertEqual(kinds["market_review"], "succeeded")
+        self.assertEqual(kinds["trading_research"], "succeeded")
+        self.assertEqual(kinds["global_markets"], "succeeded")              # источники недоступны — отчёт всё равно
+        self.assertEqual(kinds["onchain_review"], "succeeded")              # сеть недоступна — честное unavailable
         self.assertIs(rt.trading.paper_factory, pilot.paper_factory)        # исполнение — по живой котировке
         self.assertEqual(svc.tick(), {})                                     # слот уже выполнен — повтора нет
         rt2 = self.rt()                                                      # перезапуск процесса

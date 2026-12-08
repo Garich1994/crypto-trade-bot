@@ -127,16 +127,39 @@
    "agent_id": "data_center.ecb_collector",
    "agent_kind": "service",
    "capabilities": [
-    "ставки ЕЦБ"
+    "справочные курсы ЕЦБ: EUR к USD, GBP, JPY, CHF"
    ],
    "critical": false,
    "department_id": "data_center",
    "department_name": "Data Center",
-   "display_name": "Сборщик ЕЦБ",
-   "enabled": false,
-   "operational_status": "unavailable",
+   "display_name": "Сборщик ЕЦБ (справочные курсы)",
+   "enabled": true,
+   "operational_status": "active",
    "role": "Data Collector",
-   "supported_workflows": [],
+   "supported_workflows": [
+    "global_markets"
+   ],
+   "version": "1"
+  },
+  {
+   "agent_id": "data_center.global_markets_collector",
+   "agent_kind": "service",
+   "capabilities": [
+    "кривая казначейства США (номинальная и реальная)",
+    "курсы и индекс доллара ФРС H.10",
+    "спот нефти, газа и нефтепродуктов EIA",
+    "месячные цены металлов и сырья Всемирного банка"
+   ],
+   "critical": false,
+   "department_id": "data_center",
+   "department_name": "Data Center",
+   "display_name": "Сборщик глобальных рынков (официальные источники)",
+   "enabled": true,
+   "operational_status": "active",
+   "role": "Data Collector",
+   "supported_workflows": [
+    "global_markets"
+   ],
    "version": "1"
   },
   {
@@ -352,7 +375,8 @@
    "agent_kind": "algorithmic",
    "capabilities": [
     "корреляции доходностей",
-    "кластеры"
+    "кластеры",
+    "межрыночные связи: скользящие корреляции, опережение-запаздывание, режимы, расхождения"
    ],
    "critical": false,
    "department_id": "intelligence",
@@ -363,7 +387,8 @@
    "role": "Correlation Analyst",
    "supported_workflows": [
     "market_review",
-    "trading_research"
+    "trading_research",
+    "global_markets"
    ],
    "version": "1"
   },
@@ -551,16 +576,22 @@
    "agent_id": "intelligence.onchain_analyst",
    "agent_kind": "algorithmic",
    "capabilities": [
-    "свечи DEX"
+    "состояние пула Uniswap v3",
+    "объём DEX и ликвидность",
+    "крупные потоки (без атрибуции адресов)",
+    "активность сети",
+    "аномалии (медиана/MAD)"
    ],
    "critical": false,
    "department_id": "intelligence",
    "department_name": "Market Intelligence",
    "display_name": "On-chain аналитик",
-   "enabled": false,
-   "operational_status": "planned",
+   "enabled": true,
+   "operational_status": "active",
    "role": "On-chain Analyst",
-   "supported_workflows": [],
+   "supported_workflows": [
+    "onchain_review"
+   ],
    "version": "1"
   },
   {

@@ -10,9 +10,10 @@ import threading
 import time
 from datetime import datetime, timezone
 
-from corp import analysts, director, news, regulatory, validation
+from corp import analysts, director, news, onchain, regulatory, validation
 from corp.collectors import bls, eurostat, fed, nyfed
 from corp.coordinator import Coordinator, build_calendar_report, build_report
+from corp.global_desk import GlobalDesk
 from corp.http import Fetcher, FetchError, QuotaExceeded, TemporaryFetchError
 from corp.journal import EventJournal
 from corp.macro_store import MacroStore
@@ -51,7 +52,10 @@ class Runtime:
         self.trading = trading_desk or TradingDesk(market_desk=self.market, clock=clock)
         self.registry = AgentRegistry(path("agent_registry.db"))
         self.store = MacroStore(path("macro.db"))
+        self.multi_store = MacroStore(path("multiasset.db"))       # рыночные ряды: облигации, валюты, сырьё
         self.fetcher = fetcher or Fetcher(path("http_quota.db"), clock=clock)
+        self.global_desk = GlobalDesk(self)
+        self.onchain = onchain.OnchainAnalyst()
         self.orch = Orchestrator(path("orchestrator.db"), self.journal, self.registry, self._handlers(), clock=clock)
         self.coordinator = Coordinator(self.orch, self.registry)
         self.scheduler = Scheduler(path("schedule.db"), clock=clock,
@@ -176,13 +180,14 @@ class Runtime:
 
         return {"ai_management.ai_director": director.make_handler(self),
                 "intelligence.news_analyst": news.make_handler(self),
+                "intelligence.onchain_analyst": self.onchain.h_onchain,
                 "data_center.bls_collector": _wrap_fetch(h_bls), "data_center.nyfed_collector": _wrap_fetch(h_nyfed),
                 "data_center.eurostat_collector": _wrap_fetch(h_eurostat), "data_center.fed_calendar": _wrap_fetch(h_fed),
                 "intelligence.macro_analyst": h_macro, "intelligence.market_intelligence_coordinator": h_mi,
                 "risk.independent_validator": h_validate, "risk.risk_manager": h_risk,
                 "ai_management.ai_coordinator": h_report, "owner_office.owner_approval": human_gate,
                 "regulatory.regulatory_monitor": h_regulatory, **self.market.handlers(),
-                **self.trading.handlers()}
+                **self.trading.handlers(), **self.global_desk.handlers(self.market.handlers())}
 
     # ------------------------------------------------------------------ запуск
     def start_macro_brief(self, *, owner_user_id: int | None, idempotency_key: str | None = None,

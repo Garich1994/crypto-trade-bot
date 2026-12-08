@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CryptoPilot · Глобальная корпорация</title>
+<style>
+  body{margin:0;background:#0f1117;color:#e6e8ee;font:14px/1.45 system-ui,Segoe UI,Roboto,sans-serif}
+  main{max-width:1240px;margin:0 auto;padding:16px}
+  h1{font-size:20px;margin:0 0 4px} h2{font-size:16px;margin:18px 0 8px;color:#c9cfdb} h3{font-size:14px;margin:12px 0 6px;color:#c9cfdb}
+  .note{color:#8d96a8;font-size:12px} .bad{color:#f09aa4} .ok{color:#7fd3a3}
+  table{width:100%;border-collapse:collapse;font-size:13px} th,td{padding:5px 7px;border-bottom:1px solid #222838;text-align:left;vertical-align:top}
+  th{color:#8d96a8;font-weight:500} .pill{display:inline-block;padding:1px 7px;border-radius:9px;background:#222838;font-size:12px}
+  .pill.ok,.pill.succeeded,.pill.active{background:#173b2a;color:#7fd3a3}
+  .pill.unavailable,.pill.failed,.pill.cancelled{background:#4a1d24;color:#f09aa4}
+  .pill.no_data,.pill.insufficient_data,.pill.elsewhere,.pill.stale,.pill.queued,.pill.running,.pill.partial,.pill.planned{background:#4a3c14;color:#e8c26a}
+  button{background:#26324a;color:#e6e8ee;border:1px solid #33405c;border-radius:6px;padding:4px 10px;cursor:pointer}
+  button:disabled{opacity:.4;cursor:default} .bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  pre{white-space:pre-wrap;background:#151a24;padding:10px;border-radius:6px;font-size:12.5px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px}
+  .card{background:#151a24;border:1px solid #222838;border-radius:8px;padding:10px} .card b{font-size:18px;display:block}
+  .tabs{display:flex;flex-wrap:wrap;gap:4px;margin-top:10px;border-bottom:1px solid #222838;padding-bottom:6px}
+  .tabs button{background:transparent;border-color:#222838;font-size:13px} .tabs button.on{background:#3b5a8f;border-color:#4f74b3}
+  .banner{background:#2a2410;border:1px solid #4a3c14;color:#e8c26a;padding:8px 10px;border-radius:6px;font-size:12.5px;margin-top:8px}
+  a{color:#9db4e8}
+</style>
+</head>
+<body>
+<main>
+  <h1>Глобальная инвестиционная корпорация · панель владельца</h1>
+  <div id="disclaimer" class="banner">загрузка…</div>
+  <div class="bar" style="margin-top:10px">
+    <button id="reload">Обновить</button>
+    <a href="/owner/intel">Крипто-центр (графики, виртуальный счёт, Strategy Lab) →</a>
+    <a href="/owner/command">Command Center →</a>
+    <span id="msg" class="note"></span>
+  </div>
+  <div class="tabs" id="tabs"></div>
+  <section id="view"></section>
+</main>
+<script>
+"use strict";
+const H = {"X-CP-Request": "1", "Content-Type": "application/json"};
+const $ = (s) => document.querySelector(s);
+function el(tag, attrs, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === null || v === undefined) continue;
+    if (k === "class") e.className = v; else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else e.setAttribute(k, v);
+  }
+  for (const k of kids) e.append(k instanceof Node ? k : document.createTextNode(k == null ? "—" : String(k)));
+  return e;
+}
+function table(cols, rows, empty) {
+  if (!rows || !rows.length) return el("div", {class: "note"}, empty || "нет записей");
+  const t = el("table", {}, el("tr", {}, ...cols.map((c) => el("th", {}, c[0]))));
+  for (const r of rows) t.append(el("tr", {}, ...cols.map((c) => el("td", {}, c[1](r)))));
+  return t;
+}
+const pill = (t) => el("span", {class: "pill " + t}, t);
+const ts = (x) => { if (!x) return "—"; const ms = x < 1e12 ? x * 1000 : x; return new Date(ms).toISOString().replace("T", " ").slice(0, 16) + "Z"; };
+const num = (x, d) => (x == null || Number.isNaN(x) ? "—" : Number(x).toLocaleString("ru-RU", {maximumFractionDigits: d == null ? 4 : d}));
+const card = (title, value, note) => el("div", {class: "card"}, el("span", {class: "note"}, title), el("b", {}, value),
+                                        note ? el("span", {class: "note"}, note) : "");
+const unavailable = (b) => (!b ? el("div", {class: "note"}, "нет данных") : b.status && b.status !== "ok"
+  ? el("div", {class: "note"}, pill(b.status), " ", b.reason || "") : null);
+async function api(path, opts) {
+  const r = await fetch(path, {credentials: "same-origin", cache: "no-store", ...(opts || {})});
+  const j = await r.json().catch(() => ({ok: false, error: "некорректный ответ"}));
+  if (r.status === 401) throw new Error("Нужен вход: откройте главную страницу и войдите через Telegram.");
+  if (r.status === 403) throw new Error("Страница доступна только владельцу.");
+  if (!j.ok) throw new Error(j.error || ("ошибка " + r.status));
+  return j;
+}
+function msg(t, bad) { const m = $("#msg"); m.textContent = t || ""; m.className = bad ? "bad" : "note"; }
+async function launch(kind) {
+  try {
+    const j = await api("/api/corp/research", {method: "POST", headers: {...H, "X-Idempotency-Key": kind + "-" + Date.now()},
+                                               body: JSON.stringify({kind})});
+    msg(`задание ${kind} поставлено в очередь: ${j.workflow_id}`); setTimeout(refresh, 8000);
+  } catch (e) { msg(e.message, true); }
+}
+const link = (href, text) => el("a", {href}, text);
+
+let D = null, TAB = location.hash.slice(1) || "overview";
+const CLASS_TABS = {metals: "precious_metals", energy: "energy", stocks: "equities", indices: "indices", forex: "forex",
+                    bonds: "fixed_income", commodities: "commodities"};
+const TABS = [["overview", "Глобальные рынки"], ["crypto", "Крипто"], ["metals", "Металлы"], ["energy", "Энергия"],
+  ["stocks", "Акции"], ["indices", "Индексы"], ["forex", "Валюты"], ["bonds", "Облигации"], ["commodities", "Сырьё"],
+  ["macro", "Макро"], ["scanner", "Глобальный сканер"], ["lab", "Strategy Lab"], ["arb", "Арбитраж"],
+  ["portfolio", "Портфель"], ["paper", "Виртуальная торговля"], ["finance", "Финансовые отчёты"],
+  ["corp", "AI-корпорация"], ["risk", "Риск-центр"], ["system", "Управление системой"]];
+
+function instTable(rows) {
+  return table([["инструмент", (r) => el("span", {}, r.name, el("br"), el("span", {class: "note"}, r.venue))],
+    ["значение", (r) => r.value != null ? el("span", {}, `${num(r.value)} ${r.unit} `, r.status === "stale" ? pill("stale") : "") : pill(r.status)],
+    ["период", (r) => r.period || "—"],
+    ["изменение", (r) => r.change && r.change.value != null ? `${num(r.change.value, 2)} ${r.change.label} (с ${r.change.from_period})` : "—"],
+    ["природа / частота", (r) => `${r.price_nature} · ${r.frequency} · ${r.aggregation}`],
+    ["узнали", (r) => ts(r.known_by_ms)], ["примечание", (r) => r.reason || r.publication || ""]], rows);
+}
+function viewClass(cls) {
+  const m = D.markets; const u = unavailable(m) ; if (u && !m[cls]) return [u];
+  const b = m[cls]; if (!b) return [el("div", {class: "note"}, "нет данных")];
+  const out = [el("h2", {}, b.title)];
+  if (b.status !== "ok") out.push(el("div", {class: "note"}, pill(b.status), " ", b.reason || "данных пока нет"));
+  if (b.note) out.push(el("div", {class: "note"}, b.note));
+  if (b.stale) out.push(el("div", {class: "note"}, pill("stale"), ` ${b.stale} рядов не обновлялись источником дольше обычного — см. «примечание».`));
+  out.push(instTable(b.instruments));
+  out.push(el("div", {class: "note"}, "Индикативные и справочные значения официальных источников не являются исполнимыми котировками. " +
+    "Доходности облигаций меняются в базисных пунктах, а не в процентах цены."));
+  return out;
+}
+function viewOverview() {
+  const m = D.markets, out = [];
+  const u = unavailable(m); if (u && !m.fixed_income) return [u];
+  out.push(el("div", {class: "grid"}, ...Object.entries(m).map(([k, b]) =>
+    card(b.title, b.status === "ok" ? `${b.with_data} рядов` : b.status, b.status === "ok" ? "" : (b.reason || "").slice(0, 90)))));
+  const pick = Object.values(m).flatMap((b) => (b.instruments || []).filter((r) => r.value != null).slice(0, 3));
+  out.push(el("h2", {}, "Последние значения (до трёх по каждому классу)"), instTable(pick));
+  out.push(el("h2", {}, "Межрыночная сводка"), ...viewScanner(true));
+  return out;
+}
+function viewScanner(short) {
+  const im = D.intermarket, u = unavailable(im); if (u) return [u];
+  const pairs = short ? im.pairs.filter((p) => p.status === "ok").slice(0, 6) : im.pairs;
+  return [el("div", {class: "note"}, `${im.workflow_id} · ${ts(im.finished_ms)} · на ${im.as_of_date} · ${im.mode_note || ""}`),
+    el("div", {class: "note"}, `BTC: ${im.btc_source || "—"} · пары: ` + Object.entries(im.status_counts || {}).map(([k, v]) => `${k} ${v}`).join(", ")),
+    table([["пара", (r) => r.label], ["статус", (r) => pill(r.status)], ["частота", (r) => r.frequency || "—"],
+      ["корреляция Пирсона", (r) => num(r.pearson, 3)], ["наблюдений", (r) => r.n ?? "—"], ["p-value", (r) => num(r.p_value, 4)],
+      ["причина / примечание", (r) => r.reason || (r.notes || []).join("; ")]], pairs, "связей с достаточными данными пока нет"),
+    el("div", {class: "note"}, im.wording || ""),
+    short ? "" : el("ul", {}, ...(im.limitations || []).map((n) => el("li", {class: "note"}, n))),
+    short ? "" : el("h3", {}, "Сборщики последнего прогона"),
+    short ? "" : table([["задача", (r) => r.k], ["статус", (r) => pill(r.status)], ["значений", (r) => r.values_seen ?? "—"], ["причина", (r) => r.reason || ""]],
+      Object.entries(im.collectors || {}).map(([k, v]) => ({k, ...v})))];
+}
+function textBlock(b, title) {
+  const u = unavailable(b); if (u) return [el("h2", {}, title), u];
+  return [el("h2", {}, title), el("div", {class: "note"}, `${b.workflow_id} · ${ts(b.finished_ms)}`), el("pre", {}, b.text || "текст отсутствует")];
+}
+function pointer(title, text, href, label) { return [el("h2", {}, title), el("div", {class: "note"}, text), el("p", {}, link(href, label))]; }
+function viewOnchain() {
+  const o = D.onchain, out = [el("h2", {}, "On-chain (Ethereum, пул Uniswap v3)")];
+  if (!o || o.status === "no_data" || o.status === "unavailable") return out.concat([unavailable(o) || el("div", {class: "note"}, "нет данных")]);
+  out.push(el("div", {class: "note"}, `${o.workflow_id} · ${ts(o.finished_ms)} · `, pill(o.status),
+    ` · блоки ${o.block_range ? o.block_range.from_block + "–" + o.block_range.to_block : "—"} · атрибуция адресов: ${o.attribution}`),
+    el("pre", {}, o.text || "текст отсутствует"));
+  if (o.gaps && o.gaps.length) out.push(el("ul", {}, ...o.gaps.map((g) => el("li", {class: "note"}, typeof g === "string" ? g : JSON.stringify(g)))));
+  out.push(el("div", {class: "note"}, o.label || ""));
+  return out;
+}
+function viewCorp() {
+  const c = D.corporation, u = unavailable(c); const out = textBlock(D.director, "Сводка директора");
+  if (u) return out.concat([u]);
+  out.push(el("h2", {}, "Сотрудники"), el("div", {class: "grid"}, card("всего", c.employees),
+    ...Object.entries(c.by_status).map(([k, v]) => card(k, v)), card("LLM-агентов", c.llm_agents, c.note)),
+    table([["сотрудник", (r) => r.display_name], ["отдел", (r) => r.department_name], ["состояние", (r) => pill(r.operational_status)],
+      ["включён", (r) => (r.enabled ? "да" : "нет")]], c.agents));
+  return out;
+}
+function viewSystem() {
+  const kinds = [["global_markets", "Глобальные рынки"], ["market_review", "Обзор крипторынка"], ["trading_research", "Исследование торговой команды"],
+    ["macro_brief", "Макро-бриф"], ["news_scan", "Официальные новости"], ["director_review", "Обзор директора"], ["onchain_review", "On-chain обзор"], ["calendar", "Календарь"]];
+  return [el("h2", {}, "Запуск заданий"), el("div", {class: "bar"}, ...kinds.map(([k, t]) => el("button", {onclick: () => launch(k)}, t))),
+    el("div", {class: "note"}, "Задания идемпотентны и ограничены суточными лимитами; автопилот выполняет их по расписанию, если включён на сервере."),
+    el("h2", {}, "Последние задания"),
+    table([["workflow", (r) => r.workflow_id], ["вид", (r) => r.kind], ["статус", (r) => pill(r.status)], ["создан", (r) => ts(r.created_ms)],
+      ["завершён", (r) => ts(r.finished_ms)]], D.workflows, "заданий ещё не было"),
+    el("p", {}, link("/owner/command", "Command Center: очередь, источники, ресурсы, ошибки →"))];
+}
+const VIEWS = {
+  overview: viewOverview,
+  crypto: () => pointer("Крипто", "Котировки, свечные графики BTC/ETH/SOL (Gemini, личное хранилище), отчёты рыночного отдела и сбор 24/7 — в крипто-центре.", "/owner/intel", "Открыть крипто-центр →").concat(viewClass("crypto"), viewOnchain()),
+  macro: () => textBlock(D.macro, "Макро-бриф (официальные источники)").concat(textBlock(D.news, "Официальные новости")),
+  scanner: () => [el("h2", {}, "Глобальный сканер: межрыночные связи")].concat(viewScanner(false)),
+  lab: () => pointer("Strategy Lab", "История исследований, активные, подтверждённые и отклонённые гипотезы (отклонённые хранятся навсегда).", "/owner/intel#s-lab", "Открыть Strategy Lab →"),
+  arb: () => [el("h2", {}, "Арбитраж"), el("div", {class: "note"}, pill("partial"), " Наблюдения на реальных стаканах выполняются отдельными запусками: " +
+    "Gemini ↔ Binance.US (личный режим) и треугольные циклы Gemini. При базовых комиссиях (Gemini taker 1,2%, Binance.US 0,02%) " +
+    "чистых возможностей не найдено: полный круг стоит около 122 б.п., а расхождение верха стаканов — единицы б.п.; " +
+    "кросс-пары Gemini имеют спред 2–4%. Синтетические результаты в панели не показываются.")],
+  portfolio: () => pointer("Портфель", "Виртуальный портфель и лимиты — в крипто-центре. Глобальный портфельный модуль подключается.", "/owner/intel#s-paper", "Открыть портфель →"),
+  paper: () => pointer("Виртуальная торговля", "Виртуальный счёт: позиции, закрытые сделки, комиссии, просадка. Это не доказательство прибыльности.", "/owner/intel#s-paper", "Открыть виртуальный счёт →"),
+  finance: () => pointer("Финансовые отчёты", "Отчёты торговой команды и финансового контролёра (чистый результат после комиссий, расходы проекта $0).", "/owner/intel#s-tr", "Открыть отчёты →"),
+  corp: viewCorp,
+  risk: () => pointer("Риск-центр", "Лимиты виртуального счёта, ATR, издержки круга, потеря при движении на 1 ATR.", "/owner/intel#s-risk", "Открыть риск-центр →"),
+  system: viewSystem,
+};
+function render() {
+  $("#tabs").replaceChildren(...TABS.map(([k, t]) => el("button", {class: k === TAB ? "on" : "", onclick: () => { TAB = k; location.hash = k; render(); }}, t)));
+  if (!D) return;
+  const v = VIEWS[TAB] || (() => viewClass(CLASS_TABS[TAB]));
+  $("#view").replaceChildren(...v().filter(Boolean));
+}
+async function refresh() {
+  try {
+    D = await api("/api/owner/global");
+    $("#disclaimer").textContent = D.disclaimer;
+    render(); msg("обновлено " + new Date().toLocaleTimeString("ru-RU"));
+  } catch (e) { msg(e.message, true); $("#disclaimer").textContent = e.message; }
+}
+$("#reload").addEventListener("click", refresh);
+render(); refresh();
+</script>
+</body>
+</html>

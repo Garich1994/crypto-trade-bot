@@ -20,7 +20,8 @@ logger = logging.getLogger(__name__)
 
 #: имя → (интервал, с; лимит запусков в сутки)
 JOBS = {"market_review": (3600, 30), "trading_research": (24 * 3600, 2), "paper_exits": (60, 1500),
-        "news_scan": (12 * 3600, 2), "director_review": (24 * 3600, 2)}
+        "news_scan": (12 * 3600, 2), "director_review": (24 * 3600, 2), "global_markets": (12 * 3600, 2),
+        "onchain_review": (6 * 3600, 4)}
 
 
 def enabled() -> bool:
@@ -79,9 +80,10 @@ class OwnerAutopilot:
         return res
 
     def functions(self) -> dict:
-        return {"market_review": lambda: self.run_workflow("market_review"),
-                "trading_research": lambda: self.run_workflow("trading_research"),
-                "paper_exits": self.check_exits}
+        """Каждое задание расписания JOBS получает исполнителя: workflow от имени владельца, кроме проверки уровней."""
+        out = {k: (lambda k=k: self.run_workflow(k)) for k in JOBS if k != "paper_exits"}
+        out["paper_exits"] = self.check_exits
+        return out
 
 
 async def start(app) -> None:

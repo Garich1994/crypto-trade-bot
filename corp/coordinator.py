@@ -18,7 +18,11 @@ KINDS = {"macro_brief": "Макро-бриф по официальным ист�
          "trading_research": "Торговое исследование: рынок → гипотезы → бэктест → Скептик → риск → портфель → "
                              "виртуальное исполнение → результаты → финансовый контроль (личный режим)",
          "news_scan": "Официальные ленты: ФРС, EIA, ЕЦБ (новостной аналитик)",
-         "director_review": "Обзор директора: состояние отделов, недостающие данные, план с бюджетом"}
+         "director_review": "Обзор директора: состояние отделов, недостающие данные, план с бюджетом",
+         "global_markets": "Глобальные рынки: облигации США, доллар, нефть и газ, металлы и сырьё (официальные "
+                           "источники) → межрыночный анализ",
+         "onchain_review": "On-chain обзор: пул Uniswap v3 ETH/USDC, объём DEX, ликвидность, крупные потоки без "
+                           "атрибуции адресов, активность сети (личный режим)"}
 #: короткие названия рядов для раздела «изменения»
 SERIES_TITLES = {"CUUR0000SA0": "CPI-U (индекс, без сез. корр.)", "CUSR0000SA0": "CPI-U (индекс, с сез. корр.)",
                  "CUUR0000SA0L1E": "Core CPI (индекс)", "LNS14000000": "Безработица США, %",
@@ -85,6 +89,19 @@ class Coordinator:
                                                                  max_attempts=1)],
                                     owner_user_id=owner_user_id, params=params, idempotency_key=idempotency_key,
                                     deadline_s=params.get("deadline_s", 120))
+        if kind == "onchain_review":
+            from corp import onchain
+            from market_data import rights, source_policy
+            if owner_user_id is None or not source_policy.owner_scope_allowed(owner_user_id):
+                raise PermissionError("on-chain обзор доступен только владельцу (личный режим)")
+            rights.require("private_research")
+            return self.orch.submit("onchain_review", onchain.task_specs(params), owner_user_id=owner_user_id,
+                                    params=params, idempotency_key=idempotency_key,
+                                    deadline_s=params.get("deadline_s", 300))
+        if kind == "global_markets":
+            from corp.global_desk import task_specs
+            return self.orch.submit("global_markets", task_specs(params), owner_user_id=owner_user_id, params=params,
+                                    idempotency_key=idempotency_key, deadline_s=params.get("deadline_s", 900))
         if kind in ("market_review", "trading_research"):
             return self._submit_market(owner_user_id=owner_user_id, params=params, idempotency_key=idempotency_key,
                                        kind=kind)

@@ -292,6 +292,14 @@ def main() -> int:
         f.write(employees_md(emps))
     reg = registry_v2(first)
     _dump_json(os.path.join(KIT, "registry_v2.json"), reg)
+    from corp import instruments
+    _dump_json(os.path.join(KIT, "instruments.json"), {
+        "source": "corp/instruments.py", "asset_classes": list(instruments.ASSET_CLASSES),
+        "note": "Поддерживаемые инструменты: природа цены (indicative/reference/executable), частота, агрегация. "
+                "Разные инструменты одного базового актива (спот, фьючерс, ETF, среднемесячная цена, токен) не "
+                "подставляются друг вместо друга; доходность — не цена. Классы equities и indices (индексы акций) — "
+                "без разрешённого источника. Значений (цен) в пакете нет.",
+        "instruments": instruments.catalog_table()})
     from corp.agent_audit import audit
     with open(os.path.join(ROOT, "docs", "AGENT_REGISTRY.md"), "w", encoding="utf-8", newline="\n") as f:
         f.write(agent_registry_md(reg, audit(first.registry)))

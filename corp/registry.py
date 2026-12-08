@@ -107,8 +107,20 @@ CATALOG: tuple[AgentSpec, ...] = (
               "service", ("инфляция еврозоны",), ("data.fetch.public", "data.store", "events.write"),
               resource_limits={"timeout_s": 30, "max_memory_mb": 64},
               supported_workflows=("macro_brief",), implementation="corp.collectors.eurostat:collect"),
-    AgentSpec("data_center.ecb_collector", "data_center", "Data Collector", "Сборщик ЕЦБ", "service",
-              ("ставки ЕЦБ",), (), operational_status="unavailable", enabled=False),
+    # Ставки ЕЦБ (сайт ecb.europa.eu) по-прежнему недоступны; роль собирает справочные курсы ЕЦБ через
+    # разрешённый ECB Data Portal (data-api.ecb.europa.eu) в workflow global_markets.
+    AgentSpec("data_center.ecb_collector", "data_center", "Data Collector", "Сборщик ЕЦБ (справочные курсы)",
+              "service", ("справочные курсы ЕЦБ: EUR к USD, GBP, JPY, CHF",),
+              ("data.fetch.public", "data.store", "events.write"),
+              resource_limits={"timeout_s": 60, "max_memory_mb": 64, "requests_per_run": 1},
+              supported_workflows=("global_markets",), implementation="corp.collectors.ecb:collect"),
+    AgentSpec("data_center.global_markets_collector", "data_center", "Data Collector",
+              "Сборщик глобальных рынков (официальные источники)", "service",
+              ("кривая казначейства США (номинальная и реальная)", "курсы и индекс доллара ФРС H.10",
+               "спот нефти, газа и нефтепродуктов EIA", "месячные цены металлов и сырья Всемирного банка"),
+              ("data.fetch.public", "data.store", "events.write", "handoff.send"),
+              resource_limits={"timeout_s": 180, "max_memory_mb": 128, "requests_per_run": 12},
+              supported_workflows=("global_markets",), implementation="corp.global_desk:GlobalDesk.h_collect"),
     AgentSpec("intelligence.macro_analyst", "intelligence", "Macro Analyst", "Макроаналитик", "algorithmic",
               ("изменения год к году", "пересмотры", "предстоящие публикации"), ("data.read", "events.write",
                                                                                "handoff.send"),
@@ -153,8 +165,10 @@ CATALOG: tuple[AgentSpec, ...] = (
               "algorithmic", ("режим по правилам",), ("data.read", "events.write", "handoff.send"),
               supported_workflows=("market_review", "trading_research"), implementation="corp.market_desk:MarketDesk.h_regime"),
     AgentSpec("intelligence.correlation_analyst", "intelligence", "Correlation Analyst", "Аналитик корреляций",
-              "algorithmic", ("корреляции доходностей", "кластеры"), ("data.read", "events.write", "handoff.send"),
-              supported_workflows=("market_review", "trading_research"), implementation="corp.market_desk:MarketDesk.h_correlation"),
+              "algorithmic", ("корреляции доходностей", "кластеры", "межрыночные связи: скользящие корреляции, "
+                              "опережение-запаздывание, режимы, расхождения"), ("data.read", "events.write", "handoff.send"),
+              supported_workflows=("market_review", "trading_research", "global_markets"),
+              implementation="corp.market_desk:MarketDesk.h_correlation"),
     # --- Торговая команда (workflow trading_research, только владелец; исполнение только виртуальное) ---
     AgentSpec("market_research.quant_researcher", "market_research", "Quant Researcher", "Квант-исследователь",
               "algorithmic", ("повестка исследования из фактов рынка", "выбор таймфрейма по издержкам",
@@ -197,8 +211,17 @@ CATALOG: tuple[AgentSpec, ...] = (
               ("data.fetch.public", "data.store", "events.write", "handoff.send"),
               resource_limits={"timeout_s": 120, "max_memory_mb": 64, "requests_per_run": 4},
               supported_workflows=("news_scan",), implementation="corp.news:make_handler"),
-    AgentSpec("intelligence.onchain_analyst", "intelligence", "On-chain Analyst", "On-chain аналитик",
-              "algorithmic", ("свечи DEX",), (), operational_status="planned", enabled=False),
+    AgentSpec("intelligence.onchain_analyst", "intelligence", "On-chain Analyst", "On-chain аналитик", "algorithmic",
+              ("состояние пула Uniswap v3", "объём DEX и ликвидность", "крупные потоки (без атрибуции адресов)",
+               "активность сети", "аномалии (медиана/MAD)"),
+              ("data.fetch.public", "data.read", "events.write", "handoff.send"),
+              input_schema=_obj("onchain_request", {"snapshot": "object", "symbol": "string", "blocks": "int",
+                                                    "large_threshold": "number"}),
+              output_schema=_obj("onchain_report", {"status": "string", "dex_activity": "object",
+                                                    "large_flows": "array", "anomalies": "object",
+                                                    "attribution": "string"}),
+              resource_limits={"timeout_s": 120, "max_memory_mb": 128, "requests_per_run": 12},
+              supported_workflows=("onchain_review",), implementation="corp.onchain:h_onchain"),
     AgentSpec("regulatory.regulatory_monitor", "regulatory", "Regulatory Monitor", "Регуляторный монитор",
               "service", ("публикации ФРС",), ("data.fetch.public", "data.store", "events.write"),
               supported_workflows=("macro_brief",), implementation="corp.regulatory:scan"),
@@ -251,9 +274,12 @@ class AgentRegistry:
             if s.agent_id in self._specs:
                 raise RegistryError(f"дубль agent_id {s.agent_id}")
             self._specs[s.agent_id] = s
-            # описание обновляется при старте; включение/выключение владельцем сохраняется
+            # описание обновляется при старте; включение/выключение ВЛАДЕЛЬЦЕМ (changed_by задан) сохраняется.
+            # Если владелец не трогал переключатель, «включён» следует каталогу: роль, которая была вакансией и
+            # стала рабочей в новой версии, включается; роль, ставшая недоступной, выключается.
             self._con.execute("INSERT INTO agent_registry(agent_id, spec, enabled) VALUES (?,?,?) "
-                              "ON CONFLICT(agent_id) DO UPDATE SET spec=excluded.spec",
+                              "ON CONFLICT(agent_id) DO UPDATE SET spec=excluded.spec, enabled=CASE WHEN "
+                              "agent_registry.changed_by IS NULL THEN excluded.enabled ELSE agent_registry.enabled END",
                               (s.agent_id, json.dumps(asdict(s), ensure_ascii=False, default=list), int(s.enabled)))
         for s in catalog:
             for d in s.dependencies:

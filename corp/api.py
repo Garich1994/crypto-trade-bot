@@ -38,6 +38,12 @@ from miniapp.security import ApiError, audit, client_ip, json_resp, require_perm
 
 _PAGE = Path(__file__).resolve().parent / "static" / "command_center.html"
 _INTEL_PAGE = Path(__file__).resolve().parent / "static" / "owner_intel.html"
+_GLOBAL_PAGE = Path(__file__).resolve().parent / "static" / "owner_global.html"
+#: виды заданий, которые владелец может запустить из веб-интерфейса
+RESEARCH_KINDS = ("macro_brief", "calendar", "market_review", "trading_research", "news_scan", "director_review",
+                  "global_markets", "onchain_review")
+#: официальные источники, чьи суточные лимиты запросов показываются в Command Center
+HTTP_SOURCES = ("bls", "nyfed", "eurostat", "fed_board", "treasury", "eia", "worldbank", "ecb_data")
 HEARTBEAT_S = float(os.environ.get("CORP_SSE_HEARTBEAT_S", 15))
 POLL_S = float(os.environ.get("CORP_SSE_POLL_S", 1.0))
 MAX_STREAM_S = float(os.environ.get("CORP_SSE_MAX_S", 1800))
@@ -191,14 +197,18 @@ async def api_events_stream(request: web.Request) -> web.StreamResponse:
 UNAVAILABLE = [
     {"feature": "Котировки криптоактивов для пользователей", "why": "нет источника, разрешённого для показа другим "
      "(Source Policy, «вариант В»); владельцу доступен личный обзор рынка по данным Gemini (market_review)"},
-    {"feature": "Новости", "why": "CoinDesk и Cointelegraph отключены: нужны письменные разрешения изданий"},
+    {"feature": "Крипто-новости изданий", "why": "CoinDesk и Cointelegraph отключены: нужны письменные разрешения "
+     "изданий; новостной аналитик читает официальные ленты (ФРС, EIA, ЕЦБ)"},
     {"feature": "SEC", "why": "SEC требует контакт отправителя в User-Agent — ждём служебный контакт владельца"},
-    {"feature": "ECB, CFTC, ESMA", "why": "ECB API недоступен (503); у CFTC и ESMA нет подтверждённых лент"},
+    {"feature": "Ставки ЕЦБ, CFTC, ESMA", "why": "сайт ставок ЕЦБ не подтверждён (справочные курсы ЕЦБ собираются "
+     "через ECB Data Portal); у CFTC и ESMA нет подтверждённых лент"},
+    {"feature": "Акции, ETF и индексы", "why": "нет разрешённого бесплатного источника: биржевые данные требуют "
+     "лицензии, Cboe за Cloudflare, FRED с сервера недоступен — обходы не используются"},
     {"feature": "LLM-сотрудники", "why": "платные модели запрещены ($0); локальная модель — только на ПК владельца"},
     {"feature": "Планировщик в фоне", "why": "включается только флагом CORP_SCHEDULER_ENABLED=1 после разрешения"},
-    {"feature": "Директор, квант-исследователь, разработчик стратегий, бэктест, скептик стратегий, портфель, "
-     "виртуальное исполнение, результаты, арбитраж, on-chain", "why": "код частично есть в библиотеках, но в workflow "
-     "корпорации не подключён — показаны как вакансии (регистрация не означает готовность)"},
+    {"feature": "Арбитраж в workflow", "why": "реальные наблюдения Gemini ↔ Binance.US и треугольные циклы "
+     "выполняются отдельными запусками (scripts/xex_watch_run.py, scripts/tri_watch_run.py); при базовых "
+     "комиссиях возможностей не найдено"},
     {"feature": "Торговля", "why": "у агентов нет торговых прав; реальная и тестовая биржевая торговля выключены"},
 ]
 
@@ -253,10 +263,8 @@ async def api_overview(request: web.Request) -> web.Response:
                 "ai_providers": ai_provider.providers_status(), "resources": _resources(),
                 "costs": {"usd": 0.0, "llm_tokens": 0, "paid_services": 0,
                           "note": "платных API и моделей нет; затраты — только CPU существующего сервера"},
-                "http_requests_today": {s: rt.fetcher.used_today(s) for s in ("bls", "nyfed", "eurostat",
-                                                                               "fed_board")},
-                "http_limits": {k: sources.SOURCES[k].limits.get("requests_per_day") for k in ("bls", "nyfed",
-                                                                                              "eurostat", "fed_board")},
+                "http_requests_today": {s: rt.fetcher.used_today(s) for s in HTTP_SOURCES},
+                "http_limits": {k: sources.SOURCES[k].limits.get("requests_per_day") for k in HTTP_SOURCES},
                 "staff": _staff(rt), "errors": rt.orch.recent_errors(20), "handoffs": rt.orch.handoffs.recent(30),
                 "reports": rt.orch.latest_reports(8), "storage": _storage(rt),
                 "unavailable_features": UNAVAILABLE}
@@ -282,9 +290,8 @@ async def api_research(request: web.Request) -> web.Response:
     except Exception:  # noqa: BLE001
         body = {}
     kind = (body or {}).get("kind", "macro_brief")
-    if kind not in ("macro_brief", "calendar", "market_review", "trading_research"):
-        raise ApiError(400, "Разрешены только задания macro_brief, calendar, market_review и trading_research.",
-                       "bad_request")
+    if kind not in RESEARCH_KINDS:
+        raise ApiError(400, "Разрешены только задания: " + ", ".join(RESEARCH_KINDS) + ".", "bad_request")
     idem = (request.headers.get("X-Idempotency-Key") or "")[:64] or None
     try:
         sub = await asyncio.to_thread(lambda: rt.start(kind, owner_user_id=uid, idempotency_key=idem))
@@ -346,6 +353,22 @@ async def api_owner_intel(request: web.Request) -> web.Response:
 
 async def owner_intel_page(request: web.Request) -> web.StreamResponse:
     return web.FileResponse(_INTEL_PAGE, headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
+
+
+async def api_owner_global(request: web.Request) -> web.Response:
+    """Глобальная панель: официальные рыночные ряды, межрыночный анализ, макро, новости, директор. Только владелец."""
+    from corp import global_view
+    from market_data import source_policy
+    uid = require_perm(request, "corp.read")
+    if not source_policy.owner_scope_allowed(uid):
+        raise ApiError(403, "Недоступно: панель только для владельца.", "forbidden")
+    data = await asyncio.to_thread(global_view.build, _rt(request), uid)
+    audit("owner.global", actor_id=uid, channel="web", target="global", result="ok", ip=client_ip(request))
+    return json_resp({"ok": True, **data}, headers={"Cache-Control": "no-store, private"})
+
+
+async def owner_global_page(request: web.Request) -> web.StreamResponse:
+    return web.FileResponse(_GLOBAL_PAGE, headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
 
 _VENDOR = Path(__file__).resolve().parent / "static" / "vendor"
@@ -428,6 +451,8 @@ def setup(app: web.Application, runtime=None) -> None:
     app.router.add_get("/owner/command", command_center)
     app.router.add_get("/api/owner/intel", api_owner_intel)
     app.router.add_get("/owner/intel", owner_intel_page)
+    app.router.add_get("/api/owner/global", api_owner_global)
+    app.router.add_get("/owner/global", owner_global_page)
     app.router.add_get("/owner/vendor/{name}", vendor_file)
     app.on_startup.append(_startup)
     app.on_cleanup.append(_cleanup)

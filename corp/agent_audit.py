@@ -22,7 +22,8 @@ AUDIT: dict[str, tuple] = {
         "и торговых прав", "сводка владельцу и план с бюджетами; подача идемпотентна (один вид в сутки)", None),
     "ai_management.ai_coordinator": (
         "rules", "реестр, журнал событий", "corp/coordinator.py, corp/orchestrator.py",
-        "маршрутизирует только известные виды исследований (macro_brief, calendar, market_review, trading_research)",
+        "маршрутизирует только известные виды исследований (macro_brief, calendar, market_review, trading_research, "
+        "news_scan, director_review, global_markets)",
         "все виды workflow запускаются, доходят до отчёта, ошибки видны владельцу", None),
     "data_center.bls_collector": (
         "service", "BLS Public Data API v1 (без ключа)", "corp/collectors/bls.py", "лимит запросов BLS v1; задержка публикаций",
@@ -34,9 +35,15 @@ AUDIT: dict[str, tuple] = {
     "data_center.eurostat_collector": ("service", "Eurostat API (HICP)", "corp/collectors/eurostat.py", "только HICP",
                                        "свежий HICP с датой", None),
     "data_center.ecb_collector": (
-        "service", "ECB Data Portal", "—", "не запрашивается",
-        "условия использования прочитаны по первоисточнику, Data API стабильно отвечает",
-        "условия ECB прочитаны только в пересказе; Data API 2026-12-07 отвечал 503/тайм-аут (docs/PHASE07_SOURCES.md)"),
+        "service", "ECB Data Portal (data-api.ecb.europa.eu), справочные курсы EXR", "corp/collectors/ecb.py",
+        "только справочные курсы EUR к USD/GBP/JPY/CHF (индикативные, раз в рабочий день); ставки ЕЦБ не собираются",
+        "свежие справочные курсы с датой в хранилище multiasset.db", None),
+    "data_center.global_markets_collector": (
+        "service", "Treasury (кривые), ФРС H.10 (курсы, индекс доллара), EIA (спот энергоносителей), "
+                   "Всемирный банк (Pink Sheet)", "corp/global_desk.py, corp/collectors/{treasury,h10,eia,worldbank}.py",
+        "официальные данные с задержкой: дневные (EOD/еженедельная публикация) и месячные; доходность — не цена; "
+        "FRED с сервера недоступен и не обходится", "каждый источник отмечен ok/unavailable, ряды с датой и происхождением",
+        None),
     "intelligence.macro_analyst": ("math", "результаты сборщиков макро", "corp/analysts.py",
                                    "год к году, пересмотры; без прогнозов", "выводы со ссылкой на ряд и дату", None),
     "intelligence.market_intelligence_coordinator": ("rules", "выводы аналитиков", "corp/analysts.py",
@@ -64,8 +71,12 @@ AUDIT: dict[str, tuple] = {
                                         "ATR и реализованная волатильность", None),
     "intelligence.regime_analyst": ("rules", "свечи 1h", "corp/market_desk.py", "режим по правилам, не прогноз",
                                     "режим с объяснением правила", None),
-    "intelligence.correlation_analyst": ("math", "свечи 1h", "corp/market_desk.py", "корреляции доходностей",
-                                         "матрица и средняя корреляция", None),
+    "intelligence.correlation_analyst": (
+        "math", "свечи 1h Gemini; официальные ряды multiasset.db; дневные свечи BTC из журнала сборщика 24/7",
+        "corp/market_desk.py, corp/intermarket.py (через corp/global_desk.py)",
+        "корреляция ≠ причинность; доходность облигаций сравнивается изменением в б.п., не процентом цены; "
+        "без индексов акций (нет разрешённого источника)",
+        "матрица корреляций рынка и межрыночный отчёт с отметкой недоступных пар", None),
     "market_research.quant_researcher": (
         "rules", "отчёты рыночного отдела, реестр Strategy Lab", "corp/trading_desk.py (h_quant)",
         "выбирает повестку из фиксированного каталога семейств; новых идей сам не генерирует",
@@ -94,19 +105,20 @@ AUDIT: dict[str, tuple] = {
                                      "сверяет виртуальный учёт и расходы проекта ($0)",
                                      "расхождения дают событие finance.mismatch", None),
     "market_research.arbitrage_analyst": (
-        "math", "—", "economics/arbitrage.py (кросс-биржевой, треугольный, CEX–DEX, DEX–DEX)",
-        "расчётное ядро проверено только на синтетике; реальные расхождения не показываются",
-        "два разрешённых текущих источника котировок по площадкам, доступным владельцу; разрешённый источник "
-        "состояний пулов и газа",
-        "нет второго разрешённого текущего источника; Binance — только история и недоступна оператору из США"),
+        "math", "стаканы Gemini и Binance.US (личный режим владельца)",
+        "economics/arbitrage.py, economics/xex_watch.py, economics/tri_watch.py, economics/arb_windows.py",
+        "реальные наблюдения Gemini ↔ Binance.US и треугольных циклов Gemini выполняются отдельными запусками; "
+        "при базовых комиссиях возможностей нет; DEX–DEX без разрешённого источника состояний второго пула",
+        "регулярное наблюдение в workflow оркестратора с сохранением только сводок (без цен)",
+        "наблюдения выполняются скриптами, а не задачей оркестратора; регулярный запуск не подключён"),
     "intelligence.news_analyst": (
         "rules", "RSS ФРС (press_all), EIA (press, Today in Energy), ЕЦБ (press); календарь BLS из MacroStore",
         "corp/news.py", "только заголовки; классификация по ключевым словам; Минфин/CFTC/SEC не опрашиваются",
         "записи с датой, ссылкой, сработавшим правилом и уровнем значимости", None),
     "intelligence.onchain_analyst": (
-        "math", "—", "—", "не реализован",
-        "реализация поверх разрешённых свечей DEX (publicnode RPC, только owner_scope)",
-        "реализация не написана; источник разрешён только для свечей DEX в личном режиме"),
+        "math", "Uniswap v3 + блоки Ethereum (PublicNode, без ключа); Chainlink ETH/USD Arbitrum (личный режим)",
+        "corp/onchain.py", "окно ~300 блоков; общий мониторинг переводов вне Source Policy; адреса без атрибуции",
+        "отчёт ok/partial/unavailable с причинами", None),
     "regulatory.regulatory_monitor": ("service", "федеральные публикации ФРС", "corp/regulatory.py",
                                       "SEC/CFTC/ECB/ESMA пропускаются с причиной", "список публикаций с датой", None),
     "market_research.strategy_researcher": (

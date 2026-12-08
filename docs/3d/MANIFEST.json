@@ -1,5 +1,5 @@
 {
- "built_from_commit_parent": "dee30ca6d8520c6f62c01fb1c35cbd99e881f09c",
+ "built_from_commit_parent": "0f89373f5027a33d8876137c3120bdf9d8879455",
  "event_schema_version": 1,
  "files": [
   {
@@ -10,7 +10,7 @@
   {
    "generated": true,
    "path": "EMPLOYEES.md",
-   "sha256": "13f7f31004de21ad12ea1ff9c0025891d8f34d8761018fb6b5d160c4070bfdbe"
+   "sha256": "856cb0b56ab505cc581916097c2972e9430e53b1987766c2e00b33843f6133de"
   },
   {
    "generated": false,
@@ -50,52 +50,57 @@
   {
    "generated": true,
    "path": "demo/calendar.jsonl",
-   "sha256": "a931a70d0d0e5a2e9931e9b5a80b8a315ad41f640ec6a84d458e46ceb4ab6a5e"
+   "sha256": "19e812f56bb5aa1eb1b903cd1a162f9f2b05b2b06d620dfa9d2dd197813a7716"
   },
   {
    "generated": true,
    "path": "demo/calendar.states.json",
-   "sha256": "5728e21aeefb35a112d44935a8d06ad2818a6fa48e527b6de29358b450913c78"
+   "sha256": "4325f9b71ac04136607ac35864776d0d91e69e9c66602de1a9ea1fff542a5afc"
   },
   {
    "generated": true,
    "path": "demo/macro_brief_approval.jsonl",
-   "sha256": "4862de517345e22fe319f6b1ca8056f5d899b7c2956febace59ff104ff1df156"
+   "sha256": "bf1f6daf437e433a0ec96ea96de0797f95740d56ab199b69468561f8919dc0e1"
   },
   {
    "generated": true,
    "path": "demo/macro_brief_approval.states.json",
-   "sha256": "4cb097d23c27f9fc3f9cb2e184b1050a829e2ac635484c4c0c1986ea780175d5"
+   "sha256": "e83d25abcf3d6946cae2de6f2a033a1a672403285cf4cd03117d4b69f3723193"
   },
   {
    "generated": true,
    "path": "demo/market_review.jsonl",
-   "sha256": "5e4b20c731295eb3d3cde757a3a846832b742796b029eadf9843cf75af4313fe"
+   "sha256": "2401fc20c1e197a67aae43c7005b37c275a7c6107eb90da272853d9bc7142b75"
   },
   {
    "generated": true,
    "path": "demo/market_review.states.json",
-   "sha256": "a25815f3f68509294f7a5d401cda0e0b73d7b73dd4a53a2a5545aea661c37791"
+   "sha256": "b75c24a39d93e6115b91c444358ee7d0b809390bfd5fad7657c6e97bcf43396a"
   },
   {
    "generated": true,
    "path": "demo/source_failure.jsonl",
-   "sha256": "2154d644643a82712f49d5e4fa8a37d893eeda4427b5bf3288c36d7ac9347c87"
+   "sha256": "44ef2cbb3cd9d8bf85a46742c45c8418ad291e548c8748ddf17a730e17bd4046"
   },
   {
    "generated": true,
    "path": "demo/source_failure.states.json",
-   "sha256": "70a56eb9d5e2ea9f5dac832b87715fabda1fdc4df901546542f9ca416549588e"
+   "sha256": "5818bb922aca2a035abcf0a07b4126eea9a215a1f6039d3ec39c293b7c84b949"
   },
   {
    "generated": true,
    "path": "employees.json",
-   "sha256": "b808b5dd58819d239eb9c8fb2bd7d08ad4a65df27011982a7cb676cc76b7a400"
+   "sha256": "9e52a83e478d7ae7f5d4a8a6d045d4d02abfdc54c8fd29d925b744d92b066852"
+  },
+  {
+   "generated": true,
+   "path": "instruments.json",
+   "sha256": "add0b9893a1e589bc91f6a2fa92664c3fad4c7ecc41350beafb7665819916cf0"
   },
   {
    "generated": true,
    "path": "registry_v2.json",
-   "sha256": "9b38b25bca0f17c880cb2aaf474b269e4c24a00e4fa852cbd90b547214d4503d"
+   "sha256": "5d00d38ca91e1f008a5daae79fc21d5632dcdc9be8ffbb84676c76dbdb3fdd7d"
   },
   {
    "generated": false,
@@ -105,17 +110,17 @@
   {
    "generated": true,
    "path": "sse/stream_last_event_id.txt",
-   "sha256": "4b0dc757be61ac9eb61be57c3c0b67aa4ccc073135d8bdb1bf4cab7f8e6a5790"
+   "sha256": "76af9f7e19c34cfb18d1bda7a851fee5c8c0e97a056e876f3cedce134c9e63bf"
   },
   {
    "generated": true,
    "path": "sse/stream_resume_since.txt",
-   "sha256": "e1a432c537256410c351709c5b7e27d93f234c755a539a8baa660fc4bc0a2abf"
+   "sha256": "b6223ba08416637a5ce2ce7238ec7965fc35a056c87330658524d9c00e211e12"
   },
   {
    "generated": true,
    "path": "sse/stream_snapshot.txt",
-   "sha256": "2f43f2692279a9a4e744d900b34ba432268fea8501fdc6c99314dc5c0f4f2abc"
+   "sha256": "a2d3d1b162f816b22586a8d84b0b8462aa361545d45d09e1ec8d6690e02a9136"
   },
   {
    "generated": false,

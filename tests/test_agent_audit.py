@@ -20,7 +20,7 @@ class AuditTests(unittest.TestCase):
         ids = {a["agent_id"] for a in self.reg.all()}
         self.assertEqual(ids, set(AUDIT))
         self.assertTrue(set(REGISTRY_3D_V1) <= ids)                      # ID из 3D v1 не потеряны
-        self.assertEqual(len(ids) - len(MERGED), 35)
+        self.assertEqual(len(ids) - len(MERGED), 36)              # +1: сборщик глобальных рынков
 
     def test_honest_classification(self):
         for r in self.rows:
@@ -46,7 +46,7 @@ class AuditTests(unittest.TestCase):
         kit = json.loads((ROOT / "docs" / "3d" / "registry_v2.json").read_text(encoding="utf-8"))
         self.assertEqual({e["agent_id"] for e in kit["employees"]}, {r["agent_id"] for r in self.rows},
                          "registry_v2.json устарел: python scripts/build_3d_kit.py")
-        self.assertEqual(kit["summary"]["roles"], 35)
+        self.assertEqual(kit["summary"]["roles"], 36)
         self.assertEqual(kit["summary"]["llm_agents"], 0)
         by = {e["agent_id"]: e for e in kit["employees"]}
         self.assertEqual(by["market_research.strategy_researcher"]["merged_into"], "market_research.quant_researcher")

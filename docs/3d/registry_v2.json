@@ -154,21 +154,43 @@
   },
   {
    "agent_id": "data_center.ecb_collector",
-   "blocker": "условия ECB прочитаны только в пересказе; Data API 2026-12-07 отвечал 503/тайм-аут (docs/PHASE07_SOURCES.md)",
+   "blocker": null,
    "department_id": "data_center",
    "department_name": "Data Center",
-   "desk": "vacancy",
-   "display_name": "Сборщик ЕЦБ",
+   "desk": "staffed",
+   "display_name": "Сборщик ЕЦБ (справочные курсы)",
    "in_3d_v1": true,
    "is_llm": false,
-   "level": "blocked",
+   "level": "working",
    "merged_into": null,
    "nature": "service",
    "receives_from": [],
    "role": "Data Collector",
    "sends_to": [],
-   "status": "unavailable",
-   "workflows": []
+   "status": "active",
+   "workflows": [
+    "global_markets"
+   ]
+  },
+  {
+   "agent_id": "data_center.global_markets_collector",
+   "blocker": null,
+   "department_id": "data_center",
+   "department_name": "Data Center",
+   "desk": "staffed",
+   "display_name": "Сборщик глобальных рынков (официальные источники)",
+   "in_3d_v1": false,
+   "is_llm": false,
+   "level": "working",
+   "merged_into": null,
+   "nature": "service",
+   "receives_from": [],
+   "role": "Data Collector",
+   "sends_to": [],
+   "status": "active",
+   "workflows": [
+    "global_markets"
+   ]
   },
   {
    "agent_id": "intelligence.macro_analyst",
@@ -470,7 +492,8 @@
    "status": "active",
    "workflows": [
     "market_review",
-    "trading_research"
+    "trading_research",
+    "global_markets"
    ]
   },
   {
@@ -657,14 +680,14 @@
   },
   {
    "agent_id": "market_research.arbitrage_analyst",
-   "blocker": "нет второго разрешённого текущего источника; Binance — только история и недоступна оператору из США",
+   "blocker": "наблюдения выполняются скриптами, а не задачей оркестратора; регулярный запуск не подключён",
    "department_id": "market_research",
    "department_name": "Market Research",
-   "desk": "staffed",
+   "desk": "vacancy",
    "display_name": "Аналитик арбитража",
    "in_3d_v1": false,
    "is_llm": false,
-   "level": "partial",
+   "level": "blocked",
    "merged_into": null,
    "nature": "math",
    "receives_from": [],
@@ -695,21 +718,23 @@
   },
   {
    "agent_id": "intelligence.onchain_analyst",
-   "blocker": "реализация не написана; источник разрешён только для свечей DEX в личном режиме",
+   "blocker": null,
    "department_id": "intelligence",
    "department_name": "Market Intelligence",
-   "desk": "vacancy",
+   "desk": "staffed",
    "display_name": "On-chain аналитик",
    "in_3d_v1": true,
    "is_llm": false,
-   "level": "blocked",
+   "level": "working",
    "merged_into": null,
    "nature": "math",
    "receives_from": [],
    "role": "On-chain Analyst",
    "sends_to": [],
-   "status": "planned",
-   "workflows": []
+   "status": "active",
+   "workflows": [
+    "onchain_review"
+   ]
   },
   {
    "agent_id": "regulatory.regulatory_monitor",
@@ -925,6 +950,7 @@
   },
   "new_since_v1": [
    "data_center.data_quality_inspector",
+   "data_center.global_markets_collector",
    "data_center.private_market_collector",
    "finance.financial_controller",
    "intelligence.correlation_analyst",
@@ -941,8 +967,8 @@
    "strategy_lab.skeptic",
    "strategy_lab.strategy_developer"
   ],
-  "records": 36,
-  "roles": 35
+  "records": 37,
+  "roles": 36
  },
  "version": 2
 }
