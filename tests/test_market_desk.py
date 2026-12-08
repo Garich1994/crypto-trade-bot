@@ -150,5 +150,64 @@ class MarketReviewTests(unittest.TestCase):
                 rt.start("market_review", owner_user_id=OWNER)
 
 
+class CollectorJournalTests(MarketReviewTests):
+    """Приложение берёт свечи из журнала сборщика 24/7 и не дублирует сбор; журнал только читается."""
+
+    def journal(self, *, stale_hours=0, bars=1416):
+        from backtest_engine.prospective import CandleJournal
+        from corp.market_desk import CollectorJournalReader
+        path = os.path.join(self.dir, "forward_journal.db")
+        j = CandleJournal(type("S", (), {"path": path})())
+        now = int(NOW * 1000)
+        end = now - now % 3_600_000 - stale_hours * 3_600_000
+        src = FakeProvider(bars=bars)
+        for sym in ("BTCUSD", "ETHUSD", "SOLUSD"):
+            rows = [[c.open_time, c.open, c.high, c.low, c.close, c.volume, c.open_time + 3_599_999, c.quote_volume]
+                    for c in src.candles(OWNER, sym, end - bars * 3_600_000, end)]
+            j.append(source="gemini", market="spot", symbol=sym, tf="1h", candles=rows, now_ms=now,
+                     policy_check=lambda s, m: True)
+        return CollectorJournalReader(path), path
+
+    def rt_with(self, reader, provider):
+        desk = MarketDesk(store_path=os.path.join(self.dir, "private_market.db"), provider=provider,
+                          clock=lambda: NOW, journal=reader)
+        return Runtime(memory=True, clock=lambda: NOW, market_desk=desk), desk
+
+    def test_fresh_journal_replaces_rest_candles_and_stays_unchanged(self):
+        import hashlib
+        reader, path = self.journal()
+        before = hashlib.sha256(open(path, "rb").read()).hexdigest()
+        prov = FakeProvider()
+        rt, _ = self.rt_with(reader, prov)
+        wf = self.run_wf(rt)
+        self.assertEqual(wf["status"], "succeeded")
+        self.assertFalse([c for c in prov.calls if c[0] == "candles"])          # свечи не запрашивались повторно
+        self.assertTrue([c for c in prov.calls if c[0] == "book"])              # стакан — живой, запрашивается
+        col = next(t["result"] for t in wf["tasks"] if t["name"] == "collect_market")
+        res = col.get("output", col)                                           # обёртка результата задачи
+        self.assertEqual({v["origin"] for v in res["symbols"].values()}, {"collector_journal"})
+        self.assertEqual(before, hashlib.sha256(open(path, "rb").read()).hexdigest())
+
+    def test_stale_journal_falls_back_to_gemini(self):
+        reader, _ = self.journal(stale_hours=3)
+        prov = FakeProvider()
+        rt, _ = self.rt_with(reader, prov)
+        self.assertEqual(self.run_wf(rt)["status"], "succeeded")
+        self.assertEqual(len([c for c in prov.calls if c[0] == "candles"]), 3)
+
+    def test_short_journal_with_empty_store_falls_back(self):
+        reader, _ = self.journal(bars=48)                                    # двое суток при окне 59 дней
+        prov = FakeProvider()
+        rt, _ = self.rt_with(reader, prov)
+        self.assertEqual(self.run_wf(rt)["status"], "succeeded")
+        self.assertEqual(len([c for c in prov.calls if c[0] == "candles"]), 3)
+
+    def test_missing_journal_is_none(self):
+        from corp.market_desk import CollectorJournalReader
+        r = CollectorJournalReader(os.path.join(self.dir, "nope.db"))
+        self.assertIsNone(r.candles("BTCUSD", 0, 10, fresh_until_ms=10))
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "nope.db")))   # чтение не создаёт файл
+
+
 if __name__ == "__main__":
     unittest.main()

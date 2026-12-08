@@ -20,6 +20,8 @@ from __future__ import annotations
 import asyncio
 import math
 import os
+import sqlite3
+import threading
 import time
 from datetime import datetime, timezone
 
@@ -89,12 +91,48 @@ class GeminiMarketProvider:
         return asyncio.run(go())
 
 
+class CollectorJournalReader:
+    """Чтение журнала сборщика 24/7 (`scripts/private_collector.py`) ТОЛЬКО на чтение.
+
+    Сборщик — единственный, кто регулярно запрашивает свечи Gemini; приложение берёт закрытые свечи из его журнала,
+    чтобы не дублировать сбор. Журнал открывается в режиме `mode=ro` (на сервере каталог смонтирован только на
+    чтение), ничего в нём не меняется. Нет журнала или он устарел — `None`, и отдел обращается к Gemini сам.
+    """
+
+    def __init__(self, path: str | None = None):
+        self.path = path or os.environ.get("PRIVATE_FORWARD_DB_PATH") or os.path.join("data", "private",
+                                                                                         "forward_journal.db")
+        self._lock = threading.Lock()
+
+    def candles(self, symbol: str, start_ms: int, end_ms: int, *, fresh_until_ms: int) -> list | None:
+        """Закрытые часовые свечи [start, end) из журнала, если последняя закрытая свеча не старше fresh_until_ms."""
+        if not os.path.exists(self.path):
+            return None
+        from market_data.models import Candle
+        try:
+            with self._lock:
+                con = sqlite3.connect(f"file:{self.path}?mode=ro", uri=True, timeout=5)
+                try:
+                    rows = con.execute("SELECT open_time, o, h, l, c, v, qv FROM fw_candles WHERE source=? AND "
+                                       "market=? AND symbol=? AND tf=? AND open_time>=? AND open_time<? ORDER BY "
+                                       "open_time", (SOURCE, MARKET, symbol, TF, start_ms, end_ms)).fetchall()
+                finally:
+                    con.close()
+        except sqlite3.Error:
+            return None
+        if not rows or rows[-1][0] + STEP_MS < fresh_until_ms:
+            return None
+        return [Candle(SOURCE, MARKET, symbol, TF, int(r[0]), float(r[1]), float(r[2]), float(r[3]), float(r[4]),
+                       float(r[5]), None if r[6] is None else float(r[6]), True) for r in rows]
+
+
 class MarketDesk:
-    def __init__(self, *, store_path: str | None = None, provider=None, clock=time.time):
+    def __init__(self, *, store_path: str | None = None, provider=None, clock=time.time, journal=None):
         self.store_path = store_path or os.environ.get("PRIVATE_MDE_DB_PATH") or os.path.join("data",
                                                                                                "private_market.db")
         self.provider = provider or GeminiMarketProvider()
         self.clock = clock
+        self.journal = journal if journal is not None else CollectorJournalReader()
         self._store = None
 
     # ------------------------------------------------------------------ общее
@@ -138,12 +176,24 @@ class MarketDesk:
         start = end - LOOKBACK_DAYS * 86_400_000
         out = {"source": SOURCE, "market": MARKET, "tf": TF, "start_ms": start, "end_ms": end, "symbols": {},
                "books": {}, "store": "private_store"}
+        expected = (end - start) // STEP_MS
         for sym in SYMBOLS:
             try:
-                rows = [c for c in self.provider.candles(owner, sym, start, end) if c.closed]
-                with source_policy.owner_scope(owner):
-                    w = self.store().write(rows, "gemini-rest-1") if rows else {"new": 0}
-                out["symbols"][sym] = {"received": len(rows), "new": w.get("new", 0),
+                origin = "gemini_rest"
+                jr = self.journal.candles(sym, start, end, fresh_until_ms=end) if self.journal else None
+                if jr:                                         # сборщик 24/7 свеж — без повторного запроса к Gemini
+                    with source_policy.owner_scope(owner):
+                        w = self.store().write(jr, "collector-journal")
+                        have = len([c for c in self.store().query(SOURCE, MARKET, sym, TF, start, end) if c.closed])
+                    rows, origin = jr, "collector_journal"
+                    if have < MIN_COVERAGE * expected:         # журнал короче окна анализа — догрузить из Gemini
+                        jr = None
+                if not jr:
+                    rows = [c for c in self.provider.candles(owner, sym, start, end) if c.closed]
+                    with source_policy.owner_scope(owner):
+                        w = self.store().write(rows, "gemini-rest-1") if rows else {"new": 0}
+                    origin = "gemini_rest"
+                out["symbols"][sym] = {"received": len(rows), "new": w.get("new", 0), "origin": origin,
                                        "first": _fmt(rows[0].open_time) if rows else None,
                                        "last": _fmt(rows[-1].open_time) if rows else None}
             except Exception as e:  # noqa: BLE001 — недоступность источника = отметка, а не выдумка

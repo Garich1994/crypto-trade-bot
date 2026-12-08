@@ -58,3 +58,25 @@ bash ~/cp-monitor/monitor24.sh start    # новое 24-часовое набл�
 
 Почему это приоритет: перспективная проверка требует ≥ 90 дней данных, собранных после регистрации исследования.
 Каждый день задержки сдвигает самую раннюю дату честной проверки.
+
+## 4. Согласованность сборщика 24/7 и приложения (добавлено 2026-12-08)
+
+- Единственный регулярный сборщик закрытых свечей Gemini — `scripts/private_collector.py` (cron, flock + замок,
+  журнал `~/cp-private/data/forward_journal.db`, неизменяемый, с цепочкой хешей).
+- Приложение монтирует `~/cp-private/data` **только на чтение** в `/private-collector`
+  (`PRIVATE_COLLECTOR_DATA_DIR` в `/opt/cryptopilot/.env`, `PRIVATE_FORWARD_DB_PATH=/private-collector/forward_journal.db`
+  задан в `docker-compose.yml`). Рыночный отдел берёт часовые свечи из журнала, если он свежий
+  (`corp/market_desk.py: CollectorJournalReader`), и запрашивает Gemini сам только когда журнал устарел или короче
+  окна анализа. Стакан — всегда живой запрос. Панель владельца видит `collector_status.json`.
+- Без `PRIVATE_COLLECTOR_DATA_DIR` монтируется пустой `./data/private-collector` — приложение работает как раньше.
+
+Строки, добавляемые в `/opt/cryptopilot/.env` при деплое (не секреты; копия `.env` сохраняется перед правкой):
+
+```
+PRIVATE_COLLECTOR_DATA_DIR=/home/deploy/cp-private/data
+CORP_OWNER_AUTOPILOT=1
+```
+
+Проверка после деплоя: обзор рынка показывает `origin: collector_journal` по всем трём символам; число запросов
+свечей к Gemini из приложения — 0 при свежем журнале; после `docker compose restart bot` автопилот продолжает
+расписание без повторных запусков того же слота (ключ идемпотентности `auto:вид:слот`).
