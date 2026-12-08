@@ -154,5 +154,34 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual(m[:, 1].sum(), 0)
 
 
+class RegistryP1(unittest.TestCase):
+    def test_series_trials_catalog(self):
+        import tempfile
+        from pathlib import Path
+        from strategy_lab.registry import Registry, RegistryError
+        with tempfile.TemporaryDirectory() as d:
+            reg = Registry(Path(d) / "r.db")
+            se = reg.create_series("trend", "тренды на разных горизонтах")
+            reg.link_study("st_1", se)
+            self.assertEqual(reg.series()[0]["studies"], ["st_1"])
+            reg.record_trials("scratch", 28, "временный реестр 30m, OOS не открывался")
+            reg.record_trials("unknown_history", 1, "ранние ручные прогоны без журнала — нижняя граница")
+            tt = reg.total_trials()
+            self.assertEqual(tt["outside_registry_lower_bound"], 29)
+            self.assertEqual(tt["total_trials_lower_bound"], 29)
+            import sqlite3
+            con = sqlite3.connect(Path(d) / "r.db")
+            with self.assertRaises(sqlite3.DatabaseError):
+                con.execute("DELETE FROM trial_ledger")
+            con.close()
+            reg.catalog_upsert("tsmom|1d", family="tsmom", tf="1d", rationale="r", status="proposed", source="t",
+                               actor="test")
+            reg.catalog_upsert("tsmom|1d", family="tsmom", tf="1d", rationale="r", status="rejected", source="t",
+                               actor="test", reason="OOS ≤ 0")
+            self.assertEqual(reg.catalog_item("tsmom|1d")["status"], "rejected")
+            with self.assertRaises(RegistryError):
+                reg.catalog_upsert("x", family="x", tf="1d", rationale="r", status="bogus", source="t", actor="t")
+
+
 if __name__ == "__main__":
     unittest.main()
