@@ -70,6 +70,18 @@ class StagingScriptTests(unittest.TestCase):
                                 "PAPER_START=1"])
         self.assertIn("BROKER_MODE=live", SH)  # live в production → staging не запускается
 
+    def test_target_corporation_config_and_any_branch(self):
+        # staging проверяет целевую конфигурацию Phase 08 (корпорация + автопилот), live не включается
+        for needed in ("CORP_API_ENABLED=1", "CORP_OWNER_AUTOPILOT=1", "RESEARCH_DAILY_DB_PATH=/app/data/research_daily.db",
+                       '"+refs/heads/*:refs/remotes/origin/*"'):
+            self.assertIn(needed, SH)
+        for forbidden in ("BROKER_MODE=live\"", "TESTNET", "CORP_SCHEDULER_ENABLED=1"):
+            self.assertNotIn(forbidden, SH)
+        chk = (ROOT / "scripts" / "staging_check.py").read_text(encoding="utf-8")
+        for job in ("market_review", "trading_research", "paper_exits", "news_scan", "director_review",
+                    "global_markets", "onchain_review"):
+            self.assertIn(f'"{job}"', chk)
+
     def test_resource_gate_and_cleanup(self):
         for needed in ("MIN_MEM_MB=1024", "MIN_DISK_MB=3072", "gate", "dc down -v", "docker volume rm"):
             self.assertIn(needed, SH)

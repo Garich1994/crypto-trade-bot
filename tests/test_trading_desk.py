@@ -248,6 +248,16 @@ class PortfolioAndExecution(Base):
                 h(c)
 
 
+class HistoryPath(unittest.TestCase):
+    def test_research_package_path_preferred_over_mde_store(self):
+        with mock.patch.dict(os.environ, {"RESEARCH_DAILY_DB_PATH": "/r.db", "MDE_DB_PATH": "/m.db"}):
+            self.assertEqual(td.LocalHistoryDaily().path, "/r.db")
+        with mock.patch.dict(os.environ, {"MDE_DB_PATH": "/m.db"}):
+            os.environ.pop("RESEARCH_DAILY_DB_PATH", None)
+            self.assertEqual(td.LocalHistoryDaily().path, "/m.db")
+        self.assertEqual(td.LocalHistoryDaily("/x.db").path, "/x.db")
+
+
 class Economics(unittest.TestCase):
     def test_owner_gets_base_tier_without_confirmation(self):
         from economics import GEMINI, Venue

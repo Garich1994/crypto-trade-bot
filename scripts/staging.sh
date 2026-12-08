@@ -24,6 +24,9 @@ SD="${CP_STAGING_DIR:-$HOME/cp-staging}"
 P=cpstaging
 RES="$SD/results"
 MIN_MEM_MB=1024; MIN_DISK_MB=3072; MAX_LOAD="1.50"
+# Пакет дневных свечей для торговой команды (scripts/export_research_daily.py): production-копия или загруженный файл
+RESEARCH_SEED="${CP_RESEARCH_DB:-$PROD/data/research_daily.db}"
+[ -f "$RESEARCH_SEED" ] || RESEARCH_SEED="$HOME/cp-upload/research_daily.db"
 mkdir -p "$RES"
 
 say() { echo "$*"; }
@@ -73,6 +76,13 @@ write_env() {  # только несекретные ключи production + т�
     echo "MINIAPP_HOST=127.0.0.1"
     echo "MINIAPP_PORT=8080"
     echo "RATE_LIMIT_SCALE=10"
+    # Целевая конфигурация корпорации (Phase 08): панель владельца и автопилот в виртуальном режиме.
+    # STAGING_CORP=0 — проверить версию без корпорации (как до Phase 08).
+    if [ "${STAGING_CORP:-1}" = "1" ]; then
+      echo "CORP_API_ENABLED=1"
+      echo "CORP_OWNER_AUTOPILOT=1"
+      [ -f "$RESEARCH_SEED" ] && echo "RESEARCH_DAILY_DB_PATH=/app/data/research_daily.db"
+    fi
   } >> "$f"
   grep -q '^BROKER_MODE=live' "$f" && die "в настройках production BROKER_MODE=live — staging не запускается"
   ok "staging.env: $(wc -l < "$f") ключей (несекретные из production по белому списку + тестовые)"
@@ -113,8 +123,8 @@ cmd_up() {
   TAG="${SHA:0:12}"
   say "— Порог ресурсов"; gate
   say "— Код коммита ${TAG}"
-  git -C "$PROD" fetch -q origin "+refs/heads/phase-03-market-data-engine:refs/remotes/origin/phase-03-market-data-engine" \
-    || die "git fetch не удался"
+  # все ветки origin (в т.ч. рабочая ветка PR): staging проверяет точный коммит до его попадания в main
+  git -C "$PROD" fetch -q origin "+refs/heads/*:refs/remotes/origin/*" || die "git fetch не удался"
   git -C "$PROD" cat-file -e "$SHA^{commit}" 2>/dev/null || die "коммит $TAG не найден"
   rm -rf "$SD/src" && mkdir -p "$SD/src"
   git -C "$PROD" archive "$SHA" | tar -x -C "$SD/src" || die "не удалось распаковать код"
@@ -133,6 +143,11 @@ cmd_up() {
   docker run --rm --network none -v "${P}_data:/app/data" -v "$seed:/seed.db:ro" "cpstaging-app:$TAG" \
     sh -c 'cp /seed.db /app/data/journal.db && chmod 600 /app/data/journal.db' || die "копия не помещена в том staging"
   ok "копия базы помещена в том ${P}_data ($(stat -c %s "$seed") байт)"
+  if [ "${STAGING_CORP:-1}" = "1" ] && [ -f "$RESEARCH_SEED" ]; then
+    docker run --rm --network none -v "${P}_data:/app/data" -v "$RESEARCH_SEED:/research.db:ro" "cpstaging-app:$TAG" \
+      sh -c 'cp /research.db /app/data/research_daily.db' || die "исследовательская история не помещена в том staging"
+    ok "исследовательская история (дневные свечи) помещена в том ($(stat -c %s "$RESEARCH_SEED") байт)"
+  fi
   say "— Запуск"
   dc up -d >/dev/null 2>&1 || die "docker compose up не удался"
   wait_healthy && ok "staging healthy" || { dc logs --tail 40 app; die "staging не стал healthy"; }

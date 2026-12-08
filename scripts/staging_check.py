@@ -110,6 +110,99 @@ def numbers_under_price_keys(obj, path="") -> list[str]:
     return out
 
 
+AUTOPILOT_JOBS = {"market_review", "trading_research", "paper_exits", "news_scan", "director_review",
+                  "global_markets", "onchain_review"}
+
+
+def check_corporation(non_owner_uids: list[int]) -> None:
+    """Глобальный центр, 3D-финансы, реестр, автопилот, базы корпорации. Входы владельца — в КОПИИ базы."""
+    if os.environ.get("CORP_API_ENABLED") != "1":
+        report("WARN", "Корпорация владельца выключена (CORP_API_ENABLED≠1) — проверки корпорации пропущены")
+        return
+    owners = [int(x) for x in os.environ.get("OWNER_TELEGRAM_IDS", "").replace(" ", "").split(",") if x.isdigit()]
+    if not owners:
+        report("FAIL", "OWNER_TELEGRAM_IDS не задан — корпорация без владельца")
+        return
+    try:
+        own = login(owners[0])
+    except Exception as exc:  # noqa: BLE001
+        report("FAIL", "Вход владельца", str(exc)[:120])
+        return
+    for path in ("/api/owner/global", "/api/3d/finance", "/api/owner/intel"):
+        st, _ = http("GET", path)
+        report("OK" if st == 401 else "FAIL", "Без входа закрыто", f"{path}: {st}")
+    other = non_owner_uids[0] if non_owner_uids else 777000001        # в копии; не владелец
+    try:
+        oth = login(other)
+        for path in ("/api/owner/global", "/api/3d/finance"):
+            st, _ = http("GET", path, headers=oth)
+            report("OK" if st == 403 else "FAIL", "Не владельцу закрыто", f"{path}: {st}")
+        http("POST", "/api/auth/logout", headers={**oth, **W}, body={})
+    except Exception as exc:  # noqa: BLE001
+        report("FAIL", "Вход не владельца", str(exc)[:120])
+
+    st, g = http("GET", "/api/owner/global", headers=own, timeout=60)
+    keys = sorted(g) if isinstance(g, dict) else []
+    need = {"markets", "intermarket", "corporation", "workflows", "onchain", "arbitrage"}
+    report("OK" if st == 200 and need <= set(keys) else "FAIL", "Глобальный центр /api/owner/global",
+           f"{st}; блоков {len(keys)}" + ("" if need <= set(keys) else f"; нет {sorted(need - set(keys))}"))
+    st, f3 = http("GET", "/api/3d/finance", headers=own)
+    leaks = numbers_under_price_keys(f3) + [k for k in ("entry_price", "exit_price", "bids", "asks", "quotes")
+                                            if isinstance(f3, (dict, list)) and f"\"{k}\"" in json.dumps(f3)]
+    report("OK" if st == 200 and isinstance(f3, dict) and f3.get("contract") == "cp-3d-finance/1" and not leaks
+           else "FAIL", "3D-финансы: только чтение, без рыночных данных", f"{st}" + (f"; утечка {leaks[:3]}" if leaks else ""))
+    st, _ = http("POST", "/api/3d/finance", headers={**own, **W}, body={})
+    report("OK" if st == 405 else "FAIL", "3D-финансы: запись запрещена", f"POST {st}")
+    for page in ("/owner/global", "/owner/intel", "/owner/command"):
+        st, body = http("GET", page, headers=own)
+        report("OK" if st == 200 else "FAIL", f"Страница {page}", f"{st}")
+
+    st, ag = http("GET", "/api/agents", headers=own)
+    rows = (ag or {}).get("agents", []) if isinstance(ag, dict) else []
+    report("OK" if st == 200 and len(rows) >= 37 else "FAIL", "Реестр сотрудников",
+           f"{st}; записей {len(rows)}, включено {sum(1 for r in rows if r.get('enabled'))}")
+    st, ov = http("GET", "/api/corp/overview", headers=own, timeout=60)
+    sch = (ov or {}).get("scheduler", {}) if isinstance(ov, dict) else {}
+    if os.environ.get("CORP_OWNER_AUTOPILOT") == "1":
+        got = set(sch.get("autopilot_jobs") or [])
+        report("OK" if got == AUTOPILOT_JOBS else "FAIL", "Автопилот: все 7 заданий в расписании",
+               f"{len(got)}: {', '.join(sorted(got))}")
+        for j in sorted(sch.get("jobs") or [], key=lambda r: r.get("name", "")):
+            if j.get("name") not in AUTOPILOT_JOBS:
+                continue
+            ls = j.get("last_status")
+            report("OK" if ls == "succeeded" else ("WARN" if ls in (None, "running") else "FAIL"),
+                   f"Задание {j['name']}", f"статус {ls or 'ещё не запускалось'}, за сутки {j.get('runs_today')}"
+                   + (f"; ошибка: {str(j.get('last_error'))[:100]}" if j.get("last_error") else ""))
+    else:
+        report("WARN", "Автопилот выключен (CORP_OWNER_AUTOPILOT≠1)")
+    http("POST", "/api/auth/logout", headers={**own, **W}, body={})
+
+    corp_dir = os.environ.get("CORP_DATA_DIR") or os.path.join("data", "corp")
+    dbs = sorted(f for f in os.listdir(corp_dir) if f.endswith(".db")) if os.path.isdir(corp_dir) else []
+    bad = []
+    for f in dbs:
+        c = sqlite3.connect(f"file:{os.path.join(corp_dir, f)}?mode=ro", uri=True)
+        try:
+            if c.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+                bad.append(f)
+        finally:
+            c.close()
+    report("OK" if dbs and not bad else "FAIL", "Базы корпорации: целостность",
+           f"{len(dbs)}: {', '.join(dbs)}" + (f"; повреждены {bad}" if bad else ""))
+    rp = os.environ.get("RESEARCH_DAILY_DB_PATH")
+    if rp:
+        try:
+            c = sqlite3.connect(f"file:{rp}?mode=ro", uri=True)
+            n = c.execute("SELECT COUNT(*) FROM candles").fetchone()[0]
+            c.close()
+            report("OK" if n else "FAIL", "Исследовательская история (дневные свечи)", f"{n} свечей")
+        except Exception as exc:  # noqa: BLE001
+            report("FAIL", "Исследовательская история", str(exc)[:120])
+    else:
+        report("WARN", "RESEARCH_DAILY_DB_PATH не задан — торговая команда без дневной истории")
+
+
 def main() -> int:
     for s in (sys.stdout, sys.stderr):
         try:
@@ -220,6 +313,9 @@ def main() -> int:
         report("OK", "Диагностика оператора через публичное зеркало", f"{n} свечей (пользователям не показываются)")
     except Exception as exc:  # noqa: BLE001
         report("WARN", "Диагностика оператора через публичное зеркало", str(exc)[:120])
+
+    # 8. Корпорация владельца (только при CORP_API_ENABLED=1)
+    check_corporation([u for u in tokens if str(u) not in os.environ.get("OWNER_TELEGRAM_IDS", "").split(",")])
 
     # 6. Telegram
     try:

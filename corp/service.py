@@ -66,7 +66,13 @@ class CorpService:
                 pass
 
     def status(self) -> dict:
-        return {"enabled": enabled_by_env(), "jobs": self.rt.scheduler.state(),
-                "note": "фоновый запуск только при CORP_SCHEDULER_ENABLED=1; в production не включён без "
-                        "разрешения владельца" if not enabled_by_env() else "фоновый запуск включён",
+        autopilot = sorted(self.functions)
+        if autopilot:
+            note = "работает автопилот владельца (CORP_OWNER_AUTOPILOT=1): задания по расписанию в процессе сервера"
+        elif enabled_by_env():
+            note = "фоновый запуск включён"
+        else:
+            note = "фоновый запуск только при CORP_SCHEDULER_ENABLED=1 или CORP_OWNER_AUTOPILOT=1"
+        return {"enabled": enabled_by_env() or bool(autopilot), "autopilot_jobs": autopilot,
+                "jobs": self.rt.scheduler.state(), "note": note,
                 "now": datetime.fromtimestamp(self.rt.clock(), tz=timezone.utc).isoformat()}

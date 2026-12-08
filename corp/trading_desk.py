@@ -79,7 +79,10 @@ class LocalHistoryDaily:
     source = "binance"
 
     def __init__(self, path: str | None = None):
-        self.path = path or os.environ.get("MDE_DB_PATH") or str(ROOT / "data" / "market_data.db")
+        # RESEARCH_DAILY_DB_PATH — отдельный пакет дневных свечей на сервере (scripts/export_research_daily.py),
+        # чтобы не смешивать его с рабочим хранилищем MDE (MDE_DB_PATH).
+        self.path = (path or os.environ.get("RESEARCH_DAILY_DB_PATH") or os.environ.get("MDE_DB_PATH")
+                     or str(ROOT / "data" / "market_data.db"))
 
     def available(self) -> bool:
         return Path(self.path).exists() and source_policy.allowed("binance", "research")
