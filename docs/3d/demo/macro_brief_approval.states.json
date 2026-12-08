@@ -1,0 +1,174 @@
+[
+ {
+  "agents": {
+   "ai_management.ai_coordinator": {
+    "operational_state": "idle",
+    "visual_state": "at_desk_idle"
+   },
+   "ai_management.ai_director": {
+    "operational_state": "planned",
+    "visual_state": "not_hired"
+   },
+   "data_center.bls_collector": {
+    "operational_state": "idle",
+    "visual_state": "at_desk_idle"
+   },
+   "data_center.ecb_collector": {
+    "operational_state": "unavailable",
+    "visual_state": "not_hired"
+   },
+   "data_center.eurostat_collector": {
+    "operational_state": "idle",
+    "visual_state": "at_desk_idle"
+   },
+   "data_center.fed_calendar": {
+    "operational_state": "idle",
+    "visual_state": "at_desk_idle"
+   },
+   "data_center.nyfed_collector": {
+    "operational_state": "idle",
+    "visual_state": "at_desk_idle"
+   },
+   "intelligence.macro_analyst": {
+    "operational_state": "idle",
+    "visual_state": "at_desk_idle"
+   },
+   "intelligence.market_intelligence_coordinator": {
+    "operational_state": "idle",
+    "visual_state": "at_desk_idle"
+   },
+   "intelligence.market_intelligence_director": {
+    "operational_state": "unavailable",
+    "visual_state": "not_hired"
+   },
+   "intelligence.news_analyst": {
+    "operational_state": "unavailable",
+    "visual_state": "not_hired"
+   },
+   "intelligence.onchain_analyst": {
+    "operational_state": "planned",
+    "visual_state": "not_hired"
+   },
+   "market_research.strategy_researcher": {
+    "operational_state": "planned",
+    "visual_state": "not_hired"
+   },
+   "operations.event_journal": {
+    "operational_state": "idle",
+    "visual_state": "resting"
+   },
+   "operations.scheduler": {
+    "operational_state": "idle",
+    "visual_state": "resting"
+   },
+   "owner_office.owner_approval": {
+    "operational_state": "awaiting_approval",
+    "visual_state": "visiting_owner_office"
+   },
+   "regulatory.regulatory_monitor": {
+    "operational_state": "idle",
+    "visual_state": "walking_to:ai_management"
+   },
+   "risk.independent_validator": {
+    "operational_state": "idle",
+    "visual_state": "at_desk_idle"
+   },
+   "risk.risk_manager": {
+    "operational_state": "idle",
+    "visual_state": "walking_to:ai_management"
+   },
+   "strategy_lab.backtesting_engine": {
+    "operational_state": "planned",
+    "visual_state": "not_hired"
+   }
+  },
+  "moment": "ожидание подтверждения владельцем (до решения)",
+  "server_seq": 70
+ },
+ {
+  "agents": {
+   "ai_management.ai_coordinator": {
+    "operational_state": "idle",
+    "visual_state": "at_desk_idle"
+   },
+   "ai_management.ai_director": {
+    "operational_state": "planned",
+    "visual_state": "not_hired"
+   },
+   "data_center.bls_collector": {
+    "operational_state": "idle",
+    "visual_state": "at_desk_idle"
+   },
+   "data_center.ecb_collector": {
+    "operational_state": "unavailable",
+    "visual_state": "not_hired"
+   },
+   "data_center.eurostat_collector": {
+    "operational_state": "idle",
+    "visual_state": "at_desk_idle"
+   },
+   "data_center.fed_calendar": {
+    "operational_state": "idle",
+    "visual_state": "at_desk_idle"
+   },
+   "data_center.nyfed_collector": {
+    "operational_state": "idle",
+    "visual_state": "at_desk_idle"
+   },
+   "intelligence.macro_analyst": {
+    "operational_state": "idle",
+    "visual_state": "at_desk_idle"
+   },
+   "intelligence.market_intelligence_coordinator": {
+    "operational_state": "idle",
+    "visual_state": "at_desk_idle"
+   },
+   "intelligence.market_intelligence_director": {
+    "operational_state": "unavailable",
+    "visual_state": "not_hired"
+   },
+   "intelligence.news_analyst": {
+    "operational_state": "unavailable",
+    "visual_state": "not_hired"
+   },
+   "intelligence.onchain_analyst": {
+    "operational_state": "planned",
+    "visual_state": "not_hired"
+   },
+   "market_research.strategy_researcher": {
+    "operational_state": "planned",
+    "visual_state": "not_hired"
+   },
+   "operations.event_journal": {
+    "operational_state": "idle",
+    "visual_state": "resting"
+   },
+   "operations.scheduler": {
+    "operational_state": "idle",
+    "visual_state": "resting"
+   },
+   "owner_office.owner_approval": {
+    "operational_state": "idle",
+    "visual_state": "at_desk_idle"
+   },
+   "regulatory.regulatory_monitor": {
+    "operational_state": "idle",
+    "visual_state": "at_desk_idle"
+   },
+   "risk.independent_validator": {
+    "operational_state": "idle",
+    "visual_state": "at_desk_idle"
+   },
+   "risk.risk_manager": {
+    "operational_state": "idle",
+    "visual_state": "at_desk_idle"
+   },
+   "strategy_lab.backtesting_engine": {
+    "operational_state": "planned",
+    "visual_state": "not_hired"
+   }
+  },
+  "moment": "после завершения workflow",
+  "server_seq": 85
+ }
+]

@@ -1,0 +1,176 @@
+retry: 5000
+
+event: hello
+data: {"protocol": "cp-events/1", "scope": "user", "since": 43, "heartbeat_s": 0.3, "max_stream_s": 30, "ts": "2026-12-08T01:07:11.512Z"}
+
+id: 44
+event: agent_event
+data: {"agent_id": "intelligence.market_intelligence_coordinator", "agent_kind": "algorithmic", "correlation_id": "wf_e30a3196337e49229e920a11a5eb7434", "cost": {"llm_cost_usd": 0.0, "llm_tokens_in": 0, "llm_tokens_out": 0}, "department_id": "intelligence", "error": null, "event_id": "0396ca33-a067-4d80-aa3e-aa51f601625c", "handoff": null, "owner_user_id": 1, "parent_task_id": null, "payload": {"attempt": 1, "name": "mi_coordination"}, "schema_version": 1, "status": "running", "task_id": "tk_9dc86ebdf37a40d4adb982c4a5cbd34e", "ts": "2026-12-07T21:00:00.000Z", "type": "task.started", "visibility": "user", "wf_seq": 44, "workflow_id": "wf_e30a3196337e49229e920a11a5eb7434", "server_seq": 44}
+
+id: 45
+event: agent_event
+data: {"agent_id": "intelligence.market_intelligence_coordinator", "agent_kind": "algorithmic", "correlation_id": "wf_e30a3196337e49229e920a11a5eb7434", "cost": {"llm_cost_usd": 0.0, "llm_tokens_in": 0, "llm_tokens_out": 0}, "department_id": "intelligence", "error": null, "event_id": "4edf10d0-4e6e-434a-8c5f-3e7236565db4", "handoff": {"from_agent_id": "intelligence.macro_analyst", "result_id": "res_tk_a8938bcf0e7c4642bcfeaf40bff3b97c_tk_9dc86ebdf37a40d4adb982c4a5cbd34e"}, "owner_user_id": 1, "parent_task_id": null, "payload": {}, "schema_version": 1, "status": null, "task_id": "tk_9dc86ebdf37a40d4adb982c4a5cbd34e", "ts": "2026-12-07T21:00:00.000Z", "type": "handoff.received", "visibility": "user", "wf_seq": 45, "workflow_id": "wf_e30a3196337e49229e920a11a5eb7434", "server_seq": 45}
+
+id: 46
+event: agent_event
+data: {"agent_id": "intelligence.market_intelligence_coordinator", "agent_kind": "algorithmic", "correlation_id": "wf_e30a3196337e49229e920a11a5eb7434", "cost": {"llm_cost_usd": 0.0, "llm_tokens_in": 0, "llm_tokens_out": 0}, "department_id": "intelligence", "error": null, "event_id": "d5b97d42-4135-492f-a5d8-bfbdf52610b4", "handoff": {"from_agent_id": "intelligence.macro_analyst", "result_hash": "sha256:f0e6cb31f38870245dd82543a55a16c19e5ffba0e93aa3e87ac018dacfb57c5c", "result_id": "res_tk_a8938bcf0e7c4642bcfeaf40bff3b97c_tk_9dc86ebdf37a40d4adb982c4a5cbd34e"}, "owner_user_id": 1, "parent_task_id": null, "payload": {}, "schema_version": 1, "status": null, "task_id": "tk_9dc86ebdf37a40d4adb982c4a5cbd34e", "ts": "2026-12-07T21:00:00.000Z", "type": "handoff.ack", "visibility": "user", "wf_seq": 46, "workflow_id": "wf_e30a3196337e49229e920a11a5eb7434", "server_seq": 46}
+
+id: 47
+event: agent_event
+data: {"agent_id": "intelligence.market_intelligence_coordinator", "agent_kind": "algorithmic", "correlation_id": "wf_e30a3196337e49229e920a11a5eb7434", "cost": {"cpu_ms": 0, "llm_cost_usd": 0.0, "llm_tokens_in": 0, "llm_tokens_out": 0}, "department_id": "intelligence", "error": null, "event_id": "b1cd6128-1f37-4391-8d4a-a0d2a1629629", "handoff": null, "owner_user_id": 1, "parent_task_id": null, "payload": {"name": "mi_coordination"}, "schema_version": 1, "status": "succeeded", "task_id": "tk_9dc86ebdf37a40d4adb982c4a5cbd34e", "ts": "2026-12-07T21:00:00.000Z", "type": "task.succeeded", "visibility": "user", "wf_seq": 47, "workflow_id": "wf_e30a3196337e49229e920a11a5eb7434", "server_seq": 47}
+
+id: 48
+event: agent_event
+data: {"agent_id": "intelligence.market_intelligence_coordinator", "agent_kind": "algorithmic", "correlation_id": "wf_e30a3196337e49229e920a11a5eb7434", "cost": {"llm_cost_usd": 0.0, "llm_tokens_in": 0, "llm_tokens_out": 0}, "department_id": "intelligence", "error": null, "event_id": "d7ea15bb-42db-4290-b5f5-ccec92cd1d60", "handoff": {"result_hash": "sha256:8e675c54caa67d764347aa9f32df0048558f935d7dcdee619e823fe99c354ad1", "result_id": "res_tk_9dc86ebdf37a40d4adb982c4a5cbd34e_tk_fe00d47b687048bdb673132b883d53f3", "to_agent_id": "risk.independent_validator", "to_task_id": "tk_fe00d47b687048bdb673132b883d53f3"}, "owner_user_id": 1, "parent_task_id": null, "payload": {}, "schema_version": 1, "status": null, "task_id": "tk_9dc86ebdf37a40d4adb982c4a5cbd34e", "ts": "2026-12-07T21:00:00.000Z", "type": "handoff.sent", "visibility": "user", "wf_seq": 48, "workflow_id": "wf_e30a3196337e49229e920a11a5eb7434", "server_seq": 48}
+
+id: 49
+event: agent_event
+data: {"agent_id": "risk.independent_validator", "agent_kind": "risk_gate", "correlation_id": "wf_e30a3196337e49229e920a11a5eb7434", "cost": {"llm_cost_usd": 0.0, "llm_tokens_in": 0, "llm_tokens_out": 0}, "department_id": "risk", "error": null, "event_id": "c58db31b-2406-49ca-bc4f-e957b68b81ee", "handoff": null, "owner_user_id": 1, "parent_task_id": null, "payload": {"attempt": 1, "name": "independent_validation"}, "schema_version": 1, "status": "running", "task_id": "tk_fe00d47b687048bdb673132b883d53f3", "ts": "2026-12-07T21:00:00.000Z", "type": "task.started", "visibility": "user", "wf_seq": 49, "workflow_id": "wf_e30a3196337e49229e920a11a5eb7434", "server_seq": 49}
+
+id: 50
+event: agent_event
+data: {"agent_id": "risk.independent_validator", "agent_kind": "risk_gate", "correlation_id": "wf_e30a3196337e49229e920a11a5eb7434", "cost": {"llm_cost_usd": 0.0, "llm_tokens_in": 0, "llm_tokens_out": 0}, "department_id": "risk", "error": null, "event_id": "cc1be89a-32b3-475a-93ff-b40f28c96969", "handoff": {"from_agent_id": "intelligence.market_intelligence_coordinator", "result_id": "res_tk_9dc86ebdf37a40d4adb982c4a5cbd34e_tk_fe00d47b687048bdb673132b883d53f3"}, "owner_user_id": 1, "parent_task_id": null, "payload": {}, "schema_version": 1, "status": null, "task_id": "tk_fe00d47b687048bdb673132b883d53f3", "ts": "2026-12-07T21:00:00.000Z", "type": "handoff.received", "visibility": "user", "wf_seq": 50, "workflow_id": "wf_e30a3196337e49229e920a11a5eb7434", "server_seq": 50}
+
+id: 51
+event: agent_event
+data: {"agent_id": "risk.independent_validator", "agent_kind": "risk_gate", "correlation_id": "wf_e30a3196337e49229e920a11a5eb7434", "cost": {"llm_cost_usd": 0.0, "llm_tokens_in": 0, "llm_tokens_out": 0}, "department_id": "risk", "error": null, "event_id": "3c621967-18f6-48ff-a30e-05078c9c339b", "handoff": {"from_agent_id": "intelligence.market_intelligence_coordinator", "result_hash": "sha256:8e675c54caa67d764347aa9f32df0048558f935d7dcdee619e823fe99c354ad1", "result_id": "res_tk_9dc86ebdf37a40d4adb982c4a5cbd34e_tk_fe00d47b687048bdb673132b883d53f3"}, "owner_user_id": 1, "parent_task_id": null, "payload": {}, "schema_version": 1, "status": null, "task_id": "tk_fe00d47b687048bdb673132b883d53f3", "ts": "2026-12-07T21:00:00.000Z", "type": "handoff.ack", "visibility": "user", "wf_seq": 51, "workflow_id": "wf_e30a3196337e49229e920a11a5eb7434", "server_seq": 51}
+
+id: 52
+event: agent_event
+data: {"agent_id": "risk.independent_validator", "agent_kind": "risk_gate", "correlation_id": "wf_e30a3196337e49229e920a11a5eb7434", "cost": {"llm_cost_usd": 0.0, "llm_tokens_in": 0, "llm_tokens_out": 0}, "department_id": "risk", "error": null, "event_id": "6627b70e-78eb-4e20-a986-a47f32456643", "handoff": {"from_agent_id": "intelligence.macro_analyst", "result_id": "res_tk_a8938bcf0e7c4642bcfeaf40bff3b97c_tk_fe00d47b687048bdb673132b883d53f3"}, "owner_user_id": 1, "parent_task_id": null, "payload": {}, "schema_version": 1, "status": null, "task_id": "tk_fe00d47b687048bdb673132b883d53f3", "ts": "2026-12-07T21:00:00.000Z", "type": "handoff.received", "visibility": "user", "wf_seq": 52, "workflow_id": "wf_e30a3196337e49229e920a11a5eb7434", "server_seq": 52}
+
+id: 53
+event: agent_event
+data: {"agent_id": "risk.independent_validator", "agent_kind": "risk_gate", "correlation_id": "wf_e30a3196337e49229e920a11a5eb7434", "cost": {"llm_cost_usd": 0.0, "llm_tokens_in": 0, "llm_tokens_out": 0}, "department_id": "risk", "error": null, "event_id": "0b7c5fef-d975-4ce3-baf2-4b82c20a3bc8", "handoff": {"from_agent_id": "intelligence.macro_analyst", "result_hash": "sha256:f0e6cb31f38870245dd82543a55a16c19e5ffba0e93aa3e87ac018dacfb57c5c", "result_id": "res_tk_a8938bcf0e7c4642bcfeaf40bff3b97c_tk_fe00d47b687048bdb673132b883d53f3"}, "owner_user_id": 1, "parent_task_id": null, "payload": {}, "schema_version": 1, "status": null, "task_id": "tk_fe00d47b687048bdb673132b883d53f3", "ts": "2026-12-07T21:00:00.000Z", "type": "handoff.ack", "visibility": "user", "wf_seq": 53, "workflow_id": "wf_e30a3196337e49229e920a11a5eb7434", "server_seq": 53}
+
+id: 54
+event: agent_event
+data: {"agent_id": "risk.independent_validator", "agent_kind": "risk_gate", "correlation_id": "wf_e30a3196337e49229e920a11a5eb7434", "cost": {"llm_cost_usd": 0.0, "llm_tokens_in": 0, "llm_tokens_out": 0}, "department_id": "risk", "error": null, "event_id": "1d789fdf-86dd-43b7-b530-48a69ed48ecb", "handoff": {"from_agent_id": "data_center.bls_collector", "result_id": "res_tk_ba279136b6fb4c45830c65f06b3b0601_tk_fe00d47b687048bdb673132b883d53f3"}, "owner_user_id": 1, "parent_task_id": null, "payload": {}, "schema_version": 1, "status": null, "task_id": "tk_fe00d47b687048bdb673132b883d53f3", "ts": "2026-12-07T21:00:00.000Z", "type": "handoff.received", "visibility": "user", "wf_seq": 54, "workflow_id": "wf_e30a3196337e49229e920a11a5eb7434", "server_seq": 54}
+
+id: 55
+event: agent_event
+data: {"agent_id": "risk.independent_validator", "agent_kind": "risk_gate", "correlation_id": "wf_e30a3196337e49229e920a11a5eb7434", "cost": {"llm_cost_usd": 0.0, "llm_tokens_in": 0, "llm_tokens_out": 0}, "department_id": "risk", "error": null, "event_id": "8000e46d-0e28-49de-9e0a-6dfdc22a969d", "handoff": {"from_agent_id": "data_center.bls_collector", "result_hash": "sha256:5784f4c08915f9b9c8ea14fdd165972e1d3904ea304f301eda3d4e173087993d", "result_id": "res_tk_ba279136b6fb4c45830c65f06b3b0601_tk_fe00d47b687048bdb673132b883d53f3"}, "owner_user_id": 1, "parent_task_id": null, "payload": {}, "schema_version": 1, "status": null, "task_id": "tk_fe00d47b687048bdb673132b883d53f3", "ts": "2026-12-07T21:00:00.000Z", "type": "handoff.ack", "visibility": "user", "wf_seq": 55, "workflow_id": "wf_e30a3196337e49229e920a11a5eb7434", "server_seq": 55}
+
+id: 56
+event: agent_event
+data: {"agent_id": "risk.independent_validator", "agent_kind": "risk_gate", "correlation_id": "wf_e30a3196337e49229e920a11a5eb7434", "cost": {"llm_cost_usd": 0.0, "llm_tokens_in": 0, "llm_tokens_out": 0}, "department_id": "risk", "error": null, "event_id": "b10e3afb-dd86-4c7b-b69e-412932795b2e", "handoff": {"from_agent_id": "data_center.nyfed_collector", "result_id": "res_tk_a96da800b4ef4919851ef76ed640aacd_tk_fe00d47b687048bdb673132b883d53f3"}, "owner_user_id": 1, "parent_task_id": null, "payload": {}, "schema_version": 1, "status": null, "task_id": "tk_fe00d47b687048bdb673132b883d53f3", "ts": "2026-12-07T21:00:00.000Z", "type": "handoff.received", "visibility": "user", "wf_seq": 56, "workflow_id": "wf_e30a3196337e49229e920a11a5eb7434", "server_seq": 56}
+
+id: 57
+event: agent_event
+data: {"agent_id": "risk.independent_validator", "agent_kind": "risk_gate", "correlation_id": "wf_e30a3196337e49229e920a11a5eb7434", "cost": {"llm_cost_usd": 0.0, "llm_tokens_in": 0, "llm_tokens_out": 0}, "department_id": "risk", "error": null, "event_id": "ef6da576-43d8-4e28-9a7c-63a98dc965e1", "handoff": {"from_agent_id": "data_center.nyfed_collector", "result_hash": "sha256:3bb94ae29ba80188d206c7cc3425d5ed80f17ee7ef052e4e00a6a730b522860c", "result_id": "res_tk_a96da800b4ef4919851ef76ed640aacd_tk_fe00d47b687048bdb673132b883d53f3"}, "owner_user_id": 1, "parent_task_id": null, "payload": {}, "schema_version": 1, "status": null, "task_id": "tk_fe00d47b687048bdb673132b883d53f3", "ts": "2026-12-07T21:00:00.000Z", "type": "handoff.ack", "visibility": "user", "wf_seq": 57, "workflow_id": "wf_e30a3196337e49229e920a11a5eb7434", "server_seq": 57}
+
+id: 58
+event: agent_event
+data: {"agent_id": "risk.independent_validator", "agent_kind": "risk_gate", "correlation_id": "wf_e30a3196337e49229e920a11a5eb7434", "cost": {"llm_cost_usd": 0.0, "llm_tokens_in": 0, "llm_tokens_out": 0}, "department_id": "risk", "error": null, "event_id": "a2bc34fc-e291-4a96-a837-298f9eb43b5e", "handoff": {"from_agent_id": "data_center.fed_calendar", "result_id": "res_tk_6979a7307dd24d79a69ff08fbfb5b9f3_tk_fe00d47b687048bdb673132b883d53f3"}, "owner_user_id": 1, "parent_task_id": null, "payload": {}, "schema_version": 1, "status": null, "task_id": "tk_fe00d47b687048bdb673132b883d53f3", "ts": "2026-12-07T21:00:00.000Z", "type": "handoff.received", "visibility": "user", "wf_seq": 58, "workflow_id": "wf_e30a3196337e49229e920a11a5eb7434", "server_seq": 58}
+
+id: 59
+event: agent_event
+data: {"agent_id": "risk.independent_validator", "agent_kind": "risk_gate", "correlation_id": "wf_e30a3196337e49229e920a11a5eb7434", "cost": {"llm_cost_usd": 0.0, "llm_tokens_in": 0, "llm_tokens_out": 0}, "department_id": "risk", "error": null, "event_id": "5e1ec37e-d504-4d56-b670-967f20336df9", "handoff": {"from_agent_id": "data_center.fed_calendar", "result_hash": "sha256:51cd077309f333405a5b9248042142733cd209ed3bb89797abe51c987d825153", "result_id": "res_tk_6979a7307dd24d79a69ff08fbfb5b9f3_tk_fe00d47b687048bdb673132b883d53f3"}, "owner_user_id": 1, "parent_task_id": null, "payload": {}, "schema_version": 1, "status": null, "task_id": "tk_fe00d47b687048bdb673132b883d53f3", "ts": "2026-12-07T21:00:00.000Z", "type": "handoff.ack", "visibility": "user", "wf_seq": 59, "workflow_id": "wf_e30a3196337e49229e920a11a5eb7434", "server_seq": 59}
+
+id: 60
+event: agent_event
+data: {"agent_id": "risk.independent_validator", "agent_kind": "risk_gate", "correlation_id": "wf_e30a3196337e49229e920a11a5eb7434", "cost": {"llm_cost_usd": 0.0, "llm_tokens_in": 0, "llm_tokens_out": 0}, "department_id": "risk", "error": null, "event_id": "32c805fb-52ec-45ec-8dcb-4513481ffd01", "handoff": {"from_agent_id": "data_center.eurostat_collector", "result_id": "res_tk_10e0917ac6a742368ab1c37ad6c48958_tk_fe00d47b687048bdb673132b883d53f3"}, "owner_user_id": 1, "parent_task_id": null, "payload": {}, "schema_version": 1, "status": null, "task_id": "tk_fe00d47b687048bdb673132b883d53f3", "ts": "2026-12-07T21:00:00.000Z", "type": "handoff.received", "visibility": "user", "wf_seq": 60, "workflow_id": "wf_e30a3196337e49229e920a11a5eb7434", "server_seq": 60}
+
+id: 61
+event: agent_event
+data: {"agent_id": "risk.independent_validator", "agent_kind": "risk_gate", "correlation_id": "wf_e30a3196337e49229e920a11a5eb7434", "cost": {"llm_cost_usd": 0.0, "llm_tokens_in": 0, "llm_tokens_out": 0}, "department_id": "risk", "error": null, "event_id": "3b1a2ac5-5306-4d92-b1bc-e7c214ff91a0", "handoff": {"from_agent_id": "data_center.eurostat_collector", "result_hash": "sha256:eec72822c2379db5c4f2632f208786323af0a5d396f8b120d210107be9c44491", "result_id": "res_tk_10e0917ac6a742368ab1c37ad6c48958_tk_fe00d47b687048bdb673132b883d53f3"}, "owner_user_id": 1, "parent_task_id": null, "payload": {}, "schema_version": 1, "status": null, "task_id": "tk_fe00d47b687048bdb673132b883d53f3", "ts": "2026-12-07T21:00:00.000Z", "type": "handoff.ack", "visibility": "user", "wf_seq": 61, "workflow_id": "wf_e30a3196337e49229e920a11a5eb7434", "server_seq": 61}
+
+id: 62
+event: agent_event
+data: {"agent_id": "risk.independent_validator", "agent_kind": "risk_gate", "correlation_id": "wf_e30a3196337e49229e920a11a5eb7434", "cost": {"cpu_ms": 0, "llm_cost_usd": 0.0, "llm_tokens_in": 0, "llm_tokens_out": 0}, "department_id": "risk", "error": null, "event_id": "a614d587-44eb-48a9-a75d-dec37165e93d", "handoff": null, "owner_user_id": 1, "parent_task_id": null, "payload": {"name": "independent_validation"}, "schema_version": 1, "status": "succeeded", "task_id": "tk_fe00d47b687048bdb673132b883d53f3", "ts": "2026-12-07T21:00:00.000Z", "type": "task.succeeded", "visibility": "user", "wf_seq": 62, "workflow_id": "wf_e30a3196337e49229e920a11a5eb7434", "server_seq": 62}
+
+id: 63
+event: agent_event
+data: {"agent_id": "risk.independent_validator", "agent_kind": "risk_gate", "correlation_id": "wf_e30a3196337e49229e920a11a5eb7434", "cost": {"llm_cost_usd": 0.0, "llm_tokens_in": 0, "llm_tokens_out": 0}, "department_id": "risk", "error": null, "event_id": "f8a6c607-6f42-45c3-a5bc-a62e3a3aca24", "handoff": {"result_hash": "sha256:cae3af297bd64ad25c0ef14f2f0ac091f39366ca18f6a4dd694cdbcc2b1fef0f", "result_id": "res_tk_fe00d47b687048bdb673132b883d53f3_tk_8781406514fb429f84e772b06a4c58ee", "to_agent_id": "risk.risk_manager", "to_task_id": "tk_8781406514fb429f84e772b06a4c58ee"}, "owner_user_id": 1, "parent_task_id": null, "payload": {}, "schema_version": 1, "status": null, "task_id": "tk_fe00d47b687048bdb673132b883d53f3", "ts": "2026-12-07T21:00:00.000Z", "type": "handoff.sent", "visibility": "user", "wf_seq": 63, "workflow_id": "wf_e30a3196337e49229e920a11a5eb7434", "server_seq": 63}
+
+id: 64
+event: agent_event
+data: {"agent_id": "risk.risk_manager", "agent_kind": "risk_gate", "correlation_id": "wf_e30a3196337e49229e920a11a5eb7434", "cost": {"llm_cost_usd": 0.0, "llm_tokens_in": 0, "llm_tokens_out": 0}, "department_id": "risk", "error": null, "event_id": "00a1f4da-0c48-4b5a-bf9e-4c33074a93f9", "handoff": null, "owner_user_id": 1, "parent_task_id": null, "payload": {"attempt": 1, "name": "risk_review"}, "schema_version": 1, "status": "running", "task_id": "tk_8781406514fb429f84e772b06a4c58ee", "ts": "2026-12-07T21:00:00.000Z", "type": "task.started", "visibility": "user", "wf_seq": 64, "workflow_id": "wf_e30a3196337e49229e920a11a5eb7434", "server_seq": 64}
+
+id: 65
+event: agent_event
+data: {"agent_id": "risk.risk_manager", "agent_kind": "risk_gate", "correlation_id": "wf_e30a3196337e49229e920a11a5eb7434", "cost": {"llm_cost_usd": 0.0, "llm_tokens_in": 0, "llm_tokens_out": 0}, "department_id": "risk", "error": null, "event_id": "fe2e2cc9-121d-4145-8dc8-23e9461aaa76", "handoff": {"from_agent_id": "risk.independent_validator", "result_id": "res_tk_fe00d47b687048bdb673132b883d53f3_tk_8781406514fb429f84e772b06a4c58ee"}, "owner_user_id": 1, "parent_task_id": null, "payload": {}, "schema_version": 1, "status": null, "task_id": "tk_8781406514fb429f84e772b06a4c58ee", "ts": "2026-12-07T21:00:00.000Z", "type": "handoff.received", "visibility": "user", "wf_seq": 65, "workflow_id": "wf_e30a3196337e49229e920a11a5eb7434", "server_seq": 65}
+
+id: 66
+event: agent_event
+data: {"agent_id": "risk.risk_manager", "agent_kind": "risk_gate", "correlation_id": "wf_e30a3196337e49229e920a11a5eb7434", "cost": {"llm_cost_usd": 0.0, "llm_tokens_in": 0, "llm_tokens_out": 0}, "department_id": "risk", "error": null, "event_id": "e5c9b377-a3b4-45d1-ba90-613fc089857e", "handoff": {"from_agent_id": "risk.independent_validator", "result_hash": "sha256:cae3af297bd64ad25c0ef14f2f0ac091f39366ca18f6a4dd694cdbcc2b1fef0f", "result_id": "res_tk_fe00d47b687048bdb673132b883d53f3_tk_8781406514fb429f84e772b06a4c58ee"}, "owner_user_id": 1, "parent_task_id": null, "payload": {}, "schema_version": 1, "status": null, "task_id": "tk_8781406514fb429f84e772b06a4c58ee", "ts": "2026-12-07T21:00:00.000Z", "type": "handoff.ack", "visibility": "user", "wf_seq": 66, "workflow_id": "wf_e30a3196337e49229e920a11a5eb7434", "server_seq": 66}
+
+id: 67
+event: agent_event
+data: {"agent_id": "risk.risk_manager", "agent_kind": "risk_gate", "correlation_id": "wf_e30a3196337e49229e920a11a5eb7434", "cost": {"cpu_ms": 0, "llm_cost_usd": 0.0, "llm_tokens_in": 0, "llm_tokens_out": 0}, "department_id": "risk", "error": null, "event_id": "5d24daf6-cf64-4c60-8c79-095137add5f8", "handoff": null, "owner_user_id": 1, "parent_task_id": null, "payload": {"name": "risk_review"}, "schema_version": 1, "status": "succeeded", "task_id": "tk_8781406514fb429f84e772b06a4c58ee", "ts": "2026-12-07T21:00:00.000Z", "type": "task.succeeded", "visibility": "user", "wf_seq": 67, "workflow_id": "wf_e30a3196337e49229e920a11a5eb7434", "server_seq": 67}
+
+id: 68
+event: agent_event
+data: {"agent_id": "risk.risk_manager", "agent_kind": "risk_gate", "correlation_id": "wf_e30a3196337e49229e920a11a5eb7434", "cost": {"llm_cost_usd": 0.0, "llm_tokens_in": 0, "llm_tokens_out": 0}, "department_id": "risk", "error": null, "event_id": "d163287c-cdf2-4a34-a84c-9952bd2f7480", "handoff": {"result_hash": "sha256:df35b13535a6f757bfed2cb718f6bd17a2657ae23a74def156dc4d9b4dbb8014", "result_id": "res_tk_8781406514fb429f84e772b06a4c58ee_tk_e32b077f934a4ef7aa2b70a029763204", "to_agent_id": "owner_office.owner_approval", "to_task_id": "tk_e32b077f934a4ef7aa2b70a029763204"}, "owner_user_id": 1, "parent_task_id": null, "payload": {}, "schema_version": 1, "status": null, "task_id": "tk_8781406514fb429f84e772b06a4c58ee", "ts": "2026-12-07T21:00:00.000Z", "type": "handoff.sent", "visibility": "user", "wf_seq": 68, "workflow_id": "wf_e30a3196337e49229e920a11a5eb7434", "server_seq": 68}
+
+id: 69
+event: agent_event
+data: {"agent_id": "risk.risk_manager", "agent_kind": "risk_gate", "correlation_id": "wf_e30a3196337e49229e920a11a5eb7434", "cost": {"llm_cost_usd": 0.0, "llm_tokens_in": 0, "llm_tokens_out": 0}, "department_id": "risk", "error": null, "event_id": "f5a9130f-beca-402b-94d2-07bd2c6deddf", "handoff": {"result_hash": "sha256:df35b13535a6f757bfed2cb718f6bd17a2657ae23a74def156dc4d9b4dbb8014", "result_id": "res_tk_8781406514fb429f84e772b06a4c58ee_tk_efe10980c77e443dac2bf9e80f1d4a10", "to_agent_id": "ai_management.ai_coordinator", "to_task_id": "tk_efe10980c77e443dac2bf9e80f1d4a10"}, "owner_user_id": 1, "parent_task_id": null, "payload": {}, "schema_version": 1, "status": null, "task_id": "tk_8781406514fb429f84e772b06a4c58ee", "ts": "2026-12-07T21:00:00.000Z", "type": "handoff.sent", "visibility": "user", "wf_seq": 69, "workflow_id": "wf_e30a3196337e49229e920a11a5eb7434", "server_seq": 69}
+
+id: 70
+event: agent_event
+data: {"agent_id": "owner_office.owner_approval", "agent_kind": "human_approval", "correlation_id": "wf_e30a3196337e49229e920a11a5eb7434", "cost": {"llm_cost_usd": 0.0, "llm_tokens_in": 0, "llm_tokens_out": 0}, "department_id": "owner_office", "error": null, "event_id": "7a142237-8dd4-408e-b75b-5f9cdf079f82", "handoff": null, "owner_user_id": 1, "parent_task_id": null, "payload": {"name": "owner_approval"}, "schema_version": 1, "status": "awaiting_approval", "task_id": "tk_e32b077f934a4ef7aa2b70a029763204", "ts": "2026-12-07T21:00:00.000Z", "type": "task.awaiting_approval", "visibility": "user", "wf_seq": 70, "workflow_id": "wf_e30a3196337e49229e920a11a5eb7434", "server_seq": 70}
+
+id: 71
+event: agent_event
+data: {"agent_id": "owner_office.owner_approval", "agent_kind": "human_approval", "correlation_id": "wf_e30a3196337e49229e920a11a5eb7434", "cost": {"llm_cost_usd": 0.0, "llm_tokens_in": 0, "llm_tokens_out": 0}, "department_id": "owner_office", "error": null, "event_id": "b7519b24-cd18-4327-86e4-9cafc62ca8b0", "handoff": null, "owner_user_id": 1, "parent_task_id": null, "payload": {"decision": "approved", "name": "owner_approval"}, "schema_version": 1, "status": null, "task_id": "tk_e32b077f934a4ef7aa2b70a029763204", "ts": "2026-12-07T21:00:00.000Z", "type": "decision.made", "visibility": "user", "wf_seq": 71, "workflow_id": "wf_e30a3196337e49229e920a11a5eb7434", "server_seq": 71}
+
+id: 72
+event: agent_event
+data: {"agent_id": "owner_office.owner_approval", "agent_kind": "human_approval", "correlation_id": "wf_e30a3196337e49229e920a11a5eb7434", "cost": {"llm_cost_usd": 0.0, "llm_tokens_in": 0, "llm_tokens_out": 0}, "department_id": "owner_office", "error": null, "event_id": "4b4a7e2f-12eb-400b-b91b-5e33d4126cc5", "handoff": null, "owner_user_id": 1, "parent_task_id": null, "payload": {"attempt": 1, "name": "owner_approval"}, "schema_version": 1, "status": "running", "task_id": "tk_e32b077f934a4ef7aa2b70a029763204", "ts": "2026-12-07T21:00:00.000Z", "type": "task.started", "visibility": "user", "wf_seq": 72, "workflow_id": "wf_e30a3196337e49229e920a11a5eb7434", "server_seq": 72}
+
+id: 73
+event: agent_event
+data: {"agent_id": "owner_office.owner_approval", "agent_kind": "human_approval", "correlation_id": "wf_e30a3196337e49229e920a11a5eb7434", "cost": {"llm_cost_usd": 0.0, "llm_tokens_in": 0, "llm_tokens_out": 0}, "department_id": "owner_office", "error": null, "event_id": "a7b21427-76e1-476b-ba9c-e14785640468", "handoff": {"from_agent_id": "risk.risk_manager", "result_id": "res_tk_8781406514fb429f84e772b06a4c58ee_tk_e32b077f934a4ef7aa2b70a029763204"}, "owner_user_id": 1, "parent_task_id": null, "payload": {}, "schema_version": 1, "status": null, "task_id": "tk_e32b077f934a4ef7aa2b70a029763204", "ts": "2026-12-07T21:00:00.000Z", "type": "handoff.received", "visibility": "user", "wf_seq": 73, "workflow_id": "wf_e30a3196337e49229e920a11a5eb7434", "server_seq": 73}
+
+id: 74
+event: agent_event
+data: {"agent_id": "owner_office.owner_approval", "agent_kind": "human_approval", "correlation_id": "wf_e30a3196337e49229e920a11a5eb7434", "cost": {"llm_cost_usd": 0.0, "llm_tokens_in": 0, "llm_tokens_out": 0}, "department_id": "owner_office", "error": null, "event_id": "b10a0f5d-2377-4971-b1ee-82e11277b3a3", "handoff": {"from_agent_id": "risk.risk_manager", "result_hash": "sha256:df35b13535a6f757bfed2cb718f6bd17a2657ae23a74def156dc4d9b4dbb8014", "result_id": "res_tk_8781406514fb429f84e772b06a4c58ee_tk_e32b077f934a4ef7aa2b70a029763204"}, "owner_user_id": 1, "parent_task_id": null, "payload": {}, "schema_version": 1, "status": null, "task_id": "tk_e32b077f934a4ef7aa2b70a029763204", "ts": "2026-12-07T21:00:00.000Z", "type": "handoff.ack", "visibility": "user", "wf_seq": 74, "workflow_id": "wf_e30a3196337e49229e920a11a5eb7434", "server_seq": 74}
+
+id: 75
+event: agent_event
+data: {"agent_id": "owner_office.owner_approval", "agent_kind": "human_approval", "correlation_id": "wf_e30a3196337e49229e920a11a5eb7434", "cost": {"cpu_ms": 0, "llm_cost_usd": 0.0, "llm_tokens_in": 0, "llm_tokens_out": 0}, "department_id": "owner_office", "error": null, "event_id": "7c71e844-0beb-40ec-ae66-4f55efd601f2", "handoff": null, "owner_user_id": 1, "parent_task_id": null, "payload": {"name": "owner_approval"}, "schema_version": 1, "status": "succeeded", "task_id": "tk_e32b077f934a4ef7aa2b70a029763204", "ts": "2026-12-07T21:00:00.000Z", "type": "task.succeeded", "visibility": "user", "wf_seq": 75, "workflow_id": "wf_e30a3196337e49229e920a11a5eb7434", "server_seq": 75}
+
+id: 76
+event: agent_event
+data: {"agent_id": "owner_office.owner_approval", "agent_kind": "human_approval", "correlation_id": "wf_e30a3196337e49229e920a11a5eb7434", "cost": {"llm_cost_usd": 0.0, "llm_tokens_in": 0, "llm_tokens_out": 0}, "department_id": "owner_office", "error": null, "event_id": "040be642-1181-43a9-801f-43edbbd5ff73", "handoff": {"result_hash": "sha256:b0b7a4c27839523249f26597091edfbd5a02c9f029e729f2ce0c9a8dd020f8c7", "result_id": "res_tk_e32b077f934a4ef7aa2b70a029763204_tk_efe10980c77e443dac2bf9e80f1d4a10", "to_agent_id": "ai_management.ai_coordinator", "to_task_id": "tk_efe10980c77e443dac2bf9e80f1d4a10"}, "owner_user_id": 1, "parent_task_id": null, "payload": {}, "schema_version": 1, "status": null, "task_id": "tk_e32b077f934a4ef7aa2b70a029763204", "ts": "2026-12-07T21:00:00.000Z", "type": "handoff.sent", "visibility": "user", "wf_seq": 76, "workflow_id": "wf_e30a3196337e49229e920a11a5eb7434", "server_seq": 76}
+
+id: 77
+event: agent_event
+data: {"agent_id": "ai_management.ai_coordinator", "agent_kind": "coordinator", "correlation_id": "wf_e30a3196337e49229e920a11a5eb7434", "cost": {"llm_cost_usd": 0.0, "llm_tokens_in": 0, "llm_tokens_out": 0}, "department_id": "ai_management", "error": null, "event_id": "e78ae91d-7f0a-4597-ab36-54d7ed63873c", "handoff": null, "owner_user_id": 1, "parent_task_id": null, "payload": {"attempt": 1, "name": "owner_report"}, "schema_version": 1, "status": "running", "task_id": "tk_efe10980c77e443dac2bf9e80f1d4a10", "ts": "2026-12-07T21:00:00.000Z", "type": "task.started", "visibility": "user", "wf_seq": 77, "workflow_id": "wf_e30a3196337e49229e920a11a5eb7434", "server_seq": 77}
+
+id: 78
+event: agent_event
+data: {"agent_id": "ai_management.ai_coordinator", "agent_kind": "coordinator", "correlation_id": "wf_e30a3196337e49229e920a11a5eb7434", "cost": {"llm_cost_usd": 0.0, "llm_tokens_in": 0, "llm_tokens_out": 0}, "department_id": "ai_management", "error": null, "event_id": "b01f0d12-ebc5-47b5-b485-8285b7324e14", "handoff": {"from_agent_id": "owner_office.owner_approval", "result_id": "res_tk_e32b077f934a4ef7aa2b70a029763204_tk_efe10980c77e443dac2bf9e80f1d4a10"}, "owner_user_id": 1, "parent_task_id": null, "payload": {}, "schema_version": 1, "status": null, "task_id": "tk_efe10980c77e443dac2bf9e80f1d4a10", "ts": "2026-12-07T21:00:00.000Z", "type": "handoff.received", "visibility": "user", "wf_seq": 78, "workflow_id": "wf_e30a3196337e49229e920a11a5eb7434", "server_seq": 78}
+
+id: 79
+event: agent_event
+data: {"agent_id": "ai_management.ai_coordinator", "agent_kind": "coordinator", "correlation_id": "wf_e30a3196337e49229e920a11a5eb7434", "cost": {"llm_cost_usd": 0.0, "llm_tokens_in": 0, "llm_tokens_out": 0}, "department_id": "ai_management", "error": null, "event_id": "720d1598-9b1d-44a6-8dbc-29ed55d85103", "handoff": {"from_agent_id": "owner_office.owner_approval", "result_hash": "sha256:b0b7a4c27839523249f26597091edfbd5a02c9f029e729f2ce0c9a8dd020f8c7", "result_id": "res_tk_e32b077f934a4ef7aa2b70a029763204_tk_efe10980c77e443dac2bf9e80f1d4a10"}, "owner_user_id": 1, "parent_task_id": null, "payload": {}, "schema_version": 1, "status": null, "task_id": "tk_efe10980c77e443dac2bf9e80f1d4a10", "ts": "2026-12-07T21:00:00.000Z", "type": "handoff.ack", "visibility": "user", "wf_seq": 79, "workflow_id": "wf_e30a3196337e49229e920a11a5eb7434", "server_seq": 79}
+
+id: 80
+event: agent_event
+data: {"agent_id": "ai_management.ai_coordinator", "agent_kind": "coordinator", "correlation_id": "wf_e30a3196337e49229e920a11a5eb7434", "cost": {"llm_cost_usd": 0.0, "llm_tokens_in": 0, "llm_tokens_out": 0}, "department_id": "ai_management", "error": null, "event_id": "626c9da8-a5d5-49fb-b196-4dd01acc0765", "handoff": {"from_agent_id": "risk.risk_manager", "result_id": "res_tk_8781406514fb429f84e772b06a4c58ee_tk_efe10980c77e443dac2bf9e80f1d4a10"}, "owner_user_id": 1, "parent_task_id": null, "payload": {}, "schema_version": 1, "status": null, "task_id": "tk_efe10980c77e443dac2bf9e80f1d4a10", "ts": "2026-12-07T21:00:00.000Z", "type": "handoff.received", "visibility": "user", "wf_seq": 80, "workflow_id": "wf_e30a3196337e49229e920a11a5eb7434", "server_seq": 80}
+
+id: 81
+event: agent_event
+data: {"agent_id": "ai_management.ai_coordinator", "agent_kind": "coordinator", "correlation_id": "wf_e30a3196337e49229e920a11a5eb7434", "cost": {"llm_cost_usd": 0.0, "llm_tokens_in": 0, "llm_tokens_out": 0}, "department_id": "ai_management", "error": null, "event_id": "3d60a4a0-6089-4435-b692-67ff93fb7747", "handoff": {"from_agent_id": "risk.risk_manager", "result_hash": "sha256:df35b13535a6f757bfed2cb718f6bd17a2657ae23a74def156dc4d9b4dbb8014", "result_id": "res_tk_8781406514fb429f84e772b06a4c58ee_tk_efe10980c77e443dac2bf9e80f1d4a10"}, "owner_user_id": 1, "parent_task_id": null, "payload": {}, "schema_version": 1, "status": null, "task_id": "tk_efe10980c77e443dac2bf9e80f1d4a10", "ts": "2026-12-07T21:00:00.000Z", "type": "handoff.ack", "visibility": "user", "wf_seq": 81, "workflow_id": "wf_e30a3196337e49229e920a11a5eb7434", "server_seq": 81}
+
+id: 82
+event: agent_event
+data: {"agent_id": "ai_management.ai_coordinator", "agent_kind": "coordinator", "correlation_id": "wf_e30a3196337e49229e920a11a5eb7434", "cost": {"llm_cost_usd": 0.0, "llm_tokens_in": 0, "llm_tokens_out": 0}, "department_id": "ai_management", "error": null, "event_id": "63ecca89-7090-43f0-ae9e-d81627118145", "handoff": {"from_agent_id": "regulatory.regulatory_monitor", "result_id": "res_tk_0151c9cbe7894a3d919115a0b6d203c1_tk_efe10980c77e443dac2bf9e80f1d4a10"}, "owner_user_id": 1, "parent_task_id": null, "payload": {}, "schema_version": 1, "status": null, "task_id": "tk_efe10980c77e443dac2bf9e80f1d4a10", "ts": "2026-12-07T21:00:00.000Z", "type": "handoff.received", "visibility": "user", "wf_seq": 82, "workflow_id": "wf_e30a3196337e49229e920a11a5eb7434", "server_seq": 82}
+
+id: 83
+event: agent_event
+data: {"agent_id": "ai_management.ai_coordinator", "agent_kind": "coordinator", "correlation_id": "wf_e30a3196337e49229e920a11a5eb7434", "cost": {"llm_cost_usd": 0.0, "llm_tokens_in": 0, "llm_tokens_out": 0}, "department_id": "ai_management", "error": null, "event_id": "ed536d68-f16e-4033-86ea-32b448295c75", "handoff": {"from_agent_id": "regulatory.regulatory_monitor", "result_hash": "sha256:64687a532cacec842b49e0c66f2ca96a6b42b7eb9804799115ffdb887ba96e03", "result_id": "res_tk_0151c9cbe7894a3d919115a0b6d203c1_tk_efe10980c77e443dac2bf9e80f1d4a10"}, "owner_user_id": 1, "parent_task_id": null, "payload": {}, "schema_version": 1, "status": null, "task_id": "tk_efe10980c77e443dac2bf9e80f1d4a10", "ts": "2026-12-07T21:00:00.000Z", "type": "handoff.ack", "visibility": "user", "wf_seq": 83, "workflow_id": "wf_e30a3196337e49229e920a11a5eb7434", "server_seq": 83}
+
+id: 84
+event: agent_event
+data: {"agent_id": "ai_management.ai_coordinator", "agent_kind": "coordinator", "correlation_id": "wf_e30a3196337e49229e920a11a5eb7434", "cost": {"cpu_ms": 0, "llm_cost_usd": 0.0, "llm_tokens_in": 0, "llm_tokens_out": 0}, "department_id": "ai_management", "error": null, "event_id": "537b8620-6e67-4b0d-af68-1808b9bcde0b", "handoff": null, "owner_user_id": 1, "parent_task_id": null, "payload": {"name": "owner_report"}, "schema_version": 1, "status": "succeeded", "task_id": "tk_efe10980c77e443dac2bf9e80f1d4a10", "ts": "2026-12-07T21:00:00.000Z", "type": "task.succeeded", "visibility": "user", "wf_seq": 84, "workflow_id": "wf_e30a3196337e49229e920a11a5eb7434", "server_seq": 84}
+
+id: 85
+event: agent_event
+data: {"agent_id": "ai_management.ai_coordinator", "agent_kind": "coordinator", "correlation_id": "wf_e30a3196337e49229e920a11a5eb7434", "cost": {"llm_cost_usd": 0.0, "llm_tokens_in": 0, "llm_tokens_out": 0}, "department_id": "ai_management", "error": null, "event_id": "5b5f67e2-4685-48f4-abe2-6d9c5afba83c", "handoff": null, "owner_user_id": 1, "parent_task_id": null, "payload": {"tasks": {"succeeded": 11}}, "schema_version": 1, "status": "succeeded", "task_id": null, "ts": "2026-12-07T21:00:00.000Z", "type": "workflow.succeeded", "visibility": "user", "wf_seq": 85, "workflow_id": "wf_e30a3196337e49229e920a11a5eb7434", "server_seq": 85}
+
+event: heartbeat
+data: {"server_seq": 85, "cursor": 85, "scope": "user", "ts": "2026-12-08T01:07:11.819Z"}
+
