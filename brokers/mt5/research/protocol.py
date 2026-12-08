@@ -48,8 +48,10 @@ MARKET = "mt5_cfd"
 METHODOLOGY = "mt5-1"
 UNIVERSE = ("EURUSD", "GBPUSD", "USDJPY", "USDCHF", "AUDUSD", "USDCAD", "NZDUSD", "EURJPY", "GBPJPY", "EURGBP",
             "XAUUSD", "XAGUSD", "XPTUSD", "XPDUSD")
-TFS = ("1h", "4h", "1d")
-INTRADAY_TFS = ("15m", "1h")
+#: внутридневные M15/M30 добавлены 2026-12-08 (директива владельца): те же критерии, независимая финальная выборка
+#: каждого таймфрейма; поправка Holm на все гипотезы прогона (больше гипотез — строже порог)
+TFS = ("15m", "30m", "1h", "4h", "1d")
+INTRADAY_TFS = ("15m", "30m", "1h")
 DEV_SHARE = 0.70
 WF_BLOCKS = 5
 MIN_TRADES = st.MIN_TRADES
