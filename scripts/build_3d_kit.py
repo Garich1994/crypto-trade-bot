@@ -181,9 +181,7 @@ def manifest() -> dict:
             if rel == "MANIFEST.json":
                 continue
             with open(p, "rb") as fh:
-                files.append({"path": rel, "sha256": hashlib.sha256(fh.read().replace(b"
-", b"
-")).hexdigest(),
+                files.append({"path": rel, "sha256": hashlib.sha256(fh.read().replace(b"\r\n", b"\n")).hexdigest(),
                               "generated": rel not in _HANDWRITTEN})
     try:
         commit = subprocess.run(["git", "-C", ROOT, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()

@@ -92,9 +92,7 @@ class KitContentTests(unittest.TestCase):
         man = json.loads((KIT / "MANIFEST.json").read_text(encoding="utf-8"))
         self.assertEqual(man["protocol"], "cp-events/1")
         listed = {f["path"]: f["sha256"] for f in man["files"]}
-        actual = {p.relative_to(KIT).as_posix(): hashlib.sha256(p.read_bytes().replace(b"
-", b"
-")).hexdigest()
+        actual = {p.relative_to(KIT).as_posix(): hashlib.sha256(p.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
                   for p in KIT.rglob("*") if p.is_file() and p.name != "MANIFEST.json"}
         self.assertEqual(listed, actual, "MANIFEST.json устарел: python scripts/build_3d_kit.py")
 
