@@ -496,7 +496,13 @@ def finance_3d(rt, owner: int) -> dict:
     levels: dict[str, int] = {}
     for r in rows:
         levels[r["level"]] = levels.get(r["level"], 0) + 1
+    from brokers.summary import contours_summary
+    from brokers.mt5.research import summary as mt5_summary
+    contours = owner_intel._safe(contours_summary)
+    mt5 = owner_intel._safe(lambda: mt5_summary.counts_3d(mt5_summary.load()))
     return {"contract": "cp-3d-finance/1", "virtual_accounts": books,
+            "mt5_research": mt5 if isinstance(mt5, dict) else {"status": "unavailable"},
+            "contours": contours if isinstance(contours, list) else {"status": "unavailable"},
             "lab": (lab or {}).get("summary") if isinstance(lab, dict) else None,
             "staff": {"records": len(rows), "levels": levels, "llm_agents": 0},
             "workflows": [{k: w.get(k) for k in ("kind", "status", "finished_ms")}

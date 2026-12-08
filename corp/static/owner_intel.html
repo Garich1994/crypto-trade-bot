@@ -44,7 +44,7 @@
   </div>
   <nav style="margin-top:8px"><a href="/owner/command">← Command Center</a><a href="#s-q">котировки</a><a
     href="#s-ch">графики</a><a href="#s-rep">отчёт</a><a href="#s-tr">торговая команда</a><a href="#s-ag">агенты</a><a href="#s-paper">виртуальный счёт</a><a
-    href="#s-risk">риски</a><a href="#s-lab">исследования</a><a href="#s-fw">перспективные проверки</a><a
+    href="#s-risk">риски</a><a href="#s-lab">исследования</a><a href="#s-mt5">MT5</a><a href="#s-fw">перспективные проверки</a><a
     href="#s-src">источники</a><a href="#s-rights">права</a></nav>
 
   <h2 id="s-q">Котировки (поток WebSocket Gemini)</h2><div id="quotes"></div>
@@ -65,6 +65,7 @@
   <h2 id="s-paper">Виртуальный счёт (paper trading)</h2><div id="paper"></div>
   <h2 id="s-risk">Риски и лимиты</h2><div id="risk"></div>
   <h2 id="s-lab">Strategy Lab: история исследований и гипотезы</h2><div id="lab"></div>
+  <h2 id="s-mt5">MT5 (демо-счёт): подключение, исследования стратегий, наблюдение</h2><div id="mt5"></div>
   <h2 id="s-fw">Перспективные проверки и сбор 24/7</h2><div id="collector"></div><div id="forward"></div>
   <h2 id="s-src">Источники данных</h2><div id="sources"></div>
   <h2 id="s-rights">Матрица прав использования данных</h2><div id="rights"></div>
@@ -269,6 +270,35 @@ function renderLab(l) {
     table([["гипотеза", (r) => r.hypothesis_id], ["стратегия", (r) => r.strategy + " v" + r.strategy_version],
       ["статус", (r) => pill(r.status)], ["исследование", (r) => r.study_id], ["дата", (r) => ts(r.created_at)]], l.rejected, "нет"));
 }
+const MT5_STATUS = {confirmed_oos: "прошла OOS → наблюдение", not_confirmed: "отклонена на OOS",
+  insufficient_sample: "мало сделок OOS", rejected_in_sample: "отклонена до OOS", oos_reused: "OOS уже использован"};
+function renderMT5(m) {
+  const u = unavailable(m); if (u) return $("#mt5").replaceChildren(u);
+  const c = m.connection || {}, cy = m.demo_cycle || {}, by = m.by_status || {};
+  const pct = (x) => (x == null ? "—" : num(x * 100, 2) + "%");
+  const r3 = (x) => (x == null ? "—" : num(x, 3));
+  const prof = (r, k) => { const p = (r.profiles || {})[k]; return p ? `${usd(p.net_profit)} (${pct(p.roi)}), ${p.trades}/${p.offered}` : "—"; };
+  $("#mt5").replaceChildren(
+    el("div", {class: "note"}, m.note || ""),
+    el("div", {class: "grid"}, card("подключение", c.status || "—", c.detail || ""),
+      card("демо-цикл", cy.mode || cy.status || "—", "внешние демо-ордера: нет"),
+      card("исследований", m.studies ?? 0, m.generated_at ? "отчёт " + m.generated_at : ""),
+      card("прошли OOS", (m.confirmed || []).length), card("в наблюдении", (m.forward || []).length)),
+    el("div", {class: "note"}, "По статусам: " + (Object.entries(by).map(([k, v]) => `${MT5_STATUS[k] || k}: ${v}`).join(", ") || "нет")
+      + (m.scratch ? " · ВНИМАНИЕ: временный реестр (проверка кода)" : "")),
+    el("h3", {}, "Стратегии: результаты проверок и причины решений"),
+    table([["семейство", (r) => r.family], ["тип", (r) => r.type], ["ТФ", (r) => r.tf], ["итог", (r) => pill(MT5_STATUS[r.status] || r.status)],
+      ["IS, R", (r) => r3(r.in_sample.expectancy_r)], ["WF, R (сделок)", (r) => `${r3(r.walk_forward.expectancy_r)} (${r.walk_forward.trades ?? "—"})`],
+      ["OOS, R (сделок)", (r) => `${r3(r.oos.expectancy_r)} (${r.oos.trades ?? "—"})`], ["PF OOS", (r) => r3(r.oos.profit_factor)],
+      ["p Holm", (r) => r3(r.p_holm)], ["Standard $50k", (r) => prof(r, "standard")], ["лимиты владельца", (r) => prof(r, "owner_caps")],
+      ["причина", (r) => (r.reasons || []).join("; ")]], m.results, "исследований ещё не было"),
+    el("h3", {}, "Проспективное наблюдение (новые котировки, виртуальные сделки)"),
+    table([["гипотеза", (r) => r.hypothesis_id], ["семейство", (r) => r.family], ["статус", (r) => pill(r.status)],
+      ["дней", (r) => `${r.days} / ${r.min_days}`], ["сделок", (r) => `${r.trades} / ${r.min_trades}`], ["ожидание R", (r) => r3(r.expectancy_r)]],
+      m.forward, "нет кандидатов в наблюдении"),
+    el("h3", {}, "Журнал решений ролей"), el("div", {class: "note"}, m.agents_note || ""),
+    table([["роль", (r) => r.role_ru], ["решение", (r) => r.text]], (m.journal || []).slice(-40), "нет записей"));
+}
 function renderForward(f, c) {
   const series = Object.entries((c && c.series) || {}).map(([k, v]) => ({k, ...v}));
   const head = c && c.status ? el("div", {class: "note"}, "сборщик: ", pill(c.status), " ", c.reason || "",
@@ -301,7 +331,7 @@ async function refresh() {
       ["статус", (r) => pill(r.operational_status)], ["включён", (r) => (r.enabled ? "да" : "нет")]], d.agents));
     $("#wfs").replaceChildren(table([["workflow", (r) => r.workflow_id], ["статус", (r) => pill(r.status)],
       ["создан", (r) => ts(r.created_ms)], ["завершён", (r) => ts(r.finished_ms)]], d.workflows, "обзоров ещё не было"));
-    renderPaper(d.paper); renderRisk(d.market_report, d.paper); renderLab(d.lab); renderForward(d.forward, d.collector);
+    renderPaper(d.paper); renderRisk(d.market_report, d.paper); renderLab(d.lab); renderMT5(d.mt5); renderForward(d.forward, d.collector);
     renderSources(d.sources, d.rights);
     $("#costs").replaceChildren(card("расходы", usd(d.costs.usd), d.costs.note));
     msg("обновлено " + new Date().toLocaleTimeString("ru-RU"));
