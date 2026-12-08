@@ -6,6 +6,7 @@
 ## Где код
 
 - Рабочая копия: `C:\Users\apkar\cp-int`, ветка `private-corporation`, черновой PR #11 (не сливать без владельца).
+- Коммиты этой сессии: `156db1d` (основная работа), `88c8d01` (gitattributes), `a7b1105` (арбитражные окна).
 - Production: pilot.soario.ai на коммите `7b48e92` (Phase 03). Не менять до конца наблюдения.
 - Наблюдение 24 ч: 2026-12-07T23:33:57Z → **2026-12-08T23:33:57Z**. На 05:59Z: 385/1440 мин,
   /healthz 78/78, 5xx 0, перезапусков 0, нарушений Source Policy 0, 3 ошибки в логах (Telegram 502).
@@ -14,7 +15,9 @@
 
 - Торговая исследовательская команда (`corp/trading_desk.py`): 20 задач, передачи, повторы, восстановление.
 - Аудит 36 записей реестра (`corp/agent_audit.py`, `docs/AGENT_REGISTRY.md`, `docs/3d/registry_v2.json`).
-- Экономика биржи и арбитраж (`economics/`), низкочастотные исследования (`strategy_lab/lowfreq.py`).
+- Экономика биржи и арбитраж (`economics/`), учёт длительности арбитражных окон и симулятор (`arb_windows.py`).
+- Низкочастотные исследования (`strategy_lab/lowfreq.py`) с Монте-Карло и консервативным рейтингом
+  (`strategy_lab/montecarlo.py`): устойчивых конфигураций нет.
 - Локальная LLM — опционально, только loopback, не на VPS (`corp/ai_provider.py`, `docs/LOCAL_LLM.md`).
 - Графики Lightweight Charts 5.3.0 локально, с атрибуцией (`corp/static/vendor/`).
 - Автопилот владельца (`corp/autopilot.py`, включается `CORP_OWNER_AUTOPILOT=1`): обзор рынка раз в час,
