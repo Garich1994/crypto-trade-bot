@@ -404,6 +404,7 @@ class TradingDesk:
         self.forward_stats = forward_stats
         self.status_path = Path(status_path) if status_path else None
         self.history_bars = history_bars
+        self._deferred: set[str] = set()
         self._bars: dict[tuple[str, str], F.Bars] = {}
 
     # ---- режим исполнения
@@ -431,6 +432,19 @@ class TradingDesk:
                 raise MT5Unavailable(f"{symbol} {tf}: мало закрытых баров ({len(rows)})")
             self._bars[key] = F.from_rows(symbol, tf, rows)
         return self._bars[key]
+
+    def ref_spread(self, symbol: str, tf: str, b: F.Bars) -> float:
+        """Обычный спред инструмента (пункты). Спред бара MT5 — минимальный за бар, у D1/H4 это минимум за
+        день/4 часа, поэтому опорой служит медиана ненулевых спредов последних 500 закрытых баров M15; для
+        внутридневных таймфреймов — медиана ненулевых спредов самого ряда."""
+        src = b.spread
+        if tf in ("4h", "1d"):
+            try:
+                src = self._load(symbol, "15m").spread
+            except Exception:                                    # опора недоступна — спред самого ряда
+                src = b.spread
+        nz = src[-500:][src[-500:] > 0]
+        return float(np.median(nz)) if len(nz) else 0.0
 
     def _universe(self, symbol: str, tf: str) -> F.Bars:
         b = self._load(symbol, tf)
@@ -556,8 +570,10 @@ class TradingDesk:
                 closed_at = int(b.t[t]) + TF_SECONDS[h["tf"]]
                 late = now - closed_at
                 if late > ENTRY_WINDOW_S.get(h["tf"], 900):
+                    why_late = (" — спред так и не вернулся к обычному" if did in self._deferred else "")
                     S.log(cid, "skeptic", "strategy_lab.skeptic", "refused", f"окно входа пропущено: прошло {late} с после "
-                          f"закрытия бара (в исследовании вход — открытие следующего бара)", code="ENTRY_LATE", **base)
+                          f"закрытия бара (в исследовании вход — открытие следующего бара){why_late}", code="ENTRY_LATE",
+                          **base)
                     rep["refused"].append({**base, "code": "ENTRY_LATE"})
                     continue
                 info = self.c.mt5.symbol_info(sym)
@@ -567,12 +583,18 @@ class TradingDesk:
                     continue
                 pt = float(_g(info, "point"))
                 spread_now = (float(_g(tick, "ask")) - float(_g(tick, "bid"))) / pt
-                med_spread = float(np.median(b.spread[-500:])) if len(b.spread) else 0.0
+                med_spread = self.ref_spread(sym, h["tf"], b)
                 if med_spread > 0 and spread_now > SPREAD_ANOMALY_X * med_spread:
-                    S.log(cid, "skeptic", "strategy_lab.skeptic", "refused", f"спред сейчас {spread_now:.0f} п. > "
-                          f"{SPREAD_ANOMALY_X}× медианы {med_spread:.0f} п. — издержки не те, что в исследовании",
-                          code="SPREAD_ANOMALY", **base)
-                    rep["refused"].append({**base, "code": "SPREAD_ANOMALY"})
+                    # Аудит данных (P0): открытие дневного/4-часового бара = ролловер сервера, спред в 10–25 раз
+                    # выше обычного. Отказ не окончательный: решение откладывается до нормализации спреда в пределах
+                    # окна входа; по истечении окна — ENTRY_LATE. Одна запись «отложено» на бар.
+                    if did not in self._deferred:
+                        self._deferred.add(did)
+                        S.log(cid, "skeptic", "strategy_lab.skeptic", "deferred", f"спред сейчас {spread_now:.0f} п. > "
+                              f"{SPREAD_ANOMALY_X}× обычного {med_spread:.1f} п. — вход отложен до нормализации спреда "
+                              f"(окно {ENTRY_WINDOW_S.get(h['tf'], 900)} с после закрытия бара)",
+                              code="SPREAD_ANOMALY", **{**base, "decision_id": None})
+                    rep["refused"].append({**base, "code": "SPREAD_ANOMALY", "final": False})
                     continue
                 atr = float(F.atr(b)[t])
                 price = float(_g(tick, "ask")) if side == "buy" else float(_g(tick, "bid"))

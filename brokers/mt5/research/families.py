@@ -17,6 +17,8 @@ import numpy as np
 from brokers.mt5.research import features as F
 from brokers.mt5.servertime import eu_summer, us_summer
 
+TF_SECONDS = {"1m": 60, "5m": 300, "15m": 900, "30m": 1800, "1h": 3600, "4h": 14400, "1d": 86400}
+
 VERSION = "mt5-1"
 
 
@@ -174,7 +176,7 @@ def session_orb(b, p):
     n = len(b)
     long = np.zeros(n, bool)
     short = np.zeros(n, bool)
-    tf_s = int(np.median(np.diff(b.t[-500:]))) if n > 500 else 3600
+    tf_s = TF_SECONDS.get(b.tf) or 3600                      # по имени таймфрейма (не по будущим барам ряда)
     day = b.t // 86400
     days = np.unique(day)
     opens = _session_open_utc(days * 86400, p["session"])
