@@ -72,11 +72,19 @@ def _pid_alive(pid: int) -> bool:
         return False
     if os.name == "nt":
         import ctypes
-        h = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)   # PROCESS_QUERY_LIMITED_INFORMATION
+        k32 = ctypes.windll.kernel32
+        h = k32.OpenProcess(0x1000, False, pid)   # PROCESS_QUERY_LIMITED_INFORMATION
         if not h:
             return False
-        ctypes.windll.kernel32.CloseHandle(h)
-        return True
+        try:
+            # Завершённый процесс остаётся открываемым, пока кто-то держит его дескриптор (например, Popen
+            # родителя), поэтому «открылся» ≠ «жив»: жив только при коде выхода STILL_ACTIVE (259).
+            code = ctypes.c_ulong()
+            if not k32.GetExitCodeProcess(h, ctypes.byref(code)):
+                return True                                     # не смогли узнать — считаем живым (безопасно)
+            return code.value == 259
+        finally:
+            k32.CloseHandle(h)
     try:
         os.kill(pid, 0)
     except OSError:
