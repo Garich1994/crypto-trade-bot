@@ -100,6 +100,13 @@ class Store:
                         (protocol.hash, owner_user_id, time.time(), json.dumps(protocol.to_dict(), default=str)))
         return protocol.hash
 
+    def protocols(self, owner_user_id: int, limit: int = 50) -> list[dict]:
+        """Зарегистрированные протоколы владельца, новые первыми (только чтение)."""
+        with self._db() as con:
+            rows = con.execute("SELECT hash, created, body FROM bt_protocols WHERE owner_user_id=? "
+                               "ORDER BY created DESC LIMIT ?", (int(owner_user_id), int(limit))).fetchall()
+        return [{"hash": r["hash"], "created": r["created"], "body": json.loads(r["body"])} for r in rows]
+
     def protocol(self, h: str, owner_user_id: int | None) -> dict | None:
         with self._db() as con:
             r = con.execute("SELECT * FROM bt_protocols WHERE hash=? AND owner_user_id=?",

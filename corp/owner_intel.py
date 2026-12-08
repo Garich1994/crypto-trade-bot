@@ -68,13 +68,9 @@ def _lab() -> dict:
 
 def _forward(owner: int) -> dict:
     from backtest_engine.store import Store
-    st = Store(os.environ.get("BACKTEST_DB_PATH") or None)
-    with st._db() as con:
-        rows = [dict(r) for r in con.execute("SELECT hash, created, body FROM bt_protocols WHERE owner_user_id=? "
-                                             "ORDER BY created DESC LIMIT 50", (int(owner),))]
     out = []
-    for r in rows:
-        b = json.loads(r["body"])
+    for r in Store(os.environ.get("BACKTEST_DB_PATH") or None).protocols(owner, 50):
+        b = r["body"]
         if b.get("kind") == "prospective":
             out.append({"protocol": r["hash"], "registered_at": r["created"], "title": b.get("title"),
                         "source": b.get("source"), "symbols": b.get("symbols"), "tf": b.get("tf"),

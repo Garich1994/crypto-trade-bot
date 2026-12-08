@@ -82,6 +82,8 @@ class OwnerIntelHttp(tca.CorpApiBase):
         self.assertEqual(d["charts"]["status"], "no_data")
         self.assertIsNone(d["market_report"])
         self.assertEqual(d["collector"]["status"], "not_installed")
+        self.assertEqual(d["forward"]["protocols"], [])                 # раздел работает, а не «unavailable»
+        self.assertIn("summary", d["lab"])
         self.assertEqual(d["paper"]["main"]["capital_usd"], 10000.0)
         self.assertEqual(d["paper"]["main"]["open_positions"], [])
         self.assertEqual(d["costs"]["usd"], 0.0)
