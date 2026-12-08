@@ -67,5 +67,19 @@ private`. В отличие от `/api/owner/intel`, ответ НЕ содер�
 
 Символов, цен и котировок в `contours` нет.
 
+### v1.4 (ветка `multi-broker`, в production ещё нет) — поле `mt5_research`
+
+Добавлено поле, остальные поля и имя контракта не меняются. Только счётчики исследования стратегий на истории
+MT5 — без названий инструментов, цен и метрик:
+
+| Ключ | Значение |
+|---|---|
+| `status` | `ok`, `not_connected` (сводка не выгружена — это не ноль) или `unavailable` |
+| `studies` | число исследований в последнем отчёте |
+| `by_status` | `{confirmed_oos, not_confirmed, insufficient_sample, rejected_in_sample, oos_reused: число}` |
+| `confirmed` | сколько стратегий прошли финальную проверку |
+| `forward_observing` | сколько кандидатов в проспективном наблюдении |
+| `external_orders` | всегда `0` — внешние демо-ордера не отправляются |
+
 Каталог инструментов (без значений): `instruments.json`. Сценарии S1–S8, протокол событий — `PROTOCOL_cp-events-1.md`,
 `TEST_SCENARIOS.md`.

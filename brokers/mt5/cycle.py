@@ -130,6 +130,13 @@ class DemoCycle:
             except (DemoBlocked, GuardDenied) as e:
                 rep["blocked"].append({"stage": "time_exit", "code": e.code, "reason": str(e)})
         for h in hyps:
+            if h["strategy"] not in st.STRATEGIES:
+                # семейства исследования MT5 (brokers/mt5/research) проходят сначала проспективное наблюдение;
+                # их исполнение в демо-цикле не подключено — гипотеза не торгуется, а не «падает»
+                rep["blocked"].append({"hypothesis_id": h["hypothesis_id"], "strategy": h["strategy"],
+                                       "code": "NOT_WIRED", "reason": "исполнение этого семейства в демо-цикле "
+                                       "не подключено (сначала проспективное наблюдение и решение владельца)"})
+                continue
             strat = st.get(h["strategy"])
             for sym in h["symbols"]:
                 try:
