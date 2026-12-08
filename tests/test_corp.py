@@ -140,7 +140,11 @@ class Registry(unittest.TestCase):
         for s in CATALOG:
             if s.operational_status == "active":
                 mod, _, attr = s.implementation.partition(":")
-                self.assertTrue(hasattr(importlib.import_module(mod), attr), s.agent_id)
+                obj = importlib.import_module(mod)
+                for part in attr.split("."):                     # «Класс.метод» — тоже настоящая реализация
+                    self.assertTrue(hasattr(obj, part), s.agent_id)
+                    obj = getattr(obj, part)
+                self.assertTrue(callable(obj), s.agent_id)
 
 
 def _reg(*names):

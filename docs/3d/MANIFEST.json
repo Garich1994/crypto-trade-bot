@@ -1,11 +1,11 @@
 {
- "built_from_commit_parent": "1efd2c3942482d41c567ac1d47164b6127e2f127",
+ "built_from_commit_parent": "000e3b3fc991417f9163c7022656fbc3eb4e8736",
  "event_schema_version": 1,
  "files": [
   {
    "generated": true,
    "path": "EMPLOYEES.md",
-   "sha256": "38d5589d3b774cf8a297bd25eb50a8e0cc5bc7b092fd5526c1d115a77ffc47a6"
+   "sha256": "63676171d6da54b7ae88a0d4f9a517edef10b1532f543b6ddad6d1ac4195ee84"
   },
   {
    "generated": false,
@@ -40,37 +40,47 @@
   {
    "generated": true,
    "path": "demo/calendar.jsonl",
-   "sha256": "1ffd88cacf8635ef87ef83e711620f9993fdc1b25bef32a8450d6a7f2744add3"
+   "sha256": "fc639671a3324c7743ae9f25818730e17fae219eb6339017777a92175c99edc6"
   },
   {
    "generated": true,
    "path": "demo/calendar.states.json",
-   "sha256": "0e67987b8137649bfa64a1ae31e7537249ff81cde29914d5e6def56dd6e965e6"
+   "sha256": "902d7890144209c7fdf0ef6a8aab4aa9b439e0542a326b33c3c7cf8c36829baf"
   },
   {
    "generated": true,
    "path": "demo/macro_brief_approval.jsonl",
-   "sha256": "548856aa6cbc2d646f10d72b96c8013e170710bbc8b4e267c6e5b5c5ce878c94"
+   "sha256": "c35b94baa2c815b1def3e5842e5dcd75a03c57eb6fab50f8cfccdea0d278bb3c"
   },
   {
    "generated": true,
    "path": "demo/macro_brief_approval.states.json",
-   "sha256": "65d75bfb0f7b9a4f5dabfba97e44fa6cdc139211909525d41ebd0c8274b8bdaa"
+   "sha256": "eb11f3523c68a2cf5355f12ab73a003392bfcd4d1339cc70a2c655f9f22f83b7"
+  },
+  {
+   "generated": true,
+   "path": "demo/market_review.jsonl",
+   "sha256": "310c79d06ff5bc7eac247a1bcd402c9b6d67153911e36a842bb1c96a7ada8cc6"
+  },
+  {
+   "generated": true,
+   "path": "demo/market_review.states.json",
+   "sha256": "60aa5123e48243250290f9c5741a84eae726619477f0cf090a9646a101ad9940"
   },
   {
    "generated": true,
    "path": "demo/source_failure.jsonl",
-   "sha256": "aa9c8900e8f021fb06403fad4bf1c14b4a71b8762363f626c5ee7f73d9fe8225"
+   "sha256": "431a0fae3992a8c78355bd20e9310d7b48e2df81fcf07f5cea09725c5fdb9459"
   },
   {
    "generated": true,
    "path": "demo/source_failure.states.json",
-   "sha256": "c243441cc769c32b260238460482bb95ffd7b6b6ecdae80f0255a14b4806ee21"
+   "sha256": "b27b7f70096c067c8f9c7715eaa0439523479da6eafa748401ec85385675b3d0"
   },
   {
    "generated": true,
    "path": "employees.json",
-   "sha256": "df0823e365b930adf092519b61b2a7cb6be4c57f835b317fdb1a2c73589e31a2"
+   "sha256": "03a5e7cfe99ab3dc484f214137083a73603f4a89424a1bf29c697b9d1630aca4"
   },
   {
    "generated": false,
@@ -80,17 +90,17 @@
   {
    "generated": true,
    "path": "sse/stream_last_event_id.txt",
-   "sha256": "655e335c8ffa6027ca64dbed013c3bfcc508773cbacbffb07f8aff88d31f5170"
+   "sha256": "0ac90a2c3390752de7ffd0cc50a17d7df231039ebdbede1a2fb06427f6a492e0"
   },
   {
    "generated": true,
    "path": "sse/stream_resume_since.txt",
-   "sha256": "323401a6d89c1ce80b34d028e5e75577e53d3820ddf62988de16c65a0246037a"
+   "sha256": "777a04f1c8ef5965b05a67faabd5932d74a44657ff8824bb6fd8785dc6554273"
   },
   {
    "generated": true,
    "path": "sse/stream_snapshot.txt",
-   "sha256": "3b32589d21e5dc0152fc162da1800a0477b5ac0b13c451b96e5a267b443059c8"
+   "sha256": "064cdf62ca464238cfe745d0280428c194660b4195146516af1505f988d249b9"
   },
   {
    "generated": false,

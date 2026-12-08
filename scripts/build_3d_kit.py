@@ -85,8 +85,30 @@ def scenario_source_failure():
     return rt, [_states(rt, "после завершения workflow со сбоем источника")]
 
 
+def scenario_market_review():
+    """Обзор рынка личного режима на СИНТЕТИЧЕСКИХ свечах (не лицензированные данные Gemini).
+    В событиях журнала нет цен и рыночных значений — только ход работы агентов."""
+    import tempfile
+    import time as _t
+    from unittest import mock
+    from corp.http import Fetcher
+    from corp.market_desk import MarketDesk
+    from corp.runtime import Runtime
+    from tests.corp_fixtures import Clock, FakeNet
+    from tests.test_market_desk import FakeProvider
+    clock = Clock()
+    d = tempfile.mkdtemp(prefix="cp3d-")
+    with mock.patch.dict(os.environ, {"OWNER_TELEGRAM_IDS": str(DEMO_USER), "SAFETY_MAX_DATA_AGE_SEC": "60"}):
+        desk = MarketDesk(store_path=os.path.join(d, "synthetic.db"), provider=FakeProvider(), clock=_t.time)
+        rt = Runtime(memory=True, clock=clock, market_desk=desk,
+                     fetcher=Fetcher(sleep=lambda s: None, opener=FakeNet(), clock=clock))
+        rt.start("market_review", owner_user_id=DEMO_USER, idempotency_key="demo-market")
+        rt.drain(sleep=lambda s: None)
+    return rt, [_states(rt, "после завершения обзора рынка (синтетические данные)")]
+
+
 SCENARIOS = {"macro_brief_approval": scenario_macro_brief_approval, "calendar": scenario_calendar,
-             "source_failure": scenario_source_failure}
+             "source_failure": scenario_source_failure, "market_review": scenario_market_review}
 
 
 def _dump_jsonl(path: str, rows: list[dict]) -> None:

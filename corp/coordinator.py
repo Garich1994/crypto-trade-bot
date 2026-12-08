@@ -13,7 +13,8 @@ from corp import sources
 from corp.orchestrator import TaskSpec
 
 KINDS = {"macro_brief": "Макро-бриф по официальным источникам",
-         "calendar": "Календарь экономических публикаций (BLS, FOMC)"}
+         "calendar": "Календарь экономических публикаций (BLS, FOMC)",
+         "market_review": "Обзор рынка BTC/ETH/SOL-USD (личный режим владельца, Gemini)"}
 #: короткие названия рядов для раздела «изменения»
 SERIES_TITLES = {"CUUR0000SA0": "CPI-U (индекс, без сез. корр.)", "CUSR0000SA0": "CPI-U (индекс, с сез. корр.)",
                  "CUUR0000SA0L1E": "Core CPI (индекс)", "LNS14000000": "Безработица США, %",
@@ -69,6 +70,8 @@ class Coordinator:
         params.setdefault("as_of_ms", None)
         if kind == "calendar":
             return self._submit_calendar(owner_user_id=owner_user_id, params=params, idempotency_key=idempotency_key)
+        if kind == "market_review":
+            return self._submit_market(owner_user_id=owner_user_id, params=params, idempotency_key=idempotency_key)
         params.setdefault("changes_since_ms", self.last_brief_as_of())
         p = self.plan(kind, params)
         if not p["collectors"]:
@@ -112,6 +115,21 @@ class Coordinator:
         tasks.append(TaskSpec("calendar_report", self.AGENT, deps=tuple(deps), priority=5, input=params))
         return self.orch.submit("calendar", tasks, owner_user_id=owner_user_id, params=params,
                                 idempotency_key=idempotency_key, deadline_s=params.get("deadline_s", 300))
+
+
+    def _submit_market(self, *, owner_user_id, params, idempotency_key) -> dict:
+        """Обзор рынка — только владельцу (личный режим): проверка ДО создания задач."""
+        from corp import market_desk
+        from market_data import rights, source_policy
+        if owner_user_id is None or not source_policy.owner_scope_allowed(owner_user_id):
+            raise PermissionError("обзор рынка (данные Gemini) доступен только владельцу")
+        rights.require("private_market_intelligence")
+        missing = [a for a in market_desk.AGENTS.values() if not self.registry.runnable(a)]
+        if missing:
+            raise RuntimeError("агенты рыночного отдела выключены: " + ", ".join(missing))
+        return self.orch.submit("market_review", market_desk.task_specs(params), owner_user_id=owner_user_id,
+                                params=params, idempotency_key=idempotency_key,
+                                deadline_s=params.get("deadline_s", 900))
 
 
 def _fmt_ts(ms) -> str:

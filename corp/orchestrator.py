@@ -588,10 +588,11 @@ class Orchestrator:
                 "SELECT workflow_id, kind, owner_user_id, finished_ms FROM workflows WHERE status='succeeded' "
                 "ORDER BY finished_ms DESC LIMIT ?", (int(limit),))]
         for w in wfs:
-            rep = self.result(w["workflow_id"], "owner_report") or self.result(w["workflow_id"], "calendar_report")
+            rep = (self.result(w["workflow_id"], "owner_report") or self.result(w["workflow_id"], "calendar_report")
+                   or self.result(w["workflow_id"], "market_report"))
             text = (rep or {}).get("text") or ""
             out.append({**w, "headline": text.splitlines()[:2], "verdict": ((rep or {}).get("sections") or {})
-                        .get("summary", {}).get("validation_verdict")})
+                        .get("summary", {}).get("validation_verdict") or (rep or {}).get("validation_verdict")})
         return out
 
     def workflows(self, *, owner_user_id: int | None = None, is_owner: bool = False, limit: int = 50) -> list[dict]:

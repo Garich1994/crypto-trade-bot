@@ -13,6 +13,10 @@
     "operational_state": "idle",
     "visual_state": "at_desk_idle"
    },
+   "data_center.data_quality_inspector": {
+    "operational_state": "idle",
+    "visual_state": "resting"
+   },
    "data_center.ecb_collector": {
     "operational_state": "unavailable",
     "visual_state": "not_hired"
@@ -26,6 +30,18 @@
     "visual_state": "at_desk_idle"
    },
    "data_center.nyfed_collector": {
+    "operational_state": "idle",
+    "visual_state": "resting"
+   },
+   "data_center.private_market_collector": {
+    "operational_state": "idle",
+    "visual_state": "resting"
+   },
+   "intelligence.correlation_analyst": {
+    "operational_state": "idle",
+    "visual_state": "resting"
+   },
+   "intelligence.liquidity_analyst": {
     "operational_state": "idle",
     "visual_state": "resting"
    },
@@ -46,6 +62,30 @@
     "visual_state": "not_hired"
    },
    "intelligence.onchain_analyst": {
+    "operational_state": "planned",
+    "visual_state": "not_hired"
+   },
+   "intelligence.regime_analyst": {
+    "operational_state": "idle",
+    "visual_state": "resting"
+   },
+   "intelligence.technical_analyst": {
+    "operational_state": "idle",
+    "visual_state": "resting"
+   },
+   "intelligence.volatility_analyst": {
+    "operational_state": "idle",
+    "visual_state": "resting"
+   },
+   "market_research.arbitrage_analyst": {
+    "operational_state": "unavailable",
+    "visual_state": "not_hired"
+   },
+   "market_research.market_scanner": {
+    "operational_state": "idle",
+    "visual_state": "resting"
+   },
+   "market_research.quant_researcher": {
     "operational_state": "planned",
     "visual_state": "not_hired"
    },
@@ -73,11 +113,31 @@
     "operational_state": "idle",
     "visual_state": "resting"
    },
+   "risk.paper_execution": {
+    "operational_state": "planned",
+    "visual_state": "not_hired"
+   },
+   "risk.performance_analyst": {
+    "operational_state": "planned",
+    "visual_state": "not_hired"
+   },
+   "risk.portfolio_manager": {
+    "operational_state": "planned",
+    "visual_state": "not_hired"
+   },
    "risk.risk_manager": {
     "operational_state": "idle",
     "visual_state": "resting"
    },
    "strategy_lab.backtesting_engine": {
+    "operational_state": "planned",
+    "visual_state": "not_hired"
+   },
+   "strategy_lab.skeptic": {
+    "operational_state": "planned",
+    "visual_state": "not_hired"
+   },
+   "strategy_lab.strategy_developer": {
     "operational_state": "planned",
     "visual_state": "not_hired"
    }

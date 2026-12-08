@@ -187,15 +187,16 @@ async def api_events_stream(request: web.Request) -> web.StreamResponse:
 
 
 UNAVAILABLE = [
-    {"feature": "Котировки криптоактивов и выводы о BTC", "why": "нет источника, разрешённого для показа и эталона "
-     "(Source Policy, решение владельца «вариант В»); отчёты прямо пишут, что реакция активов не анализировалась"},
+    {"feature": "Котировки криптоактивов для пользователей", "why": "нет источника, разрешённого для показа другим "
+     "(Source Policy, «вариант В»); владельцу доступен личный обзор рынка по данным Gemini (market_review)"},
     {"feature": "Новости", "why": "CoinDesk и Cointelegraph отключены: нужны письменные разрешения изданий"},
     {"feature": "SEC", "why": "SEC требует контакт отправителя в User-Agent — ждём служебный контакт владельца"},
     {"feature": "ECB, CFTC, ESMA", "why": "ECB API недоступен (503); у CFTC и ESMA нет подтверждённых лент"},
     {"feature": "LLM-сотрудники", "why": "платные модели запрещены ($0); локальная модель — только на ПК владельца"},
     {"feature": "Планировщик в фоне", "why": "включается только флагом CORP_SCHEDULER_ENABLED=1 после разрешения"},
-    {"feature": "Директор, исследователь стратегий, бэктест, on-chain", "why": "роли запланированы, не реализованы "
-     "в контуре корпорации — показаны как вакансии"},
+    {"feature": "Директор, квант-исследователь, разработчик стратегий, бэктест, скептик стратегий, портфель, "
+     "виртуальное исполнение, результаты, арбитраж, on-chain", "why": "код частично есть в библиотеках, но в workflow "
+     "корпорации не подключён — показаны как вакансии (регистрация не означает готовность)"},
     {"feature": "Торговля", "why": "у агентов нет торговых прав; реальная и тестовая биржевая торговля выключены"},
 ]
 
@@ -279,8 +280,8 @@ async def api_research(request: web.Request) -> web.Response:
     except Exception:  # noqa: BLE001
         body = {}
     kind = (body or {}).get("kind", "macro_brief")
-    if kind not in ("macro_brief", "calendar"):
-        raise ApiError(400, "Разрешены только задания macro_brief и calendar.", "bad_request")
+    if kind not in ("macro_brief", "calendar", "market_review"):
+        raise ApiError(400, "Разрешены только задания macro_brief, calendar и market_review.", "bad_request")
     idem = (request.headers.get("X-Idempotency-Key") or "")[:64] or None
     try:
         sub = await asyncio.to_thread(lambda: rt.start(kind, owner_user_id=uid, idempotency_key=idem))

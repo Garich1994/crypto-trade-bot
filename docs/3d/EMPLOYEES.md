@@ -9,22 +9,37 @@
 | `ai_management.ai_coordinator` | Координатор | AI Management (`ai_management`) | coordinator | active | нет |
 | `ai_management.ai_director` | Директор (план) | AI Management (`ai_management`) | coordinator | planned | нет |
 | `data_center.bls_collector` | Сборщик BLS | Data Center (`data_center`) | service | active | нет |
+| `data_center.data_quality_inspector` | Контролёр качества данных | Data Center (`data_center`) | algorithmic | active | нет |
 | `data_center.ecb_collector` | Сборщик ЕЦБ | Data Center (`data_center`) | service | unavailable | нет |
 | `data_center.eurostat_collector` | Сборщик Eurostat (HICP) | Data Center (`data_center`) | service | active | нет |
 | `data_center.fed_calendar` | Календарь FOMC | Data Center (`data_center`) | service | active | нет |
 | `data_center.nyfed_collector` | Сборщик NY Fed (EFFR) | Data Center (`data_center`) | service | active | нет |
+| `data_center.private_market_collector` | Сборщик рынка Gemini (личный режим) | Data Center (`data_center`) | service | active | нет |
+| `intelligence.correlation_analyst` | Аналитик корреляций | Market Intelligence (`intelligence`) | algorithmic | active | нет |
+| `intelligence.liquidity_analyst` | Аналитик ликвидности | Market Intelligence (`intelligence`) | algorithmic | active | нет |
 | `intelligence.macro_analyst` | Макроаналитик | Market Intelligence (`intelligence`) | algorithmic | active | нет |
 | `intelligence.market_intelligence_coordinator` | Координатор Market Intelligence | Market Intelligence (`intelligence`) | algorithmic | active | нет |
 | `intelligence.market_intelligence_director` | Директор Market Intelligence (Phase 06, не подключён) | Market Intelligence (`intelligence`) | algorithmic | unavailable | нет |
 | `intelligence.news_analyst` | Новостной аналитик | Market Intelligence (`intelligence`) | algorithmic | unavailable | нет |
 | `intelligence.onchain_analyst` | On-chain аналитик | Market Intelligence (`intelligence`) | algorithmic | planned | нет |
+| `intelligence.regime_analyst` | Аналитик режима рынка | Market Intelligence (`intelligence`) | algorithmic | active | нет |
+| `intelligence.technical_analyst` | Технический аналитик | Market Intelligence (`intelligence`) | algorithmic | active | нет |
+| `intelligence.volatility_analyst` | Аналитик волатильности | Market Intelligence (`intelligence`) | algorithmic | active | нет |
+| `market_research.arbitrage_analyst` | Аналитик арбитража | Market Research (`market_research`) | algorithmic | unavailable | нет |
+| `market_research.market_scanner` | Сканер рынка | Market Research (`market_research`) | algorithmic | active | нет |
+| `market_research.quant_researcher` | Квант-исследователь | Market Research (`market_research`) | algorithmic | planned | нет |
 | `market_research.strategy_researcher` | Исследователь стратегий | Market Research (`market_research`) | algorithmic | planned | нет |
 | `operations.event_journal` | Журнал событий | Operations (`operations`) | service | active | да |
 | `operations.scheduler` | Планировщик | Operations (`operations`) | service | active | да |
 | `owner_office.owner_approval` | Подтверждение владельца | Кабинет владельца (`owner_office`) | human_approval | active | нет |
 | `regulatory.regulatory_monitor` | Регуляторный монитор | Regulatory Intelligence (`regulatory`) | service | active | нет |
 | `risk.independent_validator` | Независимая проверка (Skeptic) | Risk Management (`risk`) | risk_gate | active | да |
+| `risk.paper_execution` | Виртуальное исполнение (личный режим) | Risk Management (`risk`) | algorithmic | planned | нет |
+| `risk.performance_analyst` | Аналитик результатов | Risk Management (`risk`) | algorithmic | planned | нет |
+| `risk.portfolio_manager` | Портфельный менеджер | Risk Management (`risk`) | algorithmic | planned | нет |
 | `risk.risk_manager` | Риск-менеджер | Risk Management (`risk`) | risk_gate | active | да |
 | `strategy_lab.backtesting_engine` | Бэктест (Phase 05) | Strategy Lab (`strategy_lab`) | algorithmic | planned | нет |
+| `strategy_lab.skeptic` | Скептик стратегий | Strategy Lab (`strategy_lab`) | risk_gate | planned | нет |
+| `strategy_lab.strategy_developer` | Разработчик стратегий | Strategy Lab (`strategy_lab`) | algorithmic | planned | нет |
 
-Всего сотрудников: 20; отделов: 9; реализовано (`active`): 13.
+Всего сотрудников: 35; отделов: 9; реализовано (`active`): 21.

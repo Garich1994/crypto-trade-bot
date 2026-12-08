@@ -35,7 +35,8 @@
    "role": "AI Coordinator",
    "supported_workflows": [
     "macro_brief",
-    "calendar"
+    "calendar",
+    "market_review"
    ],
    "version": "1"
   },
@@ -193,6 +194,282 @@
    "version": "1"
   },
   {
+   "agent_id": "data_center.private_market_collector",
+   "agent_kind": "service",
+   "capabilities": [
+    "свечи 1ч BTC/ETH/SOL-USD",
+    "снимок стакана"
+   ],
+   "critical": false,
+   "department_id": "data_center",
+   "department_name": "Data Center",
+   "display_name": "Сборщик рынка Gemini (личный режим)",
+   "enabled": true,
+   "operational_status": "active",
+   "role": "Market Data Collector",
+   "supported_workflows": [
+    "market_review"
+   ],
+   "version": "1"
+  },
+  {
+   "agent_id": "data_center.data_quality_inspector",
+   "agent_kind": "algorithmic",
+   "capabilities": [
+    "покрытие",
+    "пропуски",
+    "дубли",
+    "закрытые свечи"
+   ],
+   "critical": false,
+   "department_id": "data_center",
+   "department_name": "Data Center",
+   "display_name": "Контролёр качества данных",
+   "enabled": true,
+   "operational_status": "active",
+   "role": "Data Quality Inspector",
+   "supported_workflows": [
+    "market_review"
+   ],
+   "version": "1"
+  },
+  {
+   "agent_id": "market_research.market_scanner",
+   "agent_kind": "algorithmic",
+   "capabilities": [
+    "правила сканера",
+    "структуры"
+   ],
+   "critical": false,
+   "department_id": "market_research",
+   "department_name": "Market Research",
+   "display_name": "Сканер рынка",
+   "enabled": true,
+   "operational_status": "active",
+   "role": "Market Scanner",
+   "supported_workflows": [
+    "market_review"
+   ],
+   "version": "1"
+  },
+  {
+   "agent_id": "intelligence.technical_analyst",
+   "agent_kind": "algorithmic",
+   "capabilities": [
+    "EMA",
+    "RSI",
+    "MACD",
+    "ATR",
+    "уровни"
+   ],
+   "critical": false,
+   "department_id": "intelligence",
+   "department_name": "Market Intelligence",
+   "display_name": "Технический аналитик",
+   "enabled": true,
+   "operational_status": "active",
+   "role": "Technical Analyst",
+   "supported_workflows": [
+    "market_review"
+   ],
+   "version": "1"
+  },
+  {
+   "agent_id": "intelligence.liquidity_analyst",
+   "agent_kind": "algorithmic",
+   "capabilities": [
+    "оборот",
+    "спред",
+    "глубина стакана",
+    "издержки полного круга"
+   ],
+   "critical": false,
+   "department_id": "intelligence",
+   "department_name": "Market Intelligence",
+   "display_name": "Аналитик ликвидности",
+   "enabled": true,
+   "operational_status": "active",
+   "role": "Liquidity Analyst",
+   "supported_workflows": [
+    "market_review"
+   ],
+   "version": "1"
+  },
+  {
+   "agent_id": "intelligence.volatility_analyst",
+   "agent_kind": "algorithmic",
+   "capabilities": [
+    "реализованная волатильность",
+    "ATR",
+    "кластеры"
+   ],
+   "critical": false,
+   "department_id": "intelligence",
+   "department_name": "Market Intelligence",
+   "display_name": "Аналитик волатильности",
+   "enabled": true,
+   "operational_status": "active",
+   "role": "Volatility Analyst",
+   "supported_workflows": [
+    "market_review"
+   ],
+   "version": "1"
+  },
+  {
+   "agent_id": "intelligence.regime_analyst",
+   "agent_kind": "algorithmic",
+   "capabilities": [
+    "режим по правилам"
+   ],
+   "critical": false,
+   "department_id": "intelligence",
+   "department_name": "Market Intelligence",
+   "display_name": "Аналитик режима рынка",
+   "enabled": true,
+   "operational_status": "active",
+   "role": "Market Regime Analyst",
+   "supported_workflows": [
+    "market_review"
+   ],
+   "version": "1"
+  },
+  {
+   "agent_id": "intelligence.correlation_analyst",
+   "agent_kind": "algorithmic",
+   "capabilities": [
+    "корреляции доходностей",
+    "кластеры"
+   ],
+   "critical": false,
+   "department_id": "intelligence",
+   "department_name": "Market Intelligence",
+   "display_name": "Аналитик корреляций",
+   "enabled": true,
+   "operational_status": "active",
+   "role": "Correlation Analyst",
+   "supported_workflows": [
+    "market_review"
+   ],
+   "version": "1"
+  },
+  {
+   "agent_id": "market_research.quant_researcher",
+   "agent_kind": "algorithmic",
+   "capabilities": [
+    "предрегистрация исследований",
+    "множественные проверки"
+   ],
+   "critical": false,
+   "department_id": "market_research",
+   "department_name": "Market Research",
+   "display_name": "Квант-исследователь",
+   "enabled": false,
+   "operational_status": "planned",
+   "role": "Quant Researcher",
+   "supported_workflows": [],
+   "version": "1"
+  },
+  {
+   "agent_id": "strategy_lab.strategy_developer",
+   "agent_kind": "algorithmic",
+   "capabilities": [
+    "каталог стратегий"
+   ],
+   "critical": false,
+   "department_id": "strategy_lab",
+   "department_name": "Strategy Lab",
+   "display_name": "Разработчик стратегий",
+   "enabled": false,
+   "operational_status": "planned",
+   "role": "Strategy Developer",
+   "supported_workflows": [],
+   "version": "1"
+  },
+  {
+   "agent_id": "strategy_lab.skeptic",
+   "agent_kind": "risk_gate",
+   "capabilities": [
+    "проверка заявлений бэктеста"
+   ],
+   "critical": false,
+   "department_id": "strategy_lab",
+   "department_name": "Strategy Lab",
+   "display_name": "Скептик стратегий",
+   "enabled": false,
+   "operational_status": "planned",
+   "role": "Skeptic Agent",
+   "supported_workflows": [],
+   "version": "1"
+  },
+  {
+   "agent_id": "risk.portfolio_manager",
+   "agent_kind": "algorithmic",
+   "capabilities": [
+    "распределение между стратегиями"
+   ],
+   "critical": false,
+   "department_id": "risk",
+   "department_name": "Risk Management",
+   "display_name": "Портфельный менеджер",
+   "enabled": false,
+   "operational_status": "planned",
+   "role": "Portfolio Manager",
+   "supported_workflows": [],
+   "version": "1"
+  },
+  {
+   "agent_id": "risk.paper_execution",
+   "agent_kind": "algorithmic",
+   "capabilities": [
+    "стакан",
+    "комиссии",
+    "частичные исполнения"
+   ],
+   "critical": false,
+   "department_id": "risk",
+   "department_name": "Risk Management",
+   "display_name": "Виртуальное исполнение (личный режим)",
+   "enabled": false,
+   "operational_status": "planned",
+   "role": "Paper Execution Agent",
+   "supported_workflows": [],
+   "version": "1"
+  },
+  {
+   "agent_id": "risk.performance_analyst",
+   "agent_kind": "algorithmic",
+   "capabilities": [
+    "P&L",
+    "просадка",
+    "комиссии"
+   ],
+   "critical": false,
+   "department_id": "risk",
+   "department_name": "Risk Management",
+   "display_name": "Аналитик результатов",
+   "enabled": false,
+   "operational_status": "planned",
+   "role": "Performance Analyst",
+   "supported_workflows": [],
+   "version": "1"
+  },
+  {
+   "agent_id": "market_research.arbitrage_analyst",
+   "agent_kind": "algorithmic",
+   "capabilities": [
+    "расхождения цен"
+   ],
+   "critical": false,
+   "department_id": "market_research",
+   "department_name": "Market Research",
+   "display_name": "Аналитик арбитража",
+   "enabled": false,
+   "operational_status": "unavailable",
+   "role": "Arbitrage Analyst",
+   "supported_workflows": [],
+   "version": "1"
+  },
+  {
    "agent_id": "intelligence.news_analyst",
    "agent_kind": "algorithmic",
    "capabilities": [
@@ -290,7 +567,8 @@
    "operational_status": "active",
    "role": "Independent Validation",
    "supported_workflows": [
-    "macro_brief"
+    "macro_brief",
+    "market_review"
    ],
    "version": "1"
   },
@@ -309,7 +587,8 @@
    "operational_status": "active",
    "role": "Risk Manager",
    "supported_workflows": [
-    "macro_brief"
+    "macro_brief",
+    "market_review"
    ],
    "version": "1"
   },
