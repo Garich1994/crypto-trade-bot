@@ -1,0 +1,105 @@
+{
+ "built_from_commit_parent": "1efd2c3942482d41c567ac1d47164b6127e2f127",
+ "event_schema_version": 1,
+ "files": [
+  {
+   "generated": true,
+   "path": "EMPLOYEES.md",
+   "sha256": "38d5589d3b774cf8a297bd25eb50a8e0cc5bc7b092fd5526c1d115a77ffc47a6"
+  },
+  {
+   "generated": false,
+   "path": "INTEGRATION.md",
+   "sha256": "1fe44fa987fe3e1d0a9971ac9840780f53cec1ed196caf227c795c76fd648011"
+  },
+  {
+   "generated": false,
+   "path": "PROTOCOL_cp-events-1.md",
+   "sha256": "bf1f2c4c776fed0babe1536baaa5012818baa7bd40562c1976ac19c513aa043b"
+  },
+  {
+   "generated": false,
+   "path": "README.md",
+   "sha256": "f49dd4edcbb54e39f5a2fd4e12f4949f3aa9a4dd6efb2d72573814c08f1d960f"
+  },
+  {
+   "generated": false,
+   "path": "SPEC_v1.md",
+   "sha256": "eb2eca7ed3d95791ed439d32e5b5742f8ff612229398f613bf3d7652b85b9772"
+  },
+  {
+   "generated": false,
+   "path": "SSE_ADAPTER.md",
+   "sha256": "bcccbaaf26aacb4de67608ebec91dea014e0565fe732f8b9ea48d01bbf01aa3a"
+  },
+  {
+   "generated": false,
+   "path": "adapter/cp_events_adapter.js",
+   "sha256": "9b61409d21f52dd373dc0ed7a6aece1c60a6b8baea60c55d989a5456eabe21f5"
+  },
+  {
+   "generated": true,
+   "path": "demo/calendar.jsonl",
+   "sha256": "1ffd88cacf8635ef87ef83e711620f9993fdc1b25bef32a8450d6a7f2744add3"
+  },
+  {
+   "generated": true,
+   "path": "demo/calendar.states.json",
+   "sha256": "0e67987b8137649bfa64a1ae31e7537249ff81cde29914d5e6def56dd6e965e6"
+  },
+  {
+   "generated": true,
+   "path": "demo/macro_brief_approval.jsonl",
+   "sha256": "548856aa6cbc2d646f10d72b96c8013e170710bbc8b4e267c6e5b5c5ce878c94"
+  },
+  {
+   "generated": true,
+   "path": "demo/macro_brief_approval.states.json",
+   "sha256": "65d75bfb0f7b9a4f5dabfba97e44fa6cdc139211909525d41ebd0c8274b8bdaa"
+  },
+  {
+   "generated": true,
+   "path": "demo/source_failure.jsonl",
+   "sha256": "aa9c8900e8f021fb06403fad4bf1c14b4a71b8762363f626c5ee7f73d9fe8225"
+  },
+  {
+   "generated": true,
+   "path": "demo/source_failure.states.json",
+   "sha256": "c243441cc769c32b260238460482bb95ffd7b6b6ecdae80f0255a14b4806ee21"
+  },
+  {
+   "generated": true,
+   "path": "employees.json",
+   "sha256": "df0823e365b930adf092519b61b2a7cb6be4c57f835b317fdb1a2c73589e31a2"
+  },
+  {
+   "generated": false,
+   "path": "sample_events.jsonl",
+   "sha256": "0445019c39e92f52815df3c7fddd8f60dd05342d4307ade531d0f25b9c87550d"
+  },
+  {
+   "generated": true,
+   "path": "sse/stream_last_event_id.txt",
+   "sha256": "655e335c8ffa6027ca64dbed013c3bfcc508773cbacbffb07f8aff88d31f5170"
+  },
+  {
+   "generated": true,
+   "path": "sse/stream_resume_since.txt",
+   "sha256": "323401a6d89c1ce80b34d028e5e75577e53d3820ddf62988de16c65a0246037a"
+  },
+  {
+   "generated": true,
+   "path": "sse/stream_snapshot.txt",
+   "sha256": "3b32589d21e5dc0152fc162da1800a0477b5ac0b13c451b96e5a267b443059c8"
+  },
+  {
+   "generated": false,
+   "path": "tools/replay_sse.py",
+   "sha256": "38984d6148adbccae0c6a7780b4d20a467aba84250b84ee265ca3095c1443dbc"
+  }
+ ],
+ "package": "cryptopilot-3d-integration",
+ "protocol": "cp-events/1",
+ "safety": "без секретов и пользовательских данных; владелец событий — условный пользователь 1; торговых и финансовых событий нет",
+ "spec_version": "1.0.0"
+}

@@ -1,0 +1,380 @@
+"""HTTP API виртуальной корпорации: реестр и состояние агентов, журнал событий, SSE-поток, Owner Command Center.
+
+Эндпоинты (документация и примеры — docs/PHASE07_EVENTS_API.md):
+- GET  /api/agents                       — снимок: реестр + вычисленное состояние + server_seq
+- GET  /api/events?since=&limit=&agent=&department=&workflow=&type=  — история (курсор по server_seq)
+- GET  /api/events/stream[?since=N]      — SSE: без курсора — snapshot, затем события; since=N или Last-Event-ID —
+                                           повтор событий после N; heartbeat; resync; reconnect
+- GET  /api/corp/overview                — (владелец) очередь, workflow, источники, планировщик, журнал, ресурсы
+- GET  /api/corp/workflows/{id}          — (владелец или автор) задачи и отчёт
+- POST /api/corp/research                — (владелец) запустить разрешённое исследование «макро-бриф»
+- POST /api/corp/workflows/{id}/cancel   — (владелец) отменить
+- POST /api/corp/agents/{id}/enabled     — (владелец) включить/выключить модуль (критические — нельзя)
+- GET  /owner/command                    — страница Owner Command Center (данные — только через API)
+
+Изоляция: фильтр видимости — в SQL журнала (corp/journal.py). Гость видит только public, пользователь — public и
+свои user-события, владелец платформы — всё (чтение владельцем пишется в аудит при запросе чужих событий).
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import time
+from pathlib import Path
+
+from aiohttp import web
+
+from core import roles
+from corp import ai_provider, regulatory, sources
+from corp.journal import Viewer, now_iso
+from corp.orchestrator import QueueFull
+from corp.registry import RegistryError
+from corp.scheduler import enabled_by_env
+from corp.service import CorpService
+from corp.state import operational_states, visual_state
+from miniapp.security import ApiError, audit, client_ip, json_resp, require_perm
+
+_PAGE = Path(__file__).resolve().parent / "static" / "command_center.html"
+HEARTBEAT_S = float(os.environ.get("CORP_SSE_HEARTBEAT_S", 15))
+POLL_S = float(os.environ.get("CORP_SSE_POLL_S", 1.0))
+MAX_STREAM_S = float(os.environ.get("CORP_SSE_MAX_S", 1800))
+MAX_STREAMS_PER_KEY = int(os.environ.get("CORP_SSE_PER_USER", 2))
+MAX_STREAMS_TOTAL = int(os.environ.get("CORP_SSE_TOTAL", 50))
+STREAM_PROTOCOL = "cp-events/1"           # версия протокола потока (docs/3d/SPEC_v1.md)
+
+
+def _scope(v: Viewer) -> str:
+    return "owner" if v.is_owner else ("user" if v.user_id is not None else "guest")
+
+
+def _viewer(request: web.Request) -> Viewer:
+    uid = request.get("uid")
+    return Viewer(uid, is_owner=roles.role_of(uid) == roles.OWNER)
+
+
+def _rt(request: web.Request):
+    return request.app["corp"]
+
+
+def _int(v, default: int, lo: int, hi: int) -> int:
+    try:
+        x = int(v)
+    except (TypeError, ValueError):
+        return default
+    return max(lo, min(hi, x))
+
+
+def _filters(request: web.Request) -> dict:
+    q = request.query
+    out = {}
+    for k, col in (("agent", "agent"), ("department", "department"), ("workflow", "workflow"), ("type", "etype")):
+        v = (q.get(k) or "").strip()
+        if v:
+            if len(v) > 80 or not all(c.isalnum() or c in "._-:" for c in v):
+                raise ApiError(400, "Неверный фильтр.", "bad_request")
+            out[col] = v
+    return out
+
+
+def snapshot(rt, viewer: Viewer) -> dict:
+    st = operational_states(rt.registry, rt.journal, viewer)
+    now = time.time()
+    agents = []
+    for spec in rt.registry.all():
+        op = st["states"][spec["agent_id"]]
+        idle_s = None
+        if op["last_event_ts"]:
+            from corp.journal import _ts_ms
+            idle_s = now - _ts_ms(op["last_event_ts"]) / 1000
+        agents.append({"agent_id": spec["agent_id"], "display_name": spec["display_name"], "role": spec["role"],
+                       "department_id": spec["department_id"], "department_name": spec["department_name"],
+                       "agent_kind": spec["agent_kind"], "enabled": spec["enabled"], "critical": spec["critical"],
+                       "version": spec["version"], "capabilities": list(spec["capabilities"]),
+                       "supported_workflows": list(spec["supported_workflows"]),
+                       "operational_status": spec["operational_status"], **op,
+                       "visual_state": visual_state(op, idle_s=idle_s, registry=rt.registry)})
+    return {"server_seq": st["server_seq"], "ts": now_iso(), "agents": agents,
+            "state_basis": "вычислено из журнала событий; визуальное состояние — производное"}
+
+
+async def api_agents(request: web.Request) -> web.Response:
+    v = _viewer(request)
+    return json_resp({"ok": True, "scope": _scope(v), **(await asyncio.to_thread(snapshot, _rt(request), v))})
+
+
+async def api_events(request: web.Request) -> web.Response:
+    v = _viewer(request)
+    since = _int(request.query.get("since"), 0, 0, 2 ** 62)
+    limit = _int(request.query.get("limit"), 200, 1, 1000)
+    page = await asyncio.to_thread(_rt(request).journal.query, v, since=since, limit=limit, **_filters(request))
+    _audit_owner_read(request, v, "rest")
+    return json_resp({"ok": True, **page})
+
+
+def _audit_owner_read(request: web.Request, v: Viewer, channel: str) -> None:
+    """Владелец платформы видит события всех пользователей — каждое такое чтение фиксируется в аудите."""
+    if v.is_owner:
+        audit("corp.events_read", actor_id=v.user_id, channel="web", target=channel, result="ok",
+              ip=client_ip(request))
+
+
+def _sse(event: str, data: dict, eid: int | None = None) -> bytes:
+    head = f"id: {eid}\n" if eid is not None else ""
+    return (head + f"event: {event}\ndata: " + json.dumps(data, ensure_ascii=False, default=str) + "\n\n").encode()
+
+
+async def api_events_stream(request: web.Request) -> web.StreamResponse:
+    rt, v = _rt(request), _viewer(request)
+    filters = _filters(request)
+    raw = request.headers.get("Last-Event-ID") or request.query.get("since")
+    want_snapshot = raw is None or raw.strip() == ""        # без курсора — снимок; since=N (и 0) — повтор после N
+    since = _int(raw, 0, 0, 2 ** 62)
+    streams = request.app["corp_streams"]
+    key = f"u:{v.user_id}" if v.user_id is not None else f"ip:{client_ip(request)}"
+    if sum(streams.values()) >= MAX_STREAMS_TOTAL or streams.get(key, 0) >= MAX_STREAMS_PER_KEY:
+        raise ApiError(429, "Слишком много открытых потоков.", "too_many_streams")
+    streams[key] = streams.get(key, 0) + 1
+    wake = asyncio.Event()                                    # будится журналом при новых событиях в этом процессе
+    request.app["corp_waiters"].add(wake)
+    _audit_owner_read(request, v, "stream")
+    resp = web.StreamResponse(headers={"Content-Type": "text/event-stream; charset=utf-8",
+                                       "Cache-Control": "no-cache, no-store", "X-Accel-Buffering": "no"})
+    try:
+        await resp.prepare(request)
+        await resp.write(f"retry: 5000\n\n".encode())
+        await resp.write(_sse("hello", {"protocol": STREAM_PROTOCOL, "scope": _scope(v),
+                                        "since": None if want_snapshot else since, "heartbeat_s": HEARTBEAT_S,
+                                        "max_stream_s": MAX_STREAM_S, "ts": now_iso()}))
+        if want_snapshot:
+            snap = {"scope": _scope(v), **(await asyncio.to_thread(snapshot, rt, v))}
+            await resp.write(_sse("snapshot", snap, snap["server_seq"]))
+            cursor = snap["server_seq"]
+        else:
+            cursor = since
+        started = last_beat = time.monotonic()
+        while True:
+            page = await asyncio.to_thread(rt.journal.query, v, since=cursor, limit=200, **filters)
+            if page["resync_required"]:
+                await resp.write(_sse("resync", {"reason": "события до этого номера удалены по сроку хранения",
+                                                 "pruned_through_seq": page["pruned_through_seq"]}))
+                break
+            for e in page["events"]:
+                await resp.write(_sse("agent_event", e, e["server_seq"]))
+            cursor = max(cursor, page["next_since"])      # пропуски номеров при фильтрации — допустимы
+            now = time.monotonic()
+            if now - last_beat >= HEARTBEAT_S:
+                await resp.write(_sse("heartbeat", {"server_seq": page["server_seq"], "cursor": cursor,
+                                                    "scope": _scope(v), "ts": now_iso()}))
+                last_beat = now
+            if now - started >= MAX_STREAM_S:
+                await resp.write(_sse("reconnect", {"cursor": cursor}))
+                break
+            if not page["more"]:
+                try:                                          # опрос — запасной путь (запись другим процессом)
+                    await asyncio.wait_for(wake.wait(), POLL_S)
+                except asyncio.TimeoutError:
+                    pass
+                wake.clear()
+    except (ConnectionResetError, asyncio.CancelledError):
+        pass
+    finally:
+        request.app["corp_waiters"].discard(wake)
+        streams[key] = streams.get(key, 1) - 1
+        if streams[key] <= 0:
+            streams.pop(key, None)
+    return resp
+
+
+UNAVAILABLE = [
+    {"feature": "Котировки криптоактивов и выводы о BTC", "why": "нет источника, разрешённого для показа и эталона "
+     "(Source Policy, решение владельца «вариант В»); отчёты прямо пишут, что реакция активов не анализировалась"},
+    {"feature": "Новости", "why": "CoinDesk и Cointelegraph отключены: нужны письменные разрешения изданий"},
+    {"feature": "SEC", "why": "SEC требует контакт отправителя в User-Agent — ждём служебный контакт владельца"},
+    {"feature": "ECB, CFTC, ESMA", "why": "ECB API недоступен (503); у CFTC и ESMA нет подтверждённых лент"},
+    {"feature": "LLM-сотрудники", "why": "платные модели запрещены ($0); локальная модель — только на ПК владельца"},
+    {"feature": "Планировщик в фоне", "why": "включается только флагом CORP_SCHEDULER_ENABLED=1 после разрешения"},
+    {"feature": "Директор, исследователь стратегий, бэктест, on-chain", "why": "роли запланированы, не реализованы "
+     "в контуре корпорации — показаны как вакансии"},
+    {"feature": "Торговля", "why": "у агентов нет торговых прав; реальная и тестовая биржевая торговля выключены"},
+]
+
+
+def _staff(rt) -> dict:
+    allr = rt.registry.all()
+    by = {}
+    for a in allr:
+        st = a["operational_status"] if a["operational_status"] != "active" else ("active" if a["enabled"]
+                                                                                    else "disabled")
+        by[st] = by.get(st, 0) + 1
+    return {"registered": len(allr), "by_status": by,
+            "not_working": [{"agent_id": a["agent_id"], "display_name": a["display_name"],
+                             "status": a["operational_status"] if a["operational_status"] != "active" else "disabled"}
+                            for a in allr if a["operational_status"] != "active" or not a["enabled"]]}
+
+
+def _storage(rt) -> dict:
+    d = getattr(rt, "data_dir", None)
+    if not d or not os.path.isdir(d):
+        return {"measured": False}
+    files = {f: os.path.getsize(os.path.join(d, f)) for f in sorted(os.listdir(d))
+             if f.endswith((".db", ".db-wal"))}                  # WAL: свежие записи ещё не перенесены в .db
+    return {"measured": True, "files_bytes": files, "total_mb": round(sum(files.values()) / 2 ** 20, 2)}
+
+
+def _resources() -> dict:
+    out = {"measured": False}
+    try:
+        with open("/proc/self/status", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("VmRSS:"):
+                    out["rss_mb"] = round(int(line.split()[1]) / 1024, 1)
+                    out["measured"] = True
+        with open("/proc/loadavg", encoding="utf-8") as f:
+            out["loadavg_1m"] = float(f.read().split()[0])
+    except OSError:
+        pass
+    out["process_cpu_s"] = round(time.process_time(), 2)
+    return out
+
+
+async def api_overview(request: web.Request) -> web.Response:
+    require_perm(request, "corp.read")
+    rt = _rt(request)
+
+    def build():
+        return {"queue": rt.orch.queue(is_owner=True, limit=50), "workflows": rt.orch.workflows(is_owner=True),
+                "sources": sources.status_table(), "regulators": regulatory.status(),
+                "macro_fetches": rt.store.fetches(10), "journal": rt.journal.stats(),
+                "scheduler": request.app["corp_service"].status(),
+                "ai_providers": ai_provider.providers_status(), "resources": _resources(),
+                "costs": {"usd": 0.0, "llm_tokens": 0, "paid_services": 0,
+                          "note": "платных API и моделей нет; затраты — только CPU существующего сервера"},
+                "http_requests_today": {s: rt.fetcher.used_today(s) for s in ("bls", "nyfed", "eurostat",
+                                                                               "fed_board")},
+                "http_limits": {k: sources.SOURCES[k].limits.get("requests_per_day") for k in ("bls", "nyfed",
+                                                                                              "eurostat", "fed_board")},
+                "staff": _staff(rt), "errors": rt.orch.recent_errors(20), "handoffs": rt.orch.handoffs.recent(30),
+                "reports": rt.orch.latest_reports(8), "storage": _storage(rt),
+                "unavailable_features": UNAVAILABLE}
+    return json_resp({"ok": True, **(await asyncio.to_thread(build))})
+
+
+async def api_workflow(request: web.Request) -> web.Response:
+    v = _viewer(request)
+    wid = request.match_info["wid"]
+    if not wid.startswith("wf_") or len(wid) > 40:
+        raise ApiError(400, "Неверный идентификатор.", "bad_request")
+    wf = await asyncio.to_thread(_rt(request).orch.workflow, wid)
+    if wf is None or not (v.is_owner or (v.user_id is not None and wf["owner_user_id"] == v.user_id)):
+        raise ApiError(404, "Не найдено.", "not_found")       # чужой workflow неотличим от несуществующего
+    return json_resp({"ok": True, "workflow": wf})
+
+
+async def api_research(request: web.Request) -> web.Response:
+    uid = require_perm(request, "corp.manage")
+    rt = _rt(request)
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        body = {}
+    kind = (body or {}).get("kind", "macro_brief")
+    if kind not in ("macro_brief", "calendar"):
+        raise ApiError(400, "Разрешены только задания macro_brief и calendar.", "bad_request")
+    idem = (request.headers.get("X-Idempotency-Key") or "")[:64] or None
+    try:
+        sub = await asyncio.to_thread(lambda: rt.start(kind, owner_user_id=uid, idempotency_key=idem))
+    except QueueFull as exc:
+        raise ApiError(429, str(exc)[:200], "queue_full") from None
+    except Exception as exc:  # noqa: BLE001
+        raise ApiError(409, f"Задание не создано: {exc}"[:200], "conflict") from None
+    audit("corp.research", actor_id=uid, channel="web", target=sub["workflow_id"], result="ok", ip=client_ip(request))
+    if not sub["duplicate"]:
+        t = asyncio.create_task(asyncio.to_thread(rt.drain))
+        request.app["corp_bg"].add(t)
+        t.add_done_callback(request.app["corp_bg"].discard)
+    return json_resp({"ok": True, **sub})
+
+
+async def api_cancel(request: web.Request) -> web.Response:
+    uid = require_perm(request, "corp.manage")
+    wid = request.match_info["wid"]
+    n = await asyncio.to_thread(lambda: _rt(request).orch.cancel(wid, actor_id=uid))
+    audit("corp.cancel", actor_id=uid, channel="web", target=wid, result="ok", ip=client_ip(request))
+    return json_resp({"ok": True, "cancelled_tasks": n})
+
+
+async def api_agent_enabled(request: web.Request) -> web.Response:
+    uid = require_perm(request, "corp.manage")
+    aid = request.match_info["aid"]
+    try:
+        body = await request.json()
+        enabled = bool(body["enabled"])
+    except Exception:  # noqa: BLE001
+        raise ApiError(400, "Ожидался JSON {\"enabled\": true|false}.", "bad_request") from None
+    rt = _rt(request)
+    try:
+        await asyncio.to_thread(lambda: rt.registry.set_enabled(aid, enabled, actor_id=uid, ts=now_iso()))
+    except RegistryError as exc:
+        raise ApiError(409, str(exc), "conflict") from None
+    rt.orch.emit("agent.enabled" if enabled else "agent.disabled", aid, payload={"by": "owner"})
+    audit("corp.agent_enabled", actor_id=uid, channel="web", target=aid, result=str(enabled), ip=client_ip(request))
+    return json_resp({"ok": True, "agent_id": aid, "enabled": enabled})
+
+
+async def command_center(request: web.Request) -> web.StreamResponse:
+    return web.FileResponse(_PAGE, headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
+
+
+async def _startup(app: web.Application) -> None:
+    loop = asyncio.get_running_loop()
+
+    def _wake_all():
+        for ev in list(app["corp_waiters"]):
+            ev.set()
+
+    def _on_append():                                 # вызывается из потоков исполнителей и из цикла событий
+        loop.call_soon_threadsafe(_wake_all)
+    app["corp_on_append"] = _on_append
+    app["corp"].journal.listeners.append(_on_append)
+    if enabled_by_env():                              # по умолчанию выключено; в production — только с разрешения
+        app["corp_stop"] = asyncio.Event()
+        app["corp_loop"] = asyncio.create_task(app["corp_service"].loop(app["corp_stop"]))
+
+
+async def _cleanup(app: web.Application) -> None:
+    if app.get("corp_on_append") in app["corp"].journal.listeners:
+        app["corp"].journal.listeners.remove(app["corp_on_append"])
+    if app.get("corp_stop") is not None:
+        app["corp_stop"].set()
+    for t in list(app["corp_bg"]) + ([app["corp_loop"]] if app.get("corp_loop") else []):
+        t.cancel()
+
+
+def _default_runtime():
+    from corp.runtime import Runtime
+    return Runtime()
+
+
+RUNTIME_FACTORY = _default_runtime          # тесты подменяют фабрику (данные без сети)
+
+
+def setup(app: web.Application, runtime=None) -> None:
+    if runtime is None:
+        runtime = RUNTIME_FACTORY()
+    app["corp"] = runtime
+    app["corp_service"] = CorpService(runtime)
+    app["corp_streams"] = {}
+    app["corp_waiters"] = set()
+    app["corp_bg"] = set()
+    app.router.add_get("/api/agents", api_agents)
+    app.router.add_get("/api/events", api_events)
+    app.router.add_get("/api/events/stream", api_events_stream)
+    app.router.add_get("/api/corp/overview", api_overview)
+    app.router.add_get("/api/corp/workflows/{wid}", api_workflow)
+    app.router.add_post("/api/corp/research", api_research)
+    app.router.add_post("/api/corp/workflows/{wid}/cancel", api_cancel)
+    app.router.add_post("/api/corp/agents/{aid}/enabled", api_agent_enabled)
+    app.router.add_get("/owner/command", command_center)
+    app.on_startup.append(_startup)
+    app.on_cleanup.append(_cleanup)

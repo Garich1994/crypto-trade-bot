@@ -6,8 +6,14 @@
 Защита от множественных проверок:
 1. Каждая сгенерированная гипотеза включается в семейство СРАЗУ (даже если её никогда не проверят) — нельзя
    «нагенерировать сотню и показать лучшую».
-2. Уровень значимости фиксируется при регистрации: α = 0,05 / размер семейства на этот момент (Бонферрони);
-   при оценке дополнительно сообщается поправка Бенджамини–Хохберга по всему семейству.
+2. Поправка Бонферрони с ЗАРАНЕЕ объявленным размером семейства (`FAMILY_DECLARED` на владельца и версию
+   шаблонов): α каждой гипотезы = 0,05 / FAMILY_DECLARED — одинаково для всех членов семейства, независимо от
+   порядка регистрации (Phase 07: прежнее α = 0,05 / размер на момент регистрации давало первым гипотезам более
+   мягкий порог). Когда семейство заполнено, новые гипотезы получают статус `family_budget_exhausted` и не
+   проверяются, пока владелец не объявит новое семейство. Дополнительно сообщается поправка Бенджамини–Хохберга
+   (`bh_adjust`) с тем же m = FAMILY_DECLARED.
+5. Гипотеза из синтетических/сценарных наблюдений не может быть связана с правилом и перспективным протоколом
+   (`link_lab`/`forward_spec` отказывают): подтверждающая проверка — только для наблюдений на исторических данных.
 3. Число новых гипотез за прогон ограничено (`MAX_PER_RUN`).
 4. Гипотеза с теми же материальными полями не создаётся повторно; изменённые условия — новая ВЕРСИЯ той же линии.
 
@@ -30,11 +36,12 @@ from backtest_engine import prospective
 TEMPLATE_VERSION = "mi-templates-1"
 MAX_PER_RUN = 5
 ALPHA = 0.05
-STATUSES = ("proposed", "blocked_data", "linked_strategy", "forward_registered", "retired")
+FAMILY_DECLARED = 50
+STATUSES = ("proposed", "blocked_data", "linked_strategy", "forward_registered", "retired", "family_budget_exhausted")
 _TRANSITIONS = {"proposed": {"linked_strategy", "retired", "blocked_data"},
                 "blocked_data": {"proposed", "retired"},
                 "linked_strategy": {"forward_registered", "retired"},
-                "forward_registered": {"retired"}, "retired": set()}
+                "forward_registered": {"retired"}, "retired": set(), "family_budget_exhausted": {"retired"}}
 
 
 class HypothesisError(Exception):
@@ -88,7 +95,8 @@ _BASE_FAIL = ("эффект — следствие малой выборки и�
               "смена режима рынка после наблюдения")
 
 
-def generate(observations: dict, *, tf: str, max_per_run: int = MAX_PER_RUN) -> list[Hypothesis]:
+def generate(observations: dict, *, tf: str, max_per_run: int = MAX_PER_RUN,
+             data_labels: tuple = ()) -> list[Hypothesis]:
     """observations: {"regime": {sym: regime-result}, "anomalies": [items], "correlation": result}.
     Детерминированно: одинаковые наблюдения → одинаковые гипотезы в одинаковом порядке."""
     out: list[Hypothesis] = []
@@ -137,8 +145,23 @@ def generate(observations: dict, *, tf: str, max_per_run: int = MAX_PER_RUN) -> 
     for h in out:
         if h.hypothesis_id not in seen:
             seen.add(h.hypothesis_id)
-            uniq.append(h)
+            uniq.append(Hypothesis(**{**h.__dict__, "observation_source": {**h.observation_source,
+                                                                           "data_labels": list(data_labels)}}))
     return uniq[:max_per_run]
+
+
+def bh_adjust(pvalues: list[float], m: int = FAMILY_DECLARED) -> list[float]:
+    """Поправка Бенджамини–Хохберга (q-значения) при размере семейства m (≥ числа p-значений)."""
+    n = len(pvalues)
+    m = max(int(m), n)
+    order = sorted(range(n), key=lambda i: pvalues[i])
+    q = [0.0] * n
+    prev = 1.0
+    for rank in range(n, 0, -1):
+        i = order[rank - 1]
+        prev = min(prev, pvalues[i] * m / rank)
+        q[i] = min(1.0, prev)
+    return q
 
 
 SCHEMA = """
@@ -191,12 +214,13 @@ class HypothesisBook:
                                   (int(owner_user_id), h.lineage_id)).fetchone()[0]
             fam = 1 + con.execute("SELECT COUNT(*) FROM mi_hypotheses WHERE owner_user_id=?",
                                   (int(owner_user_id),)).fetchone()[0]
-            status = "blocked_data" if h.missing_data else "proposed"
+            status = ("family_budget_exhausted" if fam > FAMILY_DECLARED else
+                      "blocked_data" if h.missing_data else "proposed")
             con.execute("INSERT INTO mi_hypotheses VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                         (hid, int(owner_user_id), h.lineage_id, ver, now,
                          json.dumps(h.material(), ensure_ascii=False, sort_keys=True, default=str),
                          json.dumps(h.observation_source, ensure_ascii=False, sort_keys=True, default=str),
-                         fam, ALPHA / fam, status, None, None))
+                         fam, ALPHA / FAMILY_DECLARED, status, None, None))
         return hid, True
 
     def get(self, hid: str, *, owner_user_id: int) -> dict | None:
@@ -224,6 +248,13 @@ class HypothesisBook:
             con.execute("UPDATE mi_hypotheses SET status=?, note=?, lab_hypothesis_id=COALESCE(?, lab_hypothesis_id) "
                         "WHERE owner_user_id=? AND hypothesis_id=?", (to, note, lab_id, int(owner_user_id), hid))
 
+    @staticmethod
+    def _require_historical(h: dict) -> None:
+        labels = h["observation"].get("data_labels")
+        if labels != ["historical"]:
+            raise HypothesisError("подтверждающая проверка запрещена: наблюдение не на исторических данных "
+                                  f"(метки {labels or 'не указаны'})")
+
     def link_lab(self, hid: str, *, owner_user_id: int, registry, study_id: str, strategy: str, version: str,
                  code_hash: str, params: dict) -> str:
         """Регистрация реализованного правила в Strategy Lab (параметры там замораживаются триггером)."""
@@ -232,6 +263,7 @@ class HypothesisBook:
             raise HypothesisError("гипотеза не найдена")
         if h["status"] != "proposed":
             raise HypothesisError(f"связать можно только гипотезу в статусе proposed (сейчас {h['status']})")
+        self._require_historical(h)
         lab_id = registry.register(study_id, strategy, version, code_hash, params,
                                    note=f"market_intel:{hid} α={h['alpha']:.5f}")
         self.set_status(hid, "linked_strategy", owner_user_id=owner_user_id, lab_id=lab_id,
@@ -243,6 +275,7 @@ class HypothesisBook:
         h = self.get(hid, owner_user_id=owner_user_id)
         if h is None or h["status"] != "linked_strategy":
             raise HypothesisError("перспективная проверка — только для гипотезы, связанной с реализованным правилом")
+        self._require_historical(h)
         m = h["material"]
         return {"tf": m["tf"], "symbols": list(m["universe"]), "source": source, "market": market,
                 "min_days": max(prospective.MIN_DAYS, m["test_criteria"]["min_days"]),

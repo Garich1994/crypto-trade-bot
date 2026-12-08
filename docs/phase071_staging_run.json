@@ -1,0 +1,272 @@
+{
+ "data_dir": "временный каталог",
+ "mode": "реальные источники",
+ "rss_mb_start": 102.3,
+ "concurrent": {
+  "macro_brief": {
+   "status": "succeeded",
+   "tasks": [
+    [
+     "regulatory_scan",
+     "succeeded",
+     1,
+     218
+    ],
+    [
+     "owner_report",
+     "succeeded",
+     1,
+     0
+    ],
+    [
+     "mi_coordination",
+     "succeeded",
+     1,
+     0
+    ],
+    [
+     "risk_review",
+     "succeeded",
+     1,
+     0
+    ],
+    [
+     "independent_validation",
+     "succeeded",
+     1,
+     0
+    ],
+    [
+     "macro_analysis",
+     "succeeded",
+     1,
+     15
+    ],
+    [
+     "collect_bls",
+     "succeeded",
+     1,
+     484
+    ],
+    [
+     "collect_nyfed",
+     "succeeded",
+     1,
+     250
+    ],
+    [
+     "collect_eurostat",
+     "succeeded",
+     1,
+     281
+    ],
+    [
+     "load_fomc",
+     "succeeded",
+     1,
+     218
+    ]
+   ]
+  },
+  "calendar": {
+   "status": "succeeded",
+   "tasks": [
+    [
+     "collect_bls_calendar",
+     "succeeded",
+     1,
+     203
+    ],
+    [
+     "load_fomc_calendar",
+     "succeeded",
+     1,
+     0
+    ],
+    [
+     "calendar_report",
+     "succeeded",
+     1,
+     0
+    ]
+   ]
+  }
+ },
+ "live_stream": {
+  "agent_events": 91,
+  "per_workflow": {
+   "wf_f8873c6726454980a0447aea68219b5c": 74,
+   "wf_8d360af5ae41449280aff5ac7db8a50b": 17
+  },
+  "switches_between_workflows": 5,
+  "heartbeats": 4
+ },
+ "second_brief_changes": {
+  "first_collection": false,
+  "counts": {
+   "new": 0,
+   "revision": 0
+  },
+  "lines": [
+   "• новых значений и пересмотров нет"
+  ]
+ },
+ "calendar_upcoming": [
+  [
+   "2026-12-09",
+   "FOMC meeting 2026-12-08..12-09 (SEP)",
+   "fed_board"
+  ],
+  [
+   "2026-12-10 13:30 UTC",
+   "Consumer Price Index",
+   "bls"
+  ]
+ ],
+ "calendar_unavailable": [],
+ "overview": {
+  "journal": {
+   "rows": 192,
+   "head_seq": 192,
+   "pruned_through_seq": 0,
+   "rejected_total": 0,
+   "pruned_total": 0,
+   "rejects_by_reason": [],
+   "db_bytes": 204800,
+   "max_rows": 500000,
+   "retention_days": 30.0
+  },
+  "http_requests_today": {
+   "bls": 6,
+   "nyfed": 2,
+   "eurostat": 2,
+   "fed_board": 4
+  },
+  "http_limits": {
+   "bls": 25,
+   "nyfed": 200,
+   "eurostat": 100,
+   "fed_board": 100
+  },
+  "costs": {
+   "usd": 0.0,
+   "llm_tokens": 0,
+   "paid_services": 0,
+   "note": "платных API и моделей нет; затраты — только CPU существующего сервера"
+  },
+  "staff": {
+   "registered": 20,
+   "by_status": {
+    "planned": 4,
+    "active": 13,
+    "unavailable": 3
+   },
+   "not_working": [
+    {
+     "agent_id": "ai_management.ai_director",
+     "display_name": "Директор (план)",
+     "status": "planned"
+    },
+    {
+     "agent_id": "data_center.ecb_collector",
+     "display_name": "Сборщик ЕЦБ",
+     "status": "unavailable"
+    },
+    {
+     "agent_id": "intelligence.market_intelligence_director",
+     "display_name": "Директор Market Intelligence (Phase 06, не подключён)",
+     "status": "unavailable"
+    },
+    {
+     "agent_id": "intelligence.news_analyst",
+     "display_name": "Новостной аналитик",
+     "status": "unavailable"
+    },
+    {
+     "agent_id": "intelligence.onchain_analyst",
+     "display_name": "On-chain аналитик",
+     "status": "planned"
+    },
+    {
+     "agent_id": "market_research.strategy_researcher",
+     "display_name": "Исследователь стратегий",
+     "status": "planned"
+    },
+    {
+     "agent_id": "strategy_lab.backtesting_engine",
+     "display_name": "Бэктест (Phase 05)",
+     "status": "planned"
+    }
+   ]
+  },
+  "storage": {
+   "measured": true,
+   "files_bytes": {
+    "agent_events.db": 204800,
+    "agent_events.db-wal": 4132392,
+    "agent_registry.db": 28672,
+    "http_quota.db": 12288,
+    "macro.db": 4096,
+    "macro.db-wal": 3683312,
+    "orchestrator.db": 4096,
+    "orchestrator.db-wal": 2327832,
+    "schedule.db": 12288
+   },
+   "total_mb": 9.93
+  },
+  "errors": 0
+ },
+ "restart": {
+  "head_before": 192,
+  "first_after": 193,
+  "recovered": {
+   "requeued": 0,
+   "failed": 0,
+   "redelivered": 0,
+   "lost": 0
+  },
+  "stuck_tasks": 0,
+  "workflows_visible": 5
+ },
+ "journal_events_total": {
+  "rows": 193,
+  "head_seq": 193,
+  "pruned_through_seq": 0,
+  "rejected_total": 0,
+  "pruned_total": 0,
+  "rejects_by_reason": [],
+  "db_bytes": 204800,
+  "max_rows": 500000,
+  "retention_days": 30.0
+ },
+ "db_bytes": {
+  "agent_events.db": 204800,
+  "agent_events.db-wal": 4132392,
+  "agent_registry.db": 28672,
+  "http_quota.db": 12288,
+  "macro.db": 4096,
+  "macro.db-wal": 3683312,
+  "orchestrator.db": 4096,
+  "orchestrator.db-wal": 2327832,
+  "schedule.db": 12288
+ },
+ "elapsed_s": 11.03,
+ "process_cpu_s": 4.06,
+ "rss_mb_end": 112.8,
+ "checks": {
+  "idempotent_duplicate": true,
+  "both_succeeded": true,
+  "hello_then_snapshot": true,
+  "wf_seq_ordered_per_workflow": true,
+  "replay_same_order": true,
+  "resume_no_loss_no_dup": true,
+  "user_a_isolated": true,
+  "guest_sees_nothing_private": true,
+  "foreign_workflow_404": true,
+  "cancel_queued_no_network": true,
+  "scheduler_runs_once_per_slot": true,
+  "second_brief_reports_changes_honestly": true,
+  "restart_continues_numbering": true,
+  "no_trading_permissions": true
+ }
+}

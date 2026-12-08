@@ -765,6 +765,9 @@ def create_app() -> web.Application:
     app.router.add_get("/api/admin/rejections", api_admin_rejections)
     from miniapp import lab_api              # Strategy Laboratory (Phase 04.1): только владелец
     lab_api.setup(app)
+    if os.environ.get("CORP_API_ENABLED", "").strip() == "1":   # Phase 07: по умолчанию выключено
+        from corp import api as corp_api
+        corp_api.setup(app)
     # Статика: локально поставленные библиотеки (TradingView Lightweight Charts).
     _vendor = _INDEX.parent / "vendor"
     if _vendor.is_dir():

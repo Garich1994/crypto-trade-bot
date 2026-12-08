@@ -1,0 +1,271 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CryptoPilot · Owner Command Center</title>
+<style>
+  body{margin:0;background:#0f1117;color:#e6e8ee;font:14px/1.45 system-ui,Segoe UI,Roboto,sans-serif}
+  main{max-width:1240px;margin:0 auto;padding:16px}
+  h1{font-size:20px;margin:0 0 4px} h2{font-size:16px;margin:24px 0 8px;color:#c9cfdb}
+  .note{color:#8d96a8;font-size:12px} .bad{color:#f09aa4} .ok{color:#7fd3a3} .warn{color:#e8c26a}
+  table{width:100%;border-collapse:collapse;font-size:13px} th,td{padding:5px 7px;border-bottom:1px solid #222838;text-align:left;vertical-align:top}
+  th{color:#8d96a8;font-weight:500} .pill{display:inline-block;padding:1px 7px;border-radius:9px;background:#222838;font-size:12px}
+  .pill.running,.pill.succeeded,.pill.acked,.pill.ok{background:#173b2a;color:#7fd3a3}
+  .pill.error,.pill.failed,.pill.timed_out,.pill.lost{background:#4a1d24;color:#f09aa4}
+  .pill.planned,.pill.unavailable,.pill.disabled,.pill.skipped,.pill.cancelled{color:#8d96a8}
+  .pill.awaiting_approval,.pill.sent,.pill.queued,.pill.pending{background:#4a3c14;color:#e8c26a}
+  button,select,input{background:#26324a;color:#e6e8ee;border:1px solid #33405c;border-radius:6px;padding:4px 10px}
+  button{cursor:pointer} button:disabled{opacity:.4;cursor:default} .bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+  #live{font-size:12px} pre{white-space:pre-wrap;background:#151a24;padding:10px;border-radius:6px;font-size:12.5px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px}
+  .card{background:#151a24;border:1px solid #222838;border-radius:8px;padding:10px} .card b{font-size:18px;display:block}
+  nav a{color:#9db4e8;margin-right:12px;font-size:13px;text-decoration:none}
+</style>
+</head>
+<body>
+<main>
+  <h1>Owner Command Center</h1>
+  <div class="note">Все состояния вычислены из журнала событий сервера. Сотрудники — алгоритмы и службы (LLM не
+    подключены). Здесь нет торговых показателей: у агентов нет торговых разрешений. Визуальные состояния (кофе,
+    отдых) — только отображение простоя, они не влияют на работу.</div>
+  <div class="bar" style="margin-top:10px">
+    <button id="run">Запустить макро-бриф</button>
+    <button id="runcal">Обновить календарь</button>
+    <span id="live" class="note">поток: подключение…</span>
+    <span id="msg"></span>
+  </div>
+  <nav style="margin-top:8px"><a href="#s-sum">сводка</a><a href="#s-staff">сотрудники</a><a href="#s-cur">текущие
+    задачи</a><a href="#s-done">завершённые</a><a href="#s-err">ошибки</a><a href="#s-hand">передачи</a><a
+    href="#s-res">результаты</a><a href="#s-src">источники</a><a href="#s-sched">планировщик</a><a
+    href="#s-hist">история</a><a href="#s-na">недоступно</a></nav>
+
+  <h2 id="s-sum">Сводка: ресурсы и расходы</h2><div id="summary" class="grid"></div>
+  <h2 id="s-staff">Сотрудники по отделам</h2><div id="staffcount" class="note"></div><div id="agents"></div>
+  <h2 id="s-cur">Текущие задачи</h2><div id="current"></div>
+  <h2 id="s-done">Завершённые задачи</h2><div id="done"></div>
+  <h2 id="s-err">Ошибки</h2><div id="errors"></div>
+  <h2 id="s-hand">Передачи информации между сотрудниками</h2><div id="handoffs"></div>
+  <h2 id="s-res">Результаты исследований</h2><div id="reports"></div><div id="report"></div>
+  <h2 id="s-src">Источники данных</h2><div id="sources"></div>
+  <h2 id="s-sched">Планировщик</h2><div id="sched"></div>
+  <h2 id="s-hist">История событий</h2>
+  <div class="bar"><select id="ftype"><option value="">все типы</option></select>
+    <input id="fagent" placeholder="agent_id (например, data_center.bls_collector)" size="40">
+    <button id="hload">показать</button><button id="hmore">ещё</button></div>
+  <div id="history"></div>
+  <h2>Живой поток</h2><div id="events"></div>
+  <h2 id="s-na">Недоступные функции и почему</h2><div id="na"></div>
+</main>
+<script>
+"use strict";
+const H = {"X-CP-Request": "1", "Content-Type": "application/json"};
+const $ = (s) => document.querySelector(s);
+function el(tag, attrs, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === null || v === undefined) continue;
+    if (k === "class") e.className = v; else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else e.setAttribute(k, v);
+  }
+  for (const k of kids) e.append(k instanceof Node ? k : document.createTextNode(k == null ? "—" : String(k)));
+  return e;
+}
+function table(cols, rows, empty) {
+  if (!rows || !rows.length) return el("div", {class: "note"}, empty || "нет записей");
+  const t = el("table", {}, el("tr", {}, ...cols.map((c) => el("th", {}, c[0]))));
+  for (const r of rows) t.append(el("tr", {}, ...cols.map((c) => el("td", {}, c[1](r)))));
+  return t;
+}
+const pill = (t) => el("span", {class: "pill " + t}, t);
+const tms = (ms) => (ms ? new Date(ms).toISOString().replace("T", " ").slice(0, 19) + "Z" : "—");
+const card = (title, value, note) => el("div", {class: "card"}, el("span", {class: "note"}, title), el("b", {}, value),
+                                        note ? el("span", {class: "note"}, note) : "");
+async function api(path, opts) {
+  const r = await fetch(path, {credentials: "same-origin", cache: "no-store", ...(opts || {})});
+  const j = await r.json().catch(() => ({ok: false, error: "некорректный ответ"}));
+  if (r.status === 401) throw new Error("Нужен вход: откройте главную страницу и войдите через Telegram.");
+  if (r.status === 403) throw new Error("Страница доступна только владельцу.");
+  if (!j.ok) throw new Error(j.error || ("ошибка " + r.status));
+  return j;
+}
+function msg(t, bad) { const m = $("#msg"); m.textContent = t || ""; m.className = bad ? "bad" : "note"; }
+
+async function toggle(a) {
+  try { await api(`/api/corp/agents/${encodeURIComponent(a.agent_id)}/enabled`,
+                  {method: "POST", headers: H, body: JSON.stringify({enabled: !a.enabled})}); msg("сохранено"); }
+  catch (e) { msg(e.message, true); }
+  refresh();
+}
+async function cancel(wid) {
+  try { await api(`/api/corp/workflows/${wid}/cancel`, {method: "POST", headers: H, body: "{}"}); msg("отменено"); }
+  catch (e) { msg(e.message, true); }
+  refresh();
+}
+async function showReport(wid) {
+  try {
+    const j = await api(`/api/corp/workflows/${wid}`);
+    const t = j.workflow.tasks.find((x) => x.name === "owner_report" || x.name === "calendar_report") || {};
+    const failed = j.workflow.tasks.filter((x) => x.error);
+    $("#report").replaceChildren(el("h2", {}, "Отчёт " + wid),
+      el("pre", {}, t.result ? t.result.text : "Отчёт не сформирован (" + (t.status || "нет задачи") + ")."),
+      table([["задача", (x) => x.name], ["статус", (x) => pill(x.status)], ["ошибка", (x) => JSON.stringify(x.error)]],
+            failed, "ошибок нет"));
+    $("#report").scrollIntoView();
+  } catch (e) { msg(e.message, true); }
+}
+function renderAgents(snap) {
+  const deps = {};
+  for (const a of snap.agents) (deps[a.department_name] = deps[a.department_name] || []).push(a);
+  const box = el("div");
+  for (const [d, list] of Object.entries(deps)) {
+    box.append(el("div", {class: "note", style: "margin-top:8px"}, d));
+    box.append(table([
+      ["сотрудник", (a) => a.display_name], ["вид", (a) => a.agent_kind], ["состояние", (a) => pill(a.operational_state)],
+      ["визуально", (a) => a.visual_state], ["текущая задача", (a) => a.current_task || "—"],
+      ["последняя", (a) => a.last_task || "—"], ["передаёт", (a) => (a.pending_handoffs || []).join(", ") || "—"],
+      ["модуль", (a) => (a.operational_status === "active"
+          ? el("button", {onclick: () => toggle(a), disabled: a.critical && a.enabled ? "" : null,
+                          title: a.critical ? "критическую службу нельзя выключить" : null},
+               a.critical && a.enabled ? "критическая" : (a.enabled ? "выключить" : "включить"))
+          : (a.operational_status === "planned" ? "вакансия" : "недоступен"))],
+    ], list));
+  }
+  $("#agents").replaceChildren(box);
+}
+async function refresh() {
+  try {
+    const [snap, ov] = await Promise.all([api("/api/agents"), api("/api/corp/overview")]);
+    renderAgents(snap);
+    const st = ov.staff;
+    $("#staffcount").textContent = `зарегистрировано ${st.registered}: ` +
+      Object.entries(st.by_status).map(([k, v]) => `${k} ${v}`).join(", ");
+    const res = ov.resources, stor = ov.storage;
+    $("#summary").replaceChildren(
+      card("Расходы", "$" + ov.costs.usd.toFixed(2), "LLM-токены " + ov.costs.llm_tokens + " · платных сервисов " + ov.costs.paid_services),
+      card("Память процесса", res.measured ? res.rss_mb + " МБ" : "не измерено", res.measured ? "load 1 мин " + res.loadavg_1m : "нет /proc на этой ОС"),
+      card("CPU процесса", res.process_cpu_s + " с", "с момента запуска"),
+      card("Хранилище корпорации", stor.measured ? stor.total_mb + " МБ" : "—", "SQLite-файлы"),
+      card("Журнал событий", ov.journal.rows, "server_seq " + ov.journal.head_seq + " · отклонено " + ov.journal.rejected_total),
+      card("Задачи", Object.entries(ov.queue.counts || {}).map(([k, v]) => `${k} ${v}`).join(" · ") || "нет"),
+      card("Передачи", Object.entries(ov.handoffs.counts || {}).map(([k, v]) => `${k} ${v}`).join(" · ") || "нет"),
+      card("Запросы к источникам сегодня", Object.entries(ov.http_requests_today).map(([k, v]) =>
+           `${k} ${v}/${ov.http_limits[k] || "?"}`).join(" · ")));
+    const tasks = ov.queue.tasks;
+    $("#current").replaceChildren(table([
+      ["задача", (t) => t.name], ["агент", (t) => t.agent_id], ["workflow", (t) => t.kind],
+      ["статус", (t) => pill(t.status)], ["попыток", (t) => t.attempts], ["создана", (t) => tms(t.created_ms)],
+    ], tasks.filter((t) => ["queued", "running", "pending", "awaiting_approval"].includes(t.status)), "сейчас задач нет"));
+    $("#done").replaceChildren(table([
+      ["задача", (t) => t.name], ["агент", (t) => t.agent_id], ["статус", (t) => pill(t.status)],
+      ["CPU, мс", (t) => t.cpu_ms], ["завершена", (t) => tms(t.finished_ms)],
+    ], tasks.filter((t) => ["succeeded", "skipped", "cancelled"].includes(t.status)).slice(0, 30)));
+    $("#errors").replaceChildren(table([
+      ["задача", (t) => t.name], ["агент", (t) => t.agent_id], ["статус", (t) => pill(t.status)],
+      ["попыток", (t) => t.attempts], ["ошибка", (t) => (t.error && (t.error.message || t.error.code)) || JSON.stringify(t.error)],
+      ["когда", (t) => tms(t.finished_ms)],
+    ], ov.errors, "ошибок нет"));
+    $("#handoffs").replaceChildren(table([
+      ["от", (h) => h.source_agent], ["кому", (h) => h.target_agent], ["статус", (h) => pill(h.status)],
+      ["попыток", (h) => h.attempts], ["отправлено", (h) => tms(h.last_sent_ms)], ["подтверждено", (h) => tms(h.acked_ms)],
+      ["hash", (h) => (h.result_hash || "").slice(0, 18) + "…"],
+    ], ov.handoffs.items.slice(0, 20), "передач пока не было"));
+    $("#reports").replaceChildren(table([
+      ["вид", (w) => w.kind], ["завершён", (w) => tms(w.finished_ms)], ["проверка", (w) => w.verdict || "—"],
+      ["заголовок", (w) => (w.headline || []).join(" · ")],
+      ["", (w) => el("button", {onclick: () => showReport(w.workflow_id)}, "открыть")],
+    ], ov.reports, "результатов пока нет"));
+    const running = ov.workflows.filter((w) => w.status === "running");
+    if (running.length) $("#current").append(el("div", {class: "note", style: "margin-top:6px"}, "активные workflow: "),
+      ...running.map((w) => el("span", {}, w.kind + " ", el("button", {onclick: () => cancel(w.workflow_id)}, "отменить"), " ")));
+    $("#sources").replaceChildren(table([
+      ["источник", (s) => s.name], ["статус", (s) => pill(s.status)], ["лимит в сутки", (s) => s.limits.requests_per_day || "—"],
+      ["атрибуция", (s) => s.attribution], ["примечание", (s) => s.note],
+    ], ov.sources));
+    const sc = ov.scheduler;
+    $("#sched").replaceChildren(el("div", {class: sc.enabled ? "ok" : "warn"}, sc.enabled ? "включён" : "выключен", " — ", sc.note),
+      table([["задание", (j) => j.name], ["интервал, ч", (j) => (j.interval_s / 3600).toFixed(1)],
+             ["следующий запуск", (j) => tms(j.next_run_ms)], ["последний", (j) => tms(j.last_run_ms)],
+             ["итог", (j) => j.last_status ? pill(j.last_status) : "—"], ["сегодня/лимит", (j) => `${j.runs_today}/${j.max_runs_per_day}`]],
+            sc.jobs, "задания не определены"));
+    $("#na").replaceChildren(table([["функция", (x) => x.feature], ["почему", (x) => x.why]], ov.unavailable_features));
+  } catch (e) { msg(e.message, true); }
+}
+async function start(kind, btn) {
+  btn.disabled = true;
+  try {
+    const j = await api("/api/corp/research", {method: "POST", headers: {...H, "X-Idempotency-Key": "ui-" + kind + "-" + Date.now()},
+                                               body: JSON.stringify({kind})});
+    msg("запущено: " + j.workflow_id);
+  } catch (e) { msg(e.message, true); }
+  btn.disabled = false;
+  setTimeout(refresh, 1500);
+}
+$("#run").addEventListener("click", () => start("macro_brief", $("#run")));
+$("#runcal").addEventListener("click", () => start("calendar", $("#runcal")));
+
+// История: курсор по server_seq, фильтры на сервере
+const TYPES = ["task.started", "task.succeeded", "task.failed", "task.timed_out", "task.retry_scheduled",
+  "task.awaiting_approval", "handoff.sent", "handoff.ack", "handoff.lost", "data.changed", "data.unavailable",
+  "workflow.started", "workflow.succeeded", "workflow.failed", "workflow.cancelled", "agent.enabled", "agent.disabled",
+  "schedule.fired", "schedule.skipped", "decision.made"];
+for (const t of TYPES) $("#ftype").append(el("option", {value: t}, t));
+let hcursor = 0, hrows = [];
+async function loadHistory(more) {
+  if (!more) { hcursor = 0; hrows = []; }
+  const q = new URLSearchParams({since: String(hcursor), limit: "100"});
+  if ($("#ftype").value) q.set("type", $("#ftype").value);
+  if ($("#fagent").value.trim()) q.set("agent", $("#fagent").value.trim());
+  try {
+    const j = await api("/api/events?" + q);
+    hrows = hrows.concat(j.events); hcursor = j.next_since;
+    $("#history").replaceChildren(table([
+      ["№", (x) => x.server_seq], ["время", (x) => x.ts], ["тип", (x) => x.type], ["агент", (x) => x.agent_id],
+      ["задача", (x) => (x.payload || {}).name || "—"], ["детали", (x) => x.error ? JSON.stringify(x.error) :
+        (x.type === "data.changed" ? `${x.payload.series} ${x.payload.period}: ${x.payload.prev_value ?? "—"} → ${x.payload.value}` : "")],
+    ], hrows, "событий нет"));
+    $("#hmore").disabled = !j.more;
+  } catch (e) { msg(e.message, true); }
+}
+$("#hload").addEventListener("click", () => loadHistory(false));
+$("#hmore").addEventListener("click", () => loadHistory(true));
+
+// Живой поток: события только из журнала; при обрыве — переподключение с последнего номера (EventSource делает
+// это сам через Last-Event-ID); нет heartbeat > 45 с — «данные устарели».
+const EVENTS = [];
+let lastBeat = Date.now(), lastSeq = 0;
+function addEvent(e) {
+  if (e.server_seq <= lastSeq) return;                  // дубль после переподключения
+  lastSeq = e.server_seq;
+  EVENTS.unshift(e); EVENTS.length = Math.min(EVENTS.length, 60);
+  $("#events").replaceChildren(table([
+    ["№", (x) => x.server_seq], ["время", (x) => x.ts], ["тип", (x) => x.type], ["агент", (x) => x.agent_id],
+    ["задача", (x) => (x.payload || {}).name || "—"],
+  ], EVENTS));
+}
+function connect(since) {
+  const es = new EventSource("/api/events/stream" + (since ? "?since=" + since : ""), {withCredentials: true});
+  es.addEventListener("hello", (m) => {                  // уровень доступа потока: истёкшая сессия = guest
+    lastBeat = Date.now(); const h = JSON.parse(m.data);
+    if (h.scope !== "owner") { es.close(); $("#live").textContent = "поток: сессия истекла — войдите заново"; }
+  });
+  es.addEventListener("snapshot", (m) => { lastBeat = Date.now(); const s = JSON.parse(m.data);
+                                           lastSeq = s.server_seq; renderAgents(s); });
+  es.addEventListener("agent_event", (m) => { lastBeat = Date.now(); addEvent(JSON.parse(m.data)); });
+  es.addEventListener("heartbeat", (m) => { lastBeat = Date.now();
+    if (JSON.parse(m.data).scope !== "owner") { es.close(); $("#live").textContent = "поток: сессия истекла — войдите заново"; } });
+  es.addEventListener("resync", () => { es.close(); EVENTS.length = 0; lastSeq = 0; setTimeout(() => connect(), 1000); refresh(); });
+  es.addEventListener("reconnect", () => { es.close(); setTimeout(() => connect(lastSeq), 500); });
+  es.onopen = () => { $("#live").textContent = "поток: подключён"; };
+  es.onerror = () => { $("#live").textContent = "поток: нет связи, переподключение…"; };
+}
+setInterval(() => {
+  if (Date.now() - lastBeat > 45000) $("#live").textContent = "поток: данные устарели (нет пульса > 45 с)";
+}, 5000);
+setInterval(refresh, 15000);
+refresh();
+loadHistory(false);
+connect();
+</script>
+</body>
+</html>

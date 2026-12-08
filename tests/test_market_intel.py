@@ -1,6 +1,7 @@
 """Phase 06: Market Intelligence Engine. Все данные — размеченные синтетические ряды (label="synthetic")."""
 from __future__ import annotations
 
+import dataclasses
 import os
 import sqlite3
 import tempfile
@@ -359,7 +360,8 @@ class Hypotheses(unittest.TestCase):
         hid2, _ = book.add(h2, owner_user_id=1)
         r1, r2 = book.get(hid, owner_user_id=1), book.get(hid2, owner_user_id=1)
         self.assertEqual((r1["version"], r2["version"]), (1, 2))
-        self.assertLess(r2["alpha"], r1["alpha"])                    # семейство растёт — порог строже
+        self.assertEqual(r2["alpha"], r1["alpha"])                   # единый α семейства (объявленный размер)
+        self.assertAlmostEqual(r1["alpha"], hy.ALPHA / hy.FAMILY_DECLARED)
         self.assertIsNone(book.get(hid, owner_user_id=2))            # изоляция пользователей
         self.assertEqual(book.list(owner_user_id=2), [])
         self.assertEqual(book.family_size(1), 2)
@@ -373,7 +375,8 @@ class Hypotheses(unittest.TestCase):
     def test_lab_and_forward_integration(self):
         from strategy_lab.registry import Registry
         book = hy.HypothesisBook()
-        h = hy.generate(self._obs(), tf="4h")[0]
+        # наблюдение на исторических данных (в тесте — та же синтетика, помеченная как historical-путь)
+        h = hy.generate(self._obs(), tf="4h", data_labels=("historical",))[0]
         hid, _ = book.add(h, owner_user_id=1)
         with self.assertRaises(hy.HypothesisError):
             book.forward_spec(hid, owner_user_id=1, source="binance", market="spot")
@@ -434,7 +437,8 @@ class Director(unittest.TestCase):
         self.assertNotIn("BYB", rep["symbols"])
         codes = [e["error"]["code"] for e in rep["events"] if e["type"] == "data.unavailable" and e["error"]]
         self.assertGreaterEqual(codes.count("SOURCE_POLICY"), 3)
-        ok = {"BIN": synth(500, symbol="BIN", label="historical", source="binance")}
+        ok = {"BIN": dataclasses.replace(synth(500, symbol="BIN", label="historical", source="binance"),
+                                         dataset_id="ds_test")}
         self.assertIn("BIN", director.run(ok, as_of_ms=as_of_end(ok["BIN"]), owner_user_id=1)["symbols"])
 
     def test_no_fake_events_and_states(self):
@@ -448,7 +452,8 @@ class Director(unittest.TestCase):
         self.assertEqual(started, done)
         self.assertEqual(roles.visual_state("running"), "at_desk_working")
         for e in rep["events"]:
-            self.assertEqual(e["visibility"], "owner")
+            self.assertEqual(e["visibility"], "user")                 # прогон пользователя — его события
+            self.assertEqual(e["owner_user_id"], 1)
             self.assertEqual(e["cost"]["llm_cost_usd"], 0.0)
 
     def test_limits_and_degradation(self):
