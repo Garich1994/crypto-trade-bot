@@ -446,14 +446,16 @@ class TradingDesk:
         nz = src[-500:][src[-500:] > 0]
         return float(np.median(nz)) if len(nz) else 0.0
 
-    def _universe(self, symbol: str, tf: str) -> F.Bars:
+    def _universe(self, symbol: str, tf: str, family: str | None = None, symbols=()) -> F.Bars:
+        """Ряд инструмента и нужные правилу соседи: коррелированный сосед или вся вселенная исследования."""
         b = self._load(symbol, tf)
         peer = FAM.CORR_PEERS.get(symbol)
         uni = {symbol: b}
-        if peer:
+        others = ([s for s in symbols if s != symbol] if family in FAM.NEEDS_UNIVERSE else ([peer] if peer else []))
+        for o in others:
             try:
-                uni[peer] = self._load(peer, tf)
-            except MT5Unavailable:
+                uni[o] = self._load(o, tf)
+            except (MT5Unavailable, ValueError):
                 pass
         b.cache["universe"] = uni
         return b
@@ -551,7 +553,7 @@ class TradingDesk:
                 base = dict(mode=h["mode"], hypothesis_id=h["hypothesis_id"], strategy=h["strategy"], tf=h["tf"],
                             symbol=sym)
                 try:
-                    b = self._universe(sym, h["tf"])
+                    b = self._universe(sym, h["tf"], h["strategy"], h["symbols"])
                 except (MT5Unavailable, ValueError) as e:
                     rep["errors"].append(f"{sym}: {e}")
                     S.error(cid, "scanner", str(e), sym)
