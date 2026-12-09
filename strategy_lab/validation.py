@@ -829,10 +829,12 @@ def markdown(rep: dict) -> str:
             out.append(f"* минимальная выборка: {ms.get('reason', '—')}")
         d = r.get("dsr") or {}
         if d.get("applicable"):
+            z0, s0 = d.get("min_trl_vs_zero"), d.get("min_trl_vs_sr0")
+            mt = ("MinTRL не определён (Sharpe ≤ 0)" if z0 is None else
+                  f"MinTRL против нуля {_f(z0, 0, False)} наблюдений, против порога шума "
+                  + (f"{_f(s0, 0, False)}" if s0 is not None else "не достижим (Sharpe ниже порога)"))
             out.append(f"* DSR: {_f(d['total']['dsr'], 3, False)} при N={d['total']['n_trials']} "
-                       f"(дисперсия Sharpe: {d['var_sr_source']}); MinTRL против нуля "
-                       f"{_f(d.get('min_trl_vs_zero'), 0, False)}, против порога шума "
-                       f"{_f(d.get('min_trl_vs_sr0'), 0, False)} наблюдений")
+                       f"(дисперсия Sharpe: {d['var_sr_source']}); {mt}")
         if r.get("dsr_lab"):
             out.append(f"* DSR при всех испытаниях лаборатории (N={r['dsr_lab']['n_trials']}): "
                        f"{_f(r['dsr_lab']['dsr'], 3, False)}")
