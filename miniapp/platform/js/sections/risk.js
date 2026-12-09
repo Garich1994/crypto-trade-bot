@@ -1,7 +1,7 @@
 // Risk Management — лимиты сервера (risk-gate), лимиты виртуальных счетов, волатильность и издержки по инструментам
 // (отчёт рыночного отдела), отказы risk-gate, просадки, аварийная остановка торгового отдела MT5.
 // Лимиты здесь только показываются: изменить их из платформы нельзя.
-import { el, card, chip, num, usd, ts, table, unavailable, isBad, loadAll, empty, kpi, kpis, note, row, rows } from "../core.js";
+import { el, card, chip, num, usd, ts, table, unavailable, isBad, loadAll, empty, kpi, kpis, note, row, rows, post, toast, refresh, busy } from "../core.js";
 
 const LIM_RU = { max_daily_loss_usdt: "Дневной убыток, не более (USDT)", max_position_usdt: "Позиция, не более (USDT)",
   max_open_positions: "Открытых позиций, не более", max_data_age_sec: "Возраст данных, не более (с)", max_risk_per_trade_pct: "Риск на сделку, % капитала",
@@ -24,8 +24,22 @@ function mt5StopHelp() {
       cmdRow("Убрать автозапуск", MT5_PY + " remove-autostart", "цикл не стартует при входе в Windows")));
 }
 
+function internalStop(ks) {
+  if (isBad(ks)) return card("Внутренний брокерский контур: аварийная остановка", unavailable(ks));
+  const on = ks.internal === "on";
+  const b = el("button", { class: "danger sm" }, "Остановить внутренний контур");
+  b.onclick = (ev) => busy(ev.currentTarget, async () => {
+    if (!confirm("Включить аварийную остановку внутреннего контура? Новые операции брокерского агента будут запрещены до снятия (BROKER_KILLSWITCH_RESET=1 в .env и перезапуск).")) return;
+    try { const r = await post("/api/owner/killswitch", {}); toast(r.note || "Остановлено", "ok"); } catch (e) { toast("Не выполнено: " + e.message, "bad"); }
+    refresh();
+  });
+  return card(["Внутренний брокерский контур: аварийная остановка", on ? chip("stopped", "ВКЛЮЧЕНА") : chip("ok", "не включена")],
+    note("Действует на сервере сразу. Снятие — только осознанно: BROKER_KILLSWITCH_RESET=1 в .env и перезапуск. Торговый отдел MT5 этой кнопкой не останавливается — см. команды ниже.", "mt"),
+    on ? null : el("div", { class: "btnrow" }, b));
+}
+
 export async function render(box, { force }) {
-  const d = await loadAll({ lim: "/api/admin/limits", rej: "/api/admin/rejections?limit=100", intel: "/api/owner/intel?tf=1h" }, force);
+  const d = await loadAll({ lim: "/api/admin/limits", rej: "/api/admin/rejections?limit=100", intel: "/api/owner/intel?tf=1h", ks: "/api/owner/killswitch" }, force);
   const lim = isBad(d.lim) ? null : d.lim.limits;
   const rej = isBad(d.rej) ? null : d.rej.rejections || [];
   const intel = isBad(d.intel) ? null : d.intel;
@@ -57,6 +71,7 @@ export async function render(box, { force }) {
         ["потеря на 1 ATR при макс. позиции", (r) => usd(r.loss_at_1atr_on_max_position_usd), 1]], Object.entries(risk.per_symbol || {}).map(([s, v]) => ({ s, ...v }))),
       el("ul", {}, ...(risk.notes || []).map((n) => el("li", { class: "note" }, n)))) : empty("оценка рисков появится после обзора рынка (Trading Terminal → «Запустить обзор»)")),
     el("div", { class: "g g2" },
+      internalStop(d.ks),
       card("Торговый отдел MT5: аварийная остановка и отказы", desk ? el("div", {}, rows(
         row("Аварийная остановка", !desk.kill_switch ? "нет данных" : desk.kill_switch.engaged ? chip("stopped", "ВКЛЮЧЕНА") : chip("ok", "не включена")),
         row("Режим", desk.mode || "—"), row("Отправлено демо-заявок", desk.orders_sent_total != null ? String(desk.orders_sent_total) : "нет данных")),

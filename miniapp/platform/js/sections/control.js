@@ -3,6 +3,7 @@
 // успех показывается только по ответу сервера.
 import { el, card, chip, num, ts, ago, ageSec, table, unavailable, isBad, loadAll, empty, kpi, kpis, note, row, rows, post, toast, launch, refresh, busy } from "../core.js";
 import { kindRu } from "./command.js";
+import * as PK from "../passkey.js";
 
 const mask = (id) => (id == null ? "—" : String(id).length > 4 ? "…" + String(id).slice(-3) : "…");
 const act = (fn) => (ev) => busy(ev.currentTarget, fn);
@@ -15,9 +16,52 @@ async function toggle(a) {
   catch (e) { toast("Не выполнено: " + e.message, "bad"); refresh(); }
 }
 
+function codesBox(codes) {
+  const text = codes.join("\n");
+  const copy = el("button", { class: "sm" }, "Скопировать");
+  copy.onclick = async () => { try { await navigator.clipboard.writeText(text); toast("Скопировано", "ok"); } catch { toast("Скопируйте вручную", "warn"); } };
+  return el("div", { class: "codes-box" }, note("Новые коды восстановления — сохраните их вне этого устройства. Прежние неиспользованные коды больше не действуют. Повторно коды не показываются.", "warn"),
+    el("pre", { class: "codes" }, text), copy);
+}
+
+function accessCard(pk) {
+  const out = el("div", {});
+  if (isBad(pk)) return card("Доступ владельца: passkeys", unavailable(pk));
+  const keys = (pk.passkeys || []).filter((k) => !k.revoked);
+  const add = el("button", { class: "primary sm" }, "Добавить passkey на этом устройстве");
+  add.onclick = act(async () => {
+    try {
+      const d = await PK.register(PK.deviceLabel());
+      toast("Passkey добавлен", "ok");
+      if (d.recovery_codes) out.replaceChildren(codesBox(d.recovery_codes)); else refresh();
+    } catch (e) { toast("Не добавлен: " + e.message, "bad"); }
+  });
+  const reissue = el("button", { class: "sm" }, "Выпустить новые коды восстановления");
+  reissue.onclick = act(async () => {
+    if (!confirm("Выпустить новые коды? Прежние неиспользованные коды перестанут действовать.")) return;
+    try { out.replaceChildren(codesBox((await post("/api/owner/recovery-codes", {})).recovery_codes)); }
+    catch (e) { toast("Не выполнено: " + e.message, "bad"); }
+  });
+  const revoke = (k) => el("button", { class: "ghost sm", onclick: act(async () => {
+    if (!confirm(`Отозвать passkey «${k.label}»? Войти с этого устройства по нему будет нельзя.`)) return;
+    try { await post("/api/owner/passkeys/revoke", { credential_ref: k.credential_ref }); toast("Passkey отозван", "ok"); } catch (e) { toast("Не выполнено: " + e.message, "bad"); }
+    refresh();
+  }) }, "Отозвать");
+  if (!pk.enabled) {
+    return card("Доступ владельца: passkeys", note("Вход по passkey на сервере не включён (WEBAUTHN_RP_ID не задан). Пока работает вход через Telegram.", "warn"));
+  }
+  return card(["Доступ владельца: passkeys", chip(keys.length ? "ok" : "wait", keys.length ? `${keys.length} действует` : "не добавлен")],
+    keys.length ? table([["устройство", (k) => k.label], ["добавлен", (k) => ts(k.created_at * 1000)], ["последний вход", (k) => (k.last_used ? ts(k.last_used * 1000) : "—")], ["", (k) => revoke(k)]], keys, "нет", { short: true })
+      : note("Passkey ещё не добавлен: вход сейчас только через Telegram. Добавьте passkey — тогда платформа доступна и без Telegram.", "warn"),
+    rows(row("Коды восстановления (осталось)", pk.recovery_left != null ? String(pk.recovery_left) : "—")),
+    PK.supported() ? el("div", { class: "btnrow" }, add, keys.length ? reissue : null) : note("Этот браузер не поддерживает passkeys.", "warn"),
+    note("Потеряли устройство: войдите по коду восстановления или через Telegram и отзовите его здесь. Нет ни того, ни другого — ссылка с сервера: docker compose exec bot python scripts/owner_access.py enroll-link", "mt"),
+    out);
+}
+
 export async function render(box, { force }) {
   const d = await loadAll({ health: "/api/admin/health", metrics: "/api/admin/metrics?days=1", ov: "/api/corp/overview", appr: "/api/corp/approvals",
-    agents: "/api/agents", audit: "/api/admin/audit?limit=60", intel: "/api/owner/intel?tf=1h", fin: "/api/3d/finance" }, force);
+    agents: "/api/agents", audit: "/api/admin/audit?limit=60", intel: "/api/owner/intel?tf=1h", fin: "/api/3d/finance", pk: "/api/owner/passkeys" }, force);
   // кнопки запуска — ровно те задания, которые сервер принимает (RESEARCH_KINDS), а не список в коде страницы
   const jobs = !isBad(d.fin) && Array.isArray(d.fin.owner_commands) ? d.fin.owner_commands : null;
   const h = isBad(d.health) ? null : d.health.health, ov = isBad(d.ov) ? null : d.ov;
@@ -72,6 +116,7 @@ export async function render(box, { force }) {
         ["канал", (e) => e.channel || ""], ["цель", (e) => e.target || ""], ["итог", (e) => e.result || ""]], d.audit.events || [], "записей нет", { short: true }),
         note("Идентификаторы пользователей скрыты; IP-адреса не показываются.", "mt")),
       card("Недоступные функции и почему", ov ? table([["функция", (x) => x.feature], ["почему", (x) => x.why]], ov.unavailable_features, "нет", { short: true }) : unavailable(d.ov))),
+    accessCard(d.pk),
     card("Совместимые режимы и классические панели", rows(
       row(el("span", {}, el("b", {}, "Telegram Mini App"), el("div", { class: "note" }, "старый интерфейс бота: сканер, бумажный счёт, журнал, алерты")), el("a", { class: "btn sm", href: "/tg" }, "Открыть /tg")),
       row(el("span", {}, el("b", {}, "Классический Command Center"), el("div", { class: "note" }, "прежняя панель владельца (без изменений)")), el("a", { class: "btn sm", href: "/owner/command" }, "Открыть")),

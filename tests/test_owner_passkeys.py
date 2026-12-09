@@ -1,0 +1,187 @@
+"""Вход владельца по passkey (WebAuthn) без Telegram, коды восстановления, ссылка с сервера, веб-killswitch.
+
+Проверку подписи выполняет библиотека py_webauthn; здесь — программный «ключ» (ES256, attestation none),
+который подписывает так же, как настоящий: тест проверяет весь путь сервера, а не заглушку.
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import os
+import struct
+import unittest
+
+import cbor2
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec
+
+from tests.test_http import ADMIN, OWNER, A, W, HttpBase, bearer
+
+RP, ORIGIN = "cp.test", "https://cp.test"
+
+
+def b64u(b: bytes) -> str:
+    return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
+
+
+def unb64u(s: str) -> bytes:
+    return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
+
+
+class SoftKey:
+    """Программный аутентификатор: одна пара ключей ES256, счётчик подписей."""
+
+    def __init__(self, rp=RP, origin=ORIGIN):
+        self.rp, self.origin = rp, origin
+        self.key = ec.generate_private_key(ec.SECP256R1())
+        self.cid = os.urandom(32)
+        self.count = 0
+
+    def _cdj(self, kind, challenge_b64):
+        return json.dumps({"type": kind, "challenge": challenge_b64, "origin": self.origin,
+                           "crossOrigin": False}).encode()
+
+    def create(self, options: dict) -> dict:
+        nums = self.key.public_key().public_numbers()
+        cose = cbor2.dumps({1: 2, 3: -7, -1: 1, -2: nums.x.to_bytes(32, "big"), -3: nums.y.to_bytes(32, "big")})
+        auth = (hashlib.sha256(self.rp.encode()).digest() + bytes([0x45]) + struct.pack(">I", self.count)
+                + bytes(16) + struct.pack(">H", len(self.cid)) + self.cid + cose)
+        att = cbor2.dumps({"fmt": "none", "attStmt": {}, "authData": auth})
+        return {"id": b64u(self.cid), "rawId": b64u(self.cid), "type": "public-key",
+                "response": {"clientDataJSON": b64u(self._cdj("webauthn.create", options["challenge"])),
+                             "attestationObject": b64u(att), "transports": ["internal"]}}
+
+    def get(self, options: dict, *, cid: bytes | None = None) -> dict:
+        self.count += 1
+        auth = hashlib.sha256(self.rp.encode()).digest() + bytes([0x05]) + struct.pack(">I", self.count)
+        cdj = self._cdj("webauthn.get", options["challenge"])
+        sig = self.key.sign(auth + hashlib.sha256(cdj).digest(), ec.ECDSA(hashes.SHA256()))
+        cid = self.cid if cid is None else cid
+        return {"id": b64u(cid), "rawId": b64u(cid), "type": "public-key",
+                "response": {"clientDataJSON": b64u(cdj), "authenticatorData": b64u(auth), "signature": b64u(sig),
+                             "userHandle": None}}
+
+
+class PasskeyBase(HttpBase):
+    extra_env = {"WEBAUTHN_RP_ID": RP, "WEBAUTHN_ORIGINS": ORIGIN, "RATE_LIMIT_SCALE": "100"}
+
+    async def post(self, path, body=None, tok=None, status=200):
+        h = bearer(tok, write=True) if tok else dict(W)
+        r = await self.client.post(path, json=body or {}, headers=h)
+        data = await r.json()
+        self.assertEqual(r.status, status, data)
+        return data
+
+    async def enroll_with_session(self, key: SoftKey, tok: str) -> dict:
+        opts = (await self.post("/api/auth/passkey/register/options", tok=tok))["options"]
+        self.assertEqual(opts["rp"]["id"], RP)
+        self.assertEqual(opts["authenticatorSelection"]["userVerification"], "required")
+        return await self.post("/api/auth/passkey/register", {"credential": key.create(opts), "label": "ноутбук"},
+                               tok=tok)
+
+    async def passkey_login(self, key: SoftKey, status=200, **kw):
+        opts = (await self.post("/api/auth/passkey/login/options"))["options"]
+        return await self.post("/api/auth/passkey/login", {"credential": key.get(opts, **kw)}, status=status)
+
+
+class Enroll(PasskeyBase):
+    async def test_owner_adds_passkey_then_logs_in_without_telegram(self):
+        tok = await self.login(OWNER)                    # прежний вход Telegram остаётся и работает
+        key = SoftKey()
+        res = await self.enroll_with_session(key, tok)
+        self.assertEqual(len(res["recovery_codes"]), 10)  # первый passkey → коды восстановления (один раз)
+        r = await self.passkey_login(key)
+        self.assertEqual((r["user"]["id"], r["role"]), (OWNER, "owner"))
+        me = await (await self.client.get("/api/me", headers=bearer(r["token"]))).json()
+        self.assertEqual((me["user_id"], me["role"]), (OWNER, "owner"))   # тот же владелец, те же права
+        key2 = SoftKey()
+        res2 = await self.enroll_with_session(key2, tok)
+        self.assertIsNone(res2["recovery_codes"], "второй passkey не перевыпускает коды")
+        from core import audit
+        acts = [x["action"] for x in audit.recent(200)]
+        self.assertIn("auth.passkey_register", acts)
+        def det(x):
+            d = x.get("details") or {}
+            return json.loads(d) if isinstance(d, str) else d
+        self.assertTrue(any(x["action"] == "auth.login" and det(x).get("method") == "passkey"
+                            for x in audit.recent(200)))
+
+    async def test_no_public_registration(self):
+        await self.post("/api/auth/passkey/register/options", status=401)
+        for who in (A, ADMIN):
+            await self.post("/api/auth/passkey/register/options", tok=await self.login(who), status=403)
+        await self.post("/api/auth/passkey/register/options", {"enroll_token": "guess"}, status=401)
+
+    async def test_server_enroll_link_is_one_time_and_logs_in(self):
+        from core import passkeys as PK
+        link = PK.new_enroll_token(OWNER)
+        key = SoftKey()
+        opts = (await self.post("/api/auth/passkey/register/options", {"enroll_token": link}))["options"]
+        r = await self.post("/api/auth/passkey/register", {"credential": key.create(opts), "enroll_token": link})
+        self.assertEqual((r["user"]["id"], r["role"]), (OWNER, "owner"))
+        self.assertIn("cp_session", {c.key for c in self.client.session.cookie_jar})
+        self.client.session.cookie_jar.clear()               # повтор той же ссылки — без сессии
+        await self.post("/api/auth/passkey/register/options", {"enroll_token": link}, status=401)
+
+
+class LoginSecurity(PasskeyBase):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.key = SoftKey()
+        self.codes = (await self.enroll_with_session(self.key, await self.login(OWNER)))["recovery_codes"]
+
+    async def test_wrong_origin_wrong_key_and_replayed_challenge_are_refused(self):
+        bad = SoftKey(origin="https://evil.test")
+        bad.key, bad.cid = self.key.key, self.key.cid
+        await self.passkey_login(bad, status=401)
+        await self.passkey_login(SoftKey(), status=401)                     # чужой ключ — не зарегистрирован
+        opts = (await self.post("/api/auth/passkey/login/options"))["options"]
+        cred = self.key.get(opts)
+        await self.post("/api/auth/passkey/login", {"credential": cred})
+        await self.post("/api/auth/passkey/login", {"credential": cred}, status=401)   # challenge одноразовый
+
+    async def test_revoked_passkey_cannot_log_in(self):
+        tok = (await self.passkey_login(self.key))["token"]
+        keys = (await (await self.client.get("/api/owner/passkeys", headers=bearer(tok))).json())["passkeys"]
+        await self.post("/api/owner/passkeys/revoke", {"credential_ref": keys[0]["credential_ref"]}, tok=tok)
+        await self.passkey_login(self.key, status=401)
+
+    async def test_recovery_code_is_single_use_and_bruteforce_locks(self):
+        r = await self.post("/api/auth/recovery", {"code": self.codes[0].lower()})
+        self.assertEqual((r["user"]["id"], r["recovery_left"]), (OWNER, 9))
+        await self.post("/api/auth/recovery", {"code": self.codes[0]}, status=401)
+        for _ in range(9):
+            await self.post("/api/auth/recovery", {"code": "AAAAA-BBBBB-CCCCC-DDDDD"}, status=401)
+        await self.post("/api/auth/recovery", {"code": self.codes[1]}, status=429)   # блок на час
+
+    async def test_codes_and_hashes_only_in_db(self):
+        from core.db import CORE_DB
+        with CORE_DB.connect() as con:
+            dump = "\n".join(con.iterdump())
+        for c in self.codes:
+            self.assertNotIn(c, dump)
+            self.assertNotIn(c.replace("-", ""), dump)
+
+
+class OwnerKillswitch(PasskeyBase):
+    async def test_web_killswitch_owner_only(self):
+        from agents.broker_agent import broker
+        await self.post("/api/owner/killswitch", tok=await self.login(A), status=403)
+        await self.post("/api/owner/killswitch", tok=await self.login(ADMIN), status=403)
+        self.assertFalse(broker.is_killed())
+        r = await self.post("/api/owner/killswitch", tok=await self.login(OWNER))
+        self.assertEqual((r["killswitch"], r["scope"]), ("on", "internal"))
+        self.assertTrue(broker.is_killed())
+
+
+class NotConfigured(HttpBase):
+    async def test_passkey_off_without_rp_id(self):
+        r = await self.client.get("/api/auth/methods")
+        self.assertFalse((await r.json())["passkey"])
+        r = await self.client.post("/api/auth/passkey/login/options", json={}, headers=W)
+        self.assertEqual(r.status, 503)
+
+
+if __name__ == "__main__":
+    unittest.main()

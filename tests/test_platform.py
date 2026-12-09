@@ -86,7 +86,11 @@ class PlatformStatic(unittest.TestCase):
         self.assertNotIn("const JOBS", ctl)
         risk = (PLATFORM / "js" / "sections" / "risk.js").read_text(encoding="utf-8")
         self.assertIn("остановить отдел MT5 сейчас нельзя", risk)
-        self.assertNotRegex(risk, r"post\([^)]*(kill|stop)")
+        # единственная кнопка остановки — внутренний контур сервера (реальный killswitch); MT5 она не трогает
+        posts = re.findall(r"post\(\s*[\"'`]([^\"'`]+)", risk)
+        self.assertEqual([x for x in posts if re.search(r"kill|stop", x)], ["/api/owner/killswitch"])
+        self.assertFalse(any("mt5" in x for x in posts))
+        self.assertIn("Торговый отдел MT5 этой кнопкой не останавливается", risk)
 
     def test_telegram_inside_goes_to_compat_mode(self):
         boot = (PLATFORM / "js" / "boot.js").read_text(encoding="utf-8")

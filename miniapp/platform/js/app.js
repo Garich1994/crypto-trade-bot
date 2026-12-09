@@ -2,6 +2,7 @@
 // после входа владельца открывается Executive Command Center. 3D Headquarters и Professional Terminal — клиент
 // команды CryptoPilot 3D (/3d/), та же сессия. Старый интерфейс Telegram Mini App — совместимый режим /tg.
 import { $, el, icon, api, post, toast, HQ_URL, ApiError } from "./core.js";
+import * as PK from "./passkey.js";
 
 export const SECTIONS = [
   { id: "command", title: "Executive Command Center", short: "Command Center", icon: "grid", grp: "Корпорация",
@@ -30,27 +31,87 @@ const MODULES = {};
 const ctx = { me: null, cfg: null, timer: 0, cleanup: null, gen: 0 };
 
 // ------------------------------------------------------------------ вход
+function signedIn(d) {
+  try { if (d.token) sessionStorage.setItem("cp_token", d.token); } catch { /* без хранилища — cookie */ }
+  history.replaceState(null, "", "#/command");
+  start();
+}
+
 window.onTGAuth = async (user) => {                                    // Telegram Login Widget (data-onauth)
   if (!(user && user.id)) return;
   try {
-    const d = await post("/api/auth/telegram", user);                  // подпись виджета проверяет сервер
-    try { if (d.token) sessionStorage.setItem("cp_token", d.token); } catch { /* без хранилища — cookie */ }
-    location.hash = "#/command";
-    start();
+    signedIn(await post("/api/auth/telegram", user));                  // подпись виджета проверяет сервер
   } catch (e) { toast("Вход не выполнен: " + e.message, "bad"); }
 };
+
+async function withBtn(btn, fn) {
+  btn.disabled = true;
+  try { await fn(); } catch (e) { toast(e.message, "bad"); } finally { btn.disabled = false; }
+}
+
+function passkeyLogin() {
+  const box = el("div", { class: "login-alt" });
+  if (!(ctx.methods && ctx.methods.passkey)) return box;
+  if (!PK.supported()) {
+    box.append(el("div", { class: "note" }, "Этот браузер не поддерживает passkeys — используйте вход через Telegram или код восстановления."));
+  } else {
+    const b = el("button", { class: "primary", html: icon("shield", "sm") + "Войти по passkey" });
+    b.onclick = () => withBtn(b, async () => signedIn(await PK.login()));
+    box.append(b);
+  }
+  const code = el("input", { type: "text", placeholder: "XXXXX-XXXXX-XXXXX-XXXXX", autocomplete: "one-time-code", "aria-label": "Код восстановления", spellcheck: "false" });
+  const go = el("button", {}, "Войти по коду");
+  go.onclick = () => withBtn(go, async () => {
+    const d = await PK.recover(code.value.trim());
+    toast(`Вход по коду восстановления. Осталось кодов: ${d.recovery_left}. Добавьте новый passkey в Control Center.`, "warn");
+    signedIn(d);
+  });
+  box.append(el("details", { class: "recover" }, el("summary", {}, "Нет доступа к passkey? Вход по коду восстановления"),
+    el("div", { class: "btnrow" }, code, go)));
+  return box;
+}
+
+export function showCodes(codes, next) {
+  const root = $("#root"); root.className = "boot";
+  const text = codes.join("\n");
+  const list = el("pre", { class: "codes" }, text);
+  const copy = el("button", {}, "Скопировать");
+  copy.onclick = async () => { try { await navigator.clipboard.writeText(text); toast("Скопировано", "ok"); } catch { toast("Скопируйте вручную", "warn"); } };
+  const ok = el("button", { class: "primary" }, "Я сохранил коды");
+  ok.onclick = next;
+  root.replaceChildren(el("div", { class: "gate card" },
+    el("h1", {}, "Коды восстановления"),
+    el("p", {}, "Сохраните их вне этого устройства (например, распечатайте или в менеджере паролей). Каждый код срабатывает один раз и позволяет войти, если устройство с passkey потеряно. Больше они не будут показаны."),
+    list, el("div", { class: "btnrow" }, copy, ok)));
+}
+
+function enrollGate(token) {
+  const root = $("#root"); root.className = "boot"; root.removeAttribute("aria-busy");
+  const b = el("button", { class: "primary", html: icon("shield", "sm") + "Создать passkey на этом устройстве" });
+  b.onclick = () => withBtn(b, async () => {
+    const d = await PK.register(PK.deviceLabel(), token);
+    history.replaceState(null, "", "#/command");                       // одноразовая ссылка больше не нужна
+    if (d.recovery_codes) showCodes(d.recovery_codes, () => signedIn(d)); else signedIn(d);
+  });
+  root.replaceChildren(el("div", { class: "gate card" },
+    el("div", { class: "brand" }, el("span", { class: "mark" }, "CP"), el("div", {}, el("b", {}, "CryptoPilot AI"), el("small", {}, "Доступ владельца"))),
+    el("h1", {}, "Добавить passkey владельца"),
+    el("p", {}, "Ссылка выдана на сервере и действует 15 минут, один раз. Устройство попросит Windows Hello, отпечаток, лицо или PIN — passkey хранится на устройстве, платформа получает только открытый ключ."),
+    PK.supported() ? b : el("div", { class: "note warn" }, "Этот браузер не поддерживает passkeys. Откройте ссылку в актуальном Chrome, Edge, Safari или Firefox.")));
+}
 
 function gate(kind) {
   const root = $("#root");
   root.className = "boot"; root.removeAttribute("aria-busy");
   const facts = el("div", { class: "facts" },
-    el("span", { html: icon("shield", "sm") + " Вход через Telegram, серверная сессия; ключи и пароли платформа не запрашивает" }),
+    el("span", { html: icon("shield", "sm") + " Вход по passkey или через Telegram, серверная сессия; ключи и пароли платформа не запрашивает" }),
     el("span", { html: icon("info", "sm") + " Реальных денег, торговых ключей и Live Trading нет; демо-контуры — только по решению владельца" }));
   const box = el("div", { class: "gate card" },
     el("div", { class: "brand" }, el("span", { class: "mark" }, "CP"), el("div", {}, el("b", {}, "CryptoPilot AI"), el("small", {}, "Investment Corporation"))));
   if (kind === "login") {
     box.append(el("h1", {}, "Executive Command Center"),
       el("p", {}, "Единая платформа корпорации: командный центр, 3D Headquarters, торговый терминал, глобальные рынки, торговый отдел, лаборатория стратегий, финансы, риск и управление."));
+    box.append(passkeyLogin());
     const slot = el("div", { class: "login", id: "tg-login" });
     box.append(slot);
     if (ctx.cfg && ctx.cfg.bot_username) {
@@ -168,7 +229,9 @@ async function start() {
   let me = null;
   try { me = await api("/api/me"); } catch { me = { authenticated: false }; }
   ctx.me = me;
-  if (!me.authenticated) return gate("login");
+  const enroll = location.hash.match(/^#\/enroll\?t=([A-Za-z0-9_-]+)/);
+  if (enroll) { ctx.methods = await PK.methods(); return enrollGate(enroll[1]); }
+  if (!me.authenticated) { ctx.methods = await PK.methods(); return gate("login"); }
   if (me.role !== "owner") return gate("forbidden");
   frame();
   window.onhashchange = () => render(false);
