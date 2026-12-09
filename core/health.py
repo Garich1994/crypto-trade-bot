@@ -32,6 +32,13 @@ def beat(name: str, info: str | None = None) -> None:
         pass
 
 
+def forget(name: str) -> None:
+    """Удалить пульс задачи, которой в этом процессе нет (например, polling в режиме без Telegram)."""
+    with CORE_DB.connect() as con:
+        con.executescript(_SCHEMA)
+        con.execute("DELETE FROM heartbeats WHERE name = ?", (name,))
+
+
 def ages(now: float | None = None) -> dict[str, float]:
     """Возраст последнего пульса каждой задачи, секунды."""
     now = time.time() if now is None else now
