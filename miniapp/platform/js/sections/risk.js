@@ -10,8 +10,9 @@ const LIM_RU = { max_daily_loss_usdt: "Дневной убыток, не бол�
 
 // Аварийная остановка MT5 выполняется только на ПК владельца: сводка идёт в одну сторону (ПК → сервер), у платформы
 // нет канала к терминалу. Кнопки «остановить» здесь нет намеренно — показываем точные локальные команды.
-const MT5_DIR = "C:\Users\apkar\cp-platform";
-const MT5_PY = "C:\Users\apkar\cp-mt5-venv\Scripts\python.exe scripts\mt5_trading.py";
+// String.raw: в обычной строке JS «\U», «\a», «\S» теряют обратную косую черту, и команда не копируется как есть
+const MT5_DIR = String.raw`C:\Users\apkar\cp-platform`;
+const MT5_PY = String.raw`C:\Users\apkar\cp-mt5-venv\Scripts\python.exe scripts\mt5_trading.py`;
 function mt5StopHelp() {
   const cmdRow = (what, cmd, why) => el("div", { class: "cmd" }, el("b", {}, what), el("span", { class: "note" }, " — " + why), el("code", { class: "mono" }, cmd));
   return el("div", { class: "mt" },

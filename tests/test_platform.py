@@ -91,6 +91,16 @@ class PlatformStatic(unittest.TestCase):
         self.assertIn("остановить отдел MT5 сейчас нельзя", risk)
         self.assertNotRegex(risk, r"post\([^)]*(kill|stop)")
 
+    def test_windows_paths_keep_backslashes(self):
+        # «C:\Users» в обычной строке JS превращается в «C:Users» — команды для PowerShell должны быть в String.raw
+        bs = chr(92)
+        for f in (PLATFORM / "js").rglob("*.js"):
+            for line in f.read_text(encoding="utf-8").splitlines():
+                for q in ('"', "'"):
+                    self.assertNotIn(q + "C:" + bs, line, f"{f.name}: путь Windows в обычной строке")
+        risk = (PLATFORM / "js" / "sections" / "risk.js").read_text(encoding="utf-8")
+        self.assertIn("String.raw`C:" + bs + "Users", risk)
+
     def test_telegram_inside_goes_to_compat_mode(self):
         boot = (PLATFORM / "js" / "boot.js").read_text(encoding="utf-8")
         self.assertIn('location.replace("/tg"', boot)
