@@ -40,7 +40,7 @@ export async function render(box, { force }) {
     note("Только виртуальный учёт: реальных денег, торговых ключей и Live Trading нет. Результат виртуального счёта — не доказательство прибыльности."),
     ...out,
     el("div", { class: "g g2" },
-      card("Контуры (учёт по контурам раздельный)", fin ? contourRows(fin.contours) : unavailable(d.fin)),
+      card("Контуры (учёт по контурам раздельный)", fin ? contourRows(fin.contours, fin) : unavailable(d.fin)),
       card("Расходы корпорации", fin ? rows(row("Итого расходов (сервер)", el("b", {}, usd(fin.costs.usd))),
         row("LLM-агентов", String(fin.staff.llm_agents)), row("Торговое разрешение агентов", fin.trading_permission === "none" ? "нет" : fin.trading_permission))
         : unavailable(d.fin),

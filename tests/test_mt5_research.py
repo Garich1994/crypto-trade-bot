@@ -328,7 +328,13 @@ class ForwardAndSummary(unittest.TestCase):
         for k in ('"login"', '"bid"', '"ask"', '"price"', "buy_and_hold_by_symbol", "5551986"):
             self.assertNotIn(k, txt)
         self.assertEqual(s["results"][0]["reasons"], ["плохо"])
-        self.assertEqual(summary.counts_3d(s)["external_orders"], 0)
+        c3 = summary.counts_3d(s)
+        # отдел не запускался: число заявок неизвестно — None («нет данных»), а не ноль
+        self.assertIsNone(c3["external_orders"])
+        self.assertIsNone(c3["desk"]["trades"]["experimental"])
+        self.assertIsNone(c3["desk"]["admitted"])
+        self.assertEqual(c3["connection"], "connected_demo")
+        self.assertNotIn("5551986", json.dumps(c3))
         self.assertEqual(summary.counts_3d(None), {"status": "not_connected"})
 
     def test_summary_carries_trials_and_known_combos_without_registry_path(self):

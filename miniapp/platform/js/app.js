@@ -172,6 +172,7 @@ async function start() {
   if (me.role !== "owner") return gate("forbidden");
   frame();
   window.onhashchange = () => render(false);
+  window.addEventListener("cp:refresh", () => render(true));
   if (!location.hash || !/^#\/[a-z]+/.test(location.hash)) history.replaceState(null, "", "#/command");
   await render(false);
   schedule();

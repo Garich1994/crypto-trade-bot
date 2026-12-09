@@ -65,6 +65,29 @@ class PlatformStatic(unittest.TestCase):
             self.assertNotIn("Math.random", text, name)
             self.assertNotRegex(text, r"(?i)lorem|placeholder data|fake_|mock", name)
 
+    def test_missing_values_are_not_turned_into_zero(self):
+        """Отсутствие данных не превращается в ноль: в разделах нет «?? 0» и «|| 0» (кроме счётчиков событий)."""
+        allowed = {"server_seq", "byCode[r.code]", "by_status.active"}   # счётчики: нет ключа = 0 по построению сервера
+        for f in sorted((PLATFORM / "js").rglob("*.js")):
+            for i, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1):
+                if re.search(r"(\?\?|\|\|) ?0\b", line) and not any(a in line for a in allowed):
+                    self.fail(f"{f.name}:{i}: ноль вместо «нет данных»: {line.strip()[:120]}")
+
+    def test_contour_states_are_distinct(self):
+        st = (PLATFORM / "js" / "state.js").read_text(encoding="utf-8")
+        for label in ("подключён", "работает", "исполнение разрешено", "данные устарели", "недоступен", "остановлен"):
+            self.assertIn(f'"{label}"', st)
+        for sec in ("command", "desk"):
+            self.assertIn("contourState", (PLATFORM / "js" / "sections" / f"{sec}.js").read_text(encoding="utf-8"))
+
+    def test_job_buttons_come_from_server_and_mt5_stop_is_not_faked(self):
+        ctl = (PLATFORM / "js" / "sections" / "control.js").read_text(encoding="utf-8")
+        self.assertIn("owner_commands", ctl)
+        self.assertNotIn("const JOBS", ctl)
+        risk = (PLATFORM / "js" / "sections" / "risk.js").read_text(encoding="utf-8")
+        self.assertIn("остановить отдел MT5 сейчас нельзя", risk)
+        self.assertNotRegex(risk, r"post\([^)]*(kill|stop)")
+
     def test_telegram_inside_goes_to_compat_mode(self):
         boot = (PLATFORM / "js" / "boot.js").read_text(encoding="utf-8")
         self.assertIn('location.replace("/tg"', boot)

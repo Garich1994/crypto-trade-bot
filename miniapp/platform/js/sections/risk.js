@@ -8,6 +8,22 @@ const LIM_RU = { max_daily_loss_usdt: "Дневной убыток, не бол�
   max_total_risk_pct: "Суммарный риск, %", min_rr: "Минимальное отношение прибыль/риск", fee_rate: "Ставка комиссии в расчётах",
   max_price_deviation_pct: "Отклонение цены от эталона, %", dedup_window_sec: "Окно защиты от повторов (с)", exchange_equity_usdt: "Капитал биржевого счёта (USDT)" };
 
+// Аварийная остановка MT5 выполняется только на ПК владельца: сводка идёт в одну сторону (ПК → сервер), у платформы
+// нет канала к терминалу. Кнопки «остановить» здесь нет намеренно — показываем точные локальные команды.
+const MT5_DIR = "C:\Users\apkar\cp-platform";
+const MT5_PY = "C:\Users\apkar\cp-mt5-venv\Scripts\python.exe scripts\mt5_trading.py";
+function mt5StopHelp() {
+  const cmdRow = (what, cmd, why) => el("div", { class: "cmd" }, el("b", {}, what), el("span", { class: "note" }, " — " + why), el("code", { class: "mono" }, cmd));
+  return el("div", { class: "mt" },
+    el("div", { class: "h4" }, "Как остановить торговый отдел MT5"),
+    note("С веб-платформы остановить отдел MT5 сейчас нельзя: связь только односторонняя (ПК → сервер). Остановка — на ПК владельца, в PowerShell, из папки " + MT5_DIR + ":"),
+    el("div", { class: "cmds" },
+      cmdRow("Прекратить новые заявки", MT5_PY + " deactivate", "работает и без запущенного терминала MT5"),
+      cmdRow("Аварийная остановка", MT5_PY + " stop", "закрывает позиции отдела; нужен запущенный терминал MT5"),
+      cmdRow("Снять аварийную остановку", MT5_PY + " release-stop", "только осознанным решением владельца"),
+      cmdRow("Убрать автозапуск", MT5_PY + " remove-autostart", "цикл не стартует при входе в Windows")));
+}
+
 export async function render(box, { force }) {
   const d = await loadAll({ lim: "/api/admin/limits", rej: "/api/admin/rejections?limit=100", intel: "/api/owner/intel?tf=1h" }, force);
   const lim = isBad(d.lim) ? null : d.lim.limits;
@@ -42,10 +58,11 @@ export async function render(box, { force }) {
       el("ul", {}, ...(risk.notes || []).map((n) => el("li", { class: "note" }, n)))) : empty("оценка рисков появится после обзора рынка (Trading Terminal → «Запустить обзор»)")),
     el("div", { class: "g g2" },
       card("Торговый отдел MT5: аварийная остановка и отказы", desk ? el("div", {}, rows(
-        row("Аварийная остановка", desk.kill_switch && desk.kill_switch.engaged ? chip("stopped", "ВКЛЮЧЕНА") : chip("ok", "не включена")),
-        row("Режим", desk.mode || "—"), row("Отправлено демо-заявок", String(desk.orders_sent_total ?? 0))),
+        row("Аварийная остановка", !desk.kill_switch ? "нет данных" : desk.kill_switch.engaged ? chip("stopped", "ВКЛЮЧЕНА") : chip("ok", "не включена")),
+        row("Режим", desk.mode || "—"), row("Отправлено демо-заявок", desk.orders_sent_total != null ? String(desk.orders_sent_total) : "нет данных")),
         table([["время", (r) => ts(r.ts_ms)], ["роль", (r) => r.agent], ["код", (r) => r.code || ""], ["причина", (r) => r.reason]], blocked.slice(0, 30), "отказов нет", { short: true }))
-        : empty("торговый отдел MT5 ещё не запускался или сводка не выгружена")),
+        : empty("торговый отдел MT5 ещё не запускался или сводка не выгружена"),
+        mt5StopHelp()),
       card("Отказы risk-gate (последние)", rej ? table([["время", (r) => ts(r.ts)], ["канал", (r) => r.channel], ["действие", (r) => r.action], ["инструмент", (r) => r.symbol || ""],
         ["код", (r) => chip("blocked", r.code)], ["причина", (r) => r.reason]], rej.slice(0, 50), "отказов не было", { short: true }) : unavailable(d.rej))),
   );

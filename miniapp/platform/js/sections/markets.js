@@ -60,7 +60,7 @@ function viewArb(D) {
     el("div", { class: "h4" }, "Gemini ↔ Binance.US: расхождение верха стаканов"),
     table([["направление", (r) => r.k], ["опросов", (r) => r.polls, 1], ["медиана, б.п.", (r) => num(r.top_gap_bps_p50, 2), 1], ["максимум, б.п.", (r) => num(r.top_gap_bps_max, 2), 1]],
       Object.entries(a.directions || {}).map(([k, v]) => ({ k, ...v })), "нет опросов"),
-    note(`окон с чистой выгодой: ${(a.xex_windows || {}).windows ?? 0}`),
+    note(`окон с чистой выгодой: ${(a.xex_windows || {}).windows ?? "нет данных"}`),
     el("div", { class: "h4" }, "Треугольные циклы Gemini (до комиссий)"),
     table([["цикл", (r) => r.k], ["опросов", (r) => r.polls, 1], ["медиана, б.п.", (r) => num(r.gross_bps_p50, 2), 1], ["максимум, б.п.", (r) => num(r.gross_bps_max, 2), 1]],
       Object.entries(a.cycles || {}).map(([k, v]) => ({ k, ...v })), "нет опросов"),
@@ -72,7 +72,7 @@ function viewOverview(D) {
   const blocks = Object.entries(m);
   const pick = blocks.flatMap(([, b]) => (b.instruments || []).filter((r) => r.value != null).slice(0, 3));
   return [
-    kpis(...blocks.map(([k, b]) => kpi(b.title || k, b.status === "ok" ? `${b.with_data ?? 0} рядов` : (STATUS_RU[b.status] || b.status),
+    kpis(...blocks.map(([k, b]) => kpi(b.title || k, b.status === "ok" ? (b.with_data != null ? `${b.with_data} рядов` : "нет данных") : (STATUS_RU[b.status] || b.status),
       b.status === "ok" ? (b.stale ? `${b.stale} устарели` : "официальные источники") : (b.reason || "").slice(0, 70), b.status === "ok" ? "" : "warn"))),
     card("Последние значения (до трёх по классу)", instTable(pick)),
     ...viewScanner(D, true)];

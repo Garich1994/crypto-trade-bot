@@ -4,6 +4,7 @@
 import { el, card, kpi, kpis, row, rows, chip, usd, num, ts, ago, ageSec, table, unavailable, isBad, txt, loadAll, icon,
   HQ_URL, empty, post, toast, invalidate } from "../core.js";
 import { liveFeed } from "../live.js";
+import { contourState } from "../state.js";
 
 export const CONTOUR_RU = { internal_paper: "Внутренний paper", experimental: "Experimental", mt5_demo: "MT5 Demo", alpaca_paper: "Alpaca Paper" };
 const KIND_RU = { macro_brief: "макро-бриф", calendar: "календарь", global_markets: "глобальные рынки", market_review: "обзор рынка",
@@ -11,12 +12,15 @@ const KIND_RU = { macro_brief: "макро-бриф", calendar: "календа�
   onchain_review: "on-chain обзор", arbitrage_watch: "наблюдение арбитража" };
 export const kindRu = (k) => KIND_RU[k] || k;
 
-export function contourRows(contours) {
+export function contourRows(contours, fin) {
   if (!Array.isArray(contours)) return unavailable(contours, "контуры");
-  return rows(...contours.map((c) => row(el("span", {}, el("b", {}, CONTOUR_RU[c.contour] || c.title || c.contour),
-    el("div", { class: "note" }, c.kind === "internal" ? "внутренний учёт (виртуальные счета)"
-      : (c.execution_enabled ? "исполнение включено владельцем" : "исполнение выключено") + " · реальных денег нет")),
-  c.kind === "internal" ? chip("ok", "работает") : chip(c.status || "unknown"))));
+  const ctx = { va: fin ? fin.virtual_accounts : null, mt5: fin ? fin.mt5_research : null };
+  return rows(...contours.map((c) => {
+    const s = contourState(c, ctx);
+    return row(el("span", {}, el("b", {}, CONTOUR_RU[c.contour] || c.title || c.contour),
+      el("div", { class: "note" }, c.kind === "internal" ? "внутренний учёт (виртуальные счета)" : "внешний демо · реальных денег нет")),
+    el("span", { class: "chips" }, s.conn, s.work, s.exec));
+  }));
 }
 
 export function portal(kind) {
@@ -50,20 +54,20 @@ export async function render(box, { force }) {
     appr: "/api/corp/approvals", glob: "/api/owner/global", agents: "/api/agents" }, force);
   const fin = isBad(d.fin) ? null : d.fin, ov = isBad(d.ov) ? null : d.ov, h = isBad(d.health) ? null : d.health.health;
   const lab = fin && fin.lab, mt5 = fin && fin.mt5_research, staff = ov && ov.staff;
-  const active = staff ? (staff.by_status.active || 0) : null;
+  const active = staff ? (staff.by_status.active || 0) : null;   // by_status содержит только ненулевые группы
   const errs = ov ? ov.errors || [] : null;
 
   const top = kpis(
     ...accountKpis(fin),
-    kpi("Strategy Lab · подтверждено вне выборки", lab ? `${lab.confirmed_oos ?? 0} из ${lab.tested_oos ?? 0}` : "нет данных",
+    kpi("Strategy Lab · подтверждено вне выборки", lab ? `${lab.confirmed_oos ?? "—"} из ${lab.tested_oos ?? "—"}` : "нет данных",
       lab ? "отклонено " + (lab.rejected_share != null ? num(lab.rejected_share * 100, 0) + "%" : "—") : ""),
     kpi("Исследования MT5", mt5 && mt5.status === "ok" ? num(mt5.studies, 0) : "нет сводки",
-      mt5 && mt5.status === "ok" ? `подтверждено ${mt5.confirmed ?? 0} · наблюдение ${mt5.forward_observing ?? 0}` : "сводка с ПК не выгружена",
+      mt5 && mt5.status === "ok" ? `подтверждено ${mt5.confirmed ?? "—"} · наблюдение ${mt5.forward_observing ?? "—"}` : "сводка с ПК не выгружена",
       mt5 && mt5.status === "ok" ? "" : "warn"),
     kpi("Сотрудники в работе", active != null ? `${active} / ${staff.registered}` : "—", "алгоритмы и службы; LLM-агентов " + (fin ? fin.staff.llm_agents : "—")),
     kpi("Ошибки задач (последние)", errs ? String(errs.length) : "—", errs && errs.length ? "последняя " + ago(errs[0].finished_ms) : "нет ошибок",
       errs && errs.length ? "warn" : "ok"),
-    kpi("Расходы проекта", fin ? usd(fin.costs.usd) : "$0.00", "платных API и моделей нет"));
+    kpi("Расходы проекта", fin && fin.costs ? usd(fin.costs.usd) : "нет данных", fin && fin.costs ? "платных API и моделей нет" : "сервер не ответил"));
 
   // Состояние сервера
   let health;
@@ -80,7 +84,7 @@ export async function render(box, { force }) {
         " ", el("span", { class: "note" }, `${b.count} шт · последняя ${b.latest_age_hours != null ? num(b.latest_age_hours, 1) + " ч назад" : "—"}`)) : "нет данных"),
       row("Планировщик", ov ? el("span", {}, chip(ov.scheduler.enabled ? "ok" : "off", ov.scheduler.enabled ? "включён" : "выключен"), " ",
         el("span", { class: "note" }, `${(ov.scheduler.jobs || []).length} заданий`)) : "—"),
-      row("Торговое разрешение агентов", chip("none", fin ? (fin.trading_permission === "none" ? "нет" : fin.trading_permission) : "нет")));
+      row("Торговое разрешение агентов", fin ? chip("none", fin.trading_permission === "none" ? "нет" : fin.trading_permission) : "нет данных"));
   }
 
   // Требует внимания владельца
@@ -105,7 +109,7 @@ export async function render(box, { force }) {
     top,
     el("div", { class: "g g2" }, portal("hq"), portal("terminal")),
     el("div", { class: "g g3" },
-      card(["Контуры исполнения", el("a", { href: "#/desk", class: "note" }, "Trading Desk →")], fin ? contourRows(fin.contours) : unavailable(d.fin),
+      card(["Контуры исполнения", el("a", { href: "#/desk", class: "note" }, "Trading Desk →")], fin ? contourRows(fin.contours, fin) : unavailable(d.fin),
         el("div", { class: "note mt" }, "Внешние демо-ордера отправляет только торговый отдел после решения владельца (activate-experimental).")),
       card("Состояние сервера", health),
       card(["Требует внимания", el("span", { class: "chip " + (att.length ? "wait" : "ok") }, att.length ? String(att.length) : "всё спокойно")],

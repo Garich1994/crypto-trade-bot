@@ -1,26 +1,25 @@
 // Control Center — здоровье сервера и ресурсы, планировщик, одобрения, запуск заданий, включение модулей
 // сотрудников, источники данных и права, аудит действий, совместимые режимы. Команды — только официальные endpoints;
 // успех показывается только по ответу сервера.
-import { el, card, chip, num, ts, ago, ageSec, table, unavailable, isBad, loadAll, empty, kpi, kpis, note, row, rows, post, toast, invalidate, launch } from "../core.js";
+import { el, card, chip, num, ts, ago, ageSec, table, unavailable, isBad, loadAll, empty, kpi, kpis, note, row, rows, post, toast, launch, refresh, busy } from "../core.js";
 import { kindRu } from "./command.js";
 
-const JOBS = [["global_markets", "Глобальные рынки"], ["market_review", "Обзор крипторынка"], ["trading_research", "Исследование торговой команды"],
-  ["macro_brief", "Макро-бриф"], ["news_scan", "Официальные новости"], ["director_review", "Обзор директора"], ["onchain_review", "On-chain обзор"],
-  ["arbitrage_watch", "Наблюдение арбитража"], ["calendar", "Календарь"]];
 const mask = (id) => (id == null ? "—" : String(id).length > 4 ? "…" + String(id).slice(-3) : "…");
-const rerender = () => { invalidate("/api/"); window.dispatchEvent(new HashChangeEvent("hashchange")); };
+const act = (fn) => (ev) => busy(ev.currentTarget, fn);
 
 async function cmd(path, okText) {
-  try { await post(path, {}); toast(okText, "ok"); rerender(); } catch (e) { toast("Не выполнено: " + e.message, "bad"); }
+  try { await post(path, {}); toast(okText, "ok"); refresh(); } catch (e) { toast("Не выполнено: " + e.message, "bad"); refresh(); }
 }
 async function toggle(a) {
-  try { await post(`/api/corp/agents/${encodeURIComponent(a.agent_id)}/enabled`, { enabled: !a.enabled }); toast((a.enabled ? "Выключен: " : "Включён: ") + a.display_name, "ok"); rerender(); }
-  catch (e) { toast("Не выполнено: " + e.message, "bad"); }
+  try { await post(`/api/corp/agents/${encodeURIComponent(a.agent_id)}/enabled`, { enabled: !a.enabled }); toast((a.enabled ? "Выключен: " : "Включён: ") + a.display_name, "ok"); refresh(); }
+  catch (e) { toast("Не выполнено: " + e.message, "bad"); refresh(); }
 }
 
 export async function render(box, { force }) {
   const d = await loadAll({ health: "/api/admin/health", metrics: "/api/admin/metrics?days=1", ov: "/api/corp/overview", appr: "/api/corp/approvals",
-    agents: "/api/agents", audit: "/api/admin/audit?limit=60", intel: "/api/owner/intel?tf=1h" }, force);
+    agents: "/api/agents", audit: "/api/admin/audit?limit=60", intel: "/api/owner/intel?tf=1h", fin: "/api/3d/finance" }, force);
+  // кнопки запуска — ровно те задания, которые сервер принимает (RESEARCH_KINDS), а не список в коде страницы
+  const jobs = !isBad(d.fin) && Array.isArray(d.fin.owner_commands) ? d.fin.owner_commands : null;
   const h = isBad(d.health) ? null : d.health.health, ov = isBad(d.ov) ? null : d.ov;
   const met = isBad(d.metrics) ? null : d.metrics;
   const ms = met ? met.metrics || {} : {};
@@ -42,13 +41,14 @@ export async function render(box, { force }) {
     el("div", { class: "g g2" },
       card(["Одобрения владельца", el("span", { class: "chip " + (ap && ap.length ? "wait" : "ok") }, ap ? String(ap.length) : "—")],
         ap ? table([["задача", (a) => a.name || a.task_id], ["процесс", (a) => kindRu(a.kind || "")], ["с", (a) => ago(a.created_ms || a.updated_ms)],
-          ["решение", (a) => el("span", { class: "btnrow" }, el("button", { class: "sm primary", onclick: () => cmd(`/api/corp/approvals/${encodeURIComponent(a.task_id)}/approve`, "Одобрено") }, "Одобрить"),
-            el("button", { class: "sm", onclick: () => cmd(`/api/corp/approvals/${encodeURIComponent(a.task_id)}/reject`, "Отклонено") }, "Отклонить"))]], ap, "ни одна задача не ждёт решения") : unavailable(d.appr),
+          ["решение", (a) => el("span", { class: "btnrow" }, el("button", { class: "sm primary", onclick: act(() => cmd(`/api/corp/approvals/${encodeURIComponent(a.task_id)}/approve`, "Одобрено")) }, "Одобрить"),
+            el("button", { class: "sm", onclick: act(() => cmd(`/api/corp/approvals/${encodeURIComponent(a.task_id)}/reject`, "Отклонено")) }, "Отклонить"))]], ap, "ни одна задача не ждёт решения") : unavailable(d.appr),
         note(d.appr && d.appr.note ? d.appr.note : "Подтверждение относится только к воротам задачи и не разрешает торговлю.", "mt")),
-      card("Запуск заданий корпорации", el("div", { class: "btnrow" }, ...JOBS.map(([k, t]) => el("button", { onclick: () => launch(k, t) }, t))),
+      card("Запуск заданий корпорации", jobs ? el("div", { class: "btnrow" }, ...jobs.map((j) => el("button", { onclick: (ev) => launch(j.kind, kindRu(j.kind), ev.currentTarget) }, kindRu(j.kind))))
+          : unavailable(d.fin, "список заданий"),
         note("Задания идемпотентны и ограничены суточными лимитами; планировщик выполняет их сам по расписанию.", "mt"),
         running.length ? el("div", { class: "mt" }, el("div", { class: "h4" }, "Выполняются сейчас"), ...running.map((w) => row(kindRu(w.kind),
-          el("button", { class: "sm danger", onclick: () => cmd(`/api/corp/workflows/${w.workflow_id}/cancel`, "Отменено") }, "Отменить")))) : null)),
+          el("button", { class: "sm danger", onclick: act(() => cmd(`/api/corp/workflows/${w.workflow_id}/cancel`, "Отменено")) }, "Отменить")))) : null)),
     card("Планировщик", ov ? table([["задание", (j) => kindRu(j.name)], ["интервал, ч", (j) => num(j.interval_s / 3600, 1), 1], ["следующий запуск", (j) => ts(j.next_run_ms)],
       ["последний", (j) => ts(j.last_run_ms)], ["итог", (j) => (j.last_status ? chip(j.last_status) : "—")], ["сегодня / лимит", (j) => `${j.runs_today}/${j.max_runs_per_day}`, 1]],
       ov.scheduler.jobs, "задания не определены") : unavailable(d.ov), ov ? note(ov.scheduler.note || "") : null),

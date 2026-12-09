@@ -160,13 +160,22 @@ export function toast(text, kind) {
   setTimeout(() => t.remove(), kind === "bad" ? 9000 : 5000);
 }
 /** Команда серверу (задания корпорации): только официальные endpoints; результат — из ответа сервера. */
-export async function launch(kind, label) {
-  try {
-    const j = await post("/api/corp/research", { kind }, "pl-" + kind + "-" + Date.now());
-    toast(`${label || kind}: поставлено в очередь (${j.workflow_id})`, "ok");
-    invalidate("/api/");
-    return j;
-  } catch (e) { toast(`${label || kind}: ${e.message}`, "bad"); return null; }
+/** Перечитать данные раздела с сервера, сохранив прокрутку (после любого действия владельца). */
+export function refresh() { invalidate("/api/"); window.dispatchEvent(new Event("cp:refresh")); }
+/** Кнопка недоступна, пока сервер не ответил: повторный клик не создаёт второе действие. */
+export async function busy(btn, fn) {
+  if (btn) { if (btn.disabled) return null; btn.disabled = true; btn.setAttribute("aria-busy", "true"); }
+  try { return await fn(); } finally { if (btn) { btn.disabled = false; btn.removeAttribute("aria-busy"); } }
+}
+export async function launch(kind, label, btn) {
+  return busy(btn, async () => {
+    try {
+      const j = await post("/api/corp/research", { kind }, "pl-" + kind + "-" + Date.now());
+      toast(`${label || kind}: ${j.duplicate ? "такое задание уже выполняется" : "поставлено в очередь"} (${j.workflow_id})`, j.duplicate ? "warn" : "ok");
+      refresh();
+      return j;
+    } catch (e) { toast(`${label || kind}: не запущено — ${e.message}`, "bad"); return null; }
+  });
 }
 
 /** Ссылки в 3D-клиент команды CryptoPilot 3D (тот же origin и сессия, отдельная страница без повторного входа). */

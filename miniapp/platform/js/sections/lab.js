@@ -13,7 +13,7 @@ function mt5View(m) {
   const prof = (r, k) => { const p = (r.profiles || {})[k]; return p ? `${usd(p.net_profit)} (${p.roi == null ? "—" : num(p.roi * 100, 2) + "%"}), ${p.trades}/${p.offered}` : "—"; };
   return [
     kpis(kpi("Методология", m.methodology || "—", m.generated_at ? "отчёт " + m.generated_at : ""),
-      kpi("Исследований в отчёте", String(m.studies ?? 0), Object.entries(m.by_status || {}).map(([k, v]) => `${MT5_RU[k] || k}: ${v}`).join(" · ")),
+      kpi("Исследований в отчёте", (m.studies != null ? String(m.studies) : "нет данных"), Object.entries(m.by_status || {}).map(([k, v]) => `${MT5_RU[k] || k}: ${v}`).join(" · ")),
       kpi("Всего испытаний (нижняя граница)", t.total_trials_lower_bound != null ? num(t.total_trials_lower_bound, 0) : "—",
         t.studies != null ? `исследований в реестре ${t.studies} · сетка IS ${t.is_grid_trials ?? "—"} · OOS ${t.oos_tests ?? "—"}` : "поправка на множественные проверки"),
       kpi("Подтверждено вне выборки", String((m.confirmed || []).length), "подтверждение ≠ доказанная прибыльность", (m.confirmed || []).length ? "ok" : ""),
@@ -42,7 +42,7 @@ function labView(l, ov) {
   const s = l.summary || {};
   const strat = ov && !isBad(ov) ? ov.strategies || [] : null;
   return [
-    kpis(kpi("Проверено вне выборки", String(s.tested_oos ?? 0)), kpi("Подтверждено", String(s.confirmed_oos ?? 0)),
+    kpis(kpi("Проверено вне выборки", s.tested_oos != null ? String(s.tested_oos) : "нет данных"), kpi("Подтверждено", s.confirmed_oos != null ? String(s.confirmed_oos) : "нет данных"),
       kpi("Доля отклонённых", s.rejected_share == null ? "—" : num(s.rejected_share * 100, 1) + "%"),
       kpi("Активные гипотезы", String((l.active || []).length), "зарегистрированы до теста"),
       kpi("Стратегий в каталоге", strat ? String(strat.length) : "—", ov && ov.methodology ? "методология " + (ov.methodology.version || ov.methodology.name || "") : "")),
