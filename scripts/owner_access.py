@@ -5,6 +5,7 @@
     docker compose exec bot python scripts/owner_access.py status          # passkeys и остаток кодов
     docker compose exec bot python scripts/owner_access.py revoke-all      # отозвать все passkeys (потеря устройства)
     docker compose exec bot python scripts/owner_access.py logout-all      # завершить все сессии владельца
+    docker compose exec bot python scripts/owner_access.py unlock          # снять блокировку после перебора кодов
 
 Ссылка живёт 15 минут, срабатывает один раз и печатается только в терминал сервера (доступ к которому — уже
 доказательство владения: SSH-ключ деплоя). Ссылку не пересылать в чатах. Публичной регистрации нет.
@@ -36,7 +37,7 @@ def main(argv=None) -> int:
         if hasattr(st, "reconfigure"):
             st.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("cmd", choices=("enroll-link", "status", "revoke-all", "logout-all"))
+    ap.add_argument("cmd", choices=("enroll-link", "status", "revoke-all", "logout-all", "unlock"))
     ap.add_argument("--owner", type=int, default=1, help="какой по счёту id из OWNER_TELEGRAM_IDS (с 1)")
     a = ap.parse_args(argv)
     owners = sorted(roles.owner_ids())
@@ -74,6 +75,11 @@ def main(argv=None) -> int:
                 n += 1
         audit("auth.passkey_revoke_all", actor_id=uid, channel="cli", result="ok", details={"count": n})
         print(f"[ok] отозвано passkeys: {n}")
+        return 0
+    if a.cmd == "unlock":
+        n = PK.unlock()
+        audit("auth.unlock", actor_id=uid, channel="cli", result="ok", details={"cleared": n})
+        print(f"[ok] блокировка снята (удалено записей о неудачах: {n})")
         return 0
     n = core_auth.revoke_all(uid)
     audit("auth.logout_all", actor_id=uid, channel="cli", result="ok", details={"count": n})

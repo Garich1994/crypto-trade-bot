@@ -164,6 +164,120 @@ class LoginSecurity(PasskeyBase):
             self.assertNotIn(c.replace("-", ""), dump)
 
 
+def race(n, fn):
+    """n потоков стартуют одновременно (барьер); результат — список (ok, value|код ошибки)."""
+    import threading
+    from core import passkeys as PK
+    bar, out, lock = threading.Barrier(n), [], threading.Lock()
+
+    def run(i):
+        bar.wait()
+        try:
+            v = (True, fn(i))
+        except PK.PasskeyError as e:
+            v = (False, e.code)
+        with lock:
+            out.append(v)
+    ts = [threading.Thread(target=run, args=(i,)) for i in range(n)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join(60)
+    return out
+
+
+class Concurrency(PasskeyBase):
+    """Одноразовые данные расходуются ровно один раз при параллельных запросах (настоящий файл SQLite)."""
+    N = 12
+
+    async def test_recovery_code_used_once_under_race(self):
+        from core import passkeys as PK
+        code = PK.new_recovery_codes(OWNER)[0]
+        res = race(self.N, lambda i: PK.use_recovery_code(code))
+        self.assertEqual(sum(ok for ok, _ in res), 1, res)
+        self.assertLessEqual({v for ok, v in res if not ok}, {"bad_code", "locked"})   # повтор кода = неудача
+
+    async def test_bruteforce_counter_cannot_be_outrun(self):
+        from core import passkeys as PK
+        from core.db import CORE_DB
+        PK.new_recovery_codes(OWNER)
+        res = race(30, lambda i: PK.use_recovery_code(f"WRONG-{i:05d}-XXXXX-YYYYY"))
+        with CORE_DB.connect() as con:
+            n = con.execute("SELECT COUNT(*) FROM auth_failures WHERE kind='recovery'").fetchone()[0]
+        self.assertEqual(n, PK.LOCK_FAILS, "ровно 10 попыток проверено, остальные — блок")
+        self.assertEqual(sum(v == "locked" for _, v in res), 30 - PK.LOCK_FAILS)
+
+    async def test_enroll_token_consumed_once_under_race(self):
+        from core import passkeys as PK
+        tok = PK.new_enroll_token(OWNER)
+        res = race(self.N, lambda i: PK.consume_enroll_token(tok))
+        self.assertEqual([v for ok, v in res if ok], [OWNER])
+
+    async def test_one_link_registers_one_passkey_under_race(self):
+        # каждый поток прошёл «параметры регистрации» по одной ссылке и отправляет свой ключ одновременно
+        from core import passkeys as PK
+        tok = PK.new_enroll_token(OWNER)
+        jobs = []
+        for _ in range(self.N):
+            self.assertEqual(PK.peek_enroll_token(tok), OWNER)
+            k = SoftKey()
+            jobs.append(k.create(PK.registration_options(OWNER)))
+        res = race(self.N, lambda i: PK.register(OWNER, jobs[i], "race", enroll_token=tok))
+        self.assertEqual(sum(ok for ok, _ in res), 1, res)
+        self.assertEqual(len([k for k in PK.list_passkeys(OWNER) if not k["revoked"]]), 1)
+        self.assertEqual({v for ok, v in res if not ok}, {"bad_enroll_token"})
+
+    async def test_login_challenge_used_once_under_race(self):
+        from core import passkeys as PK
+        key = SoftKey()
+        await self.enroll_with_session(key, await self.login(OWNER))
+        cred = key.get(PK.authentication_options())
+        res = race(self.N, lambda i: PK.authenticate(cred))
+        self.assertEqual(sum(ok for ok, _ in res), 1, res)
+
+    async def test_parallel_http_recovery_logs_in_once(self):
+        import asyncio
+        from core import passkeys as PK
+        code = PK.new_recovery_codes(OWNER)[0]
+        rs = await asyncio.gather(*[self.client.post("/api/auth/recovery", json={"code": code}, headers=W)
+                                    for _ in range(8)])
+        self.assertEqual(sorted(r.status for r in rs), [200] + [401] * 7)
+
+
+class OwnerNeverLockedOut(PasskeyBase):
+    """Новые способы входа не отнимают прежний: Telegram работает всегда, ссылка с сервера и unlock — запасные."""
+
+    async def test_telegram_login_survives_passkeys_revocation_and_code_lockout(self):
+        from core import passkeys as PK
+        key = SoftKey()
+        tok = await self.login(OWNER)
+        await self.enroll_with_session(key, tok)
+        for k in PK.list_passkeys(OWNER):
+            PK.revoke(OWNER, k["credential_ref"])
+        for i in range(PK.LOCK_FAILS):
+            await self.post("/api/auth/recovery", {"code": f"BAD{i}"}, status=401)
+        await self.post("/api/auth/recovery", {"code": "BAD"}, status=429)
+        self.assertEqual((await self.client.get("/api/me", headers=bearer(await self.login(OWNER)))).status, 200)
+        # ссылка с сервера даёт новый passkey и новые коды даже после блокировки кодов
+        link = PK.new_enroll_token(OWNER)
+        k2 = SoftKey()
+        opts = (await self.post("/api/auth/passkey/register/options", {"enroll_token": link}))["options"]
+        self.client.session.cookie_jar.clear()
+        r = await self.post("/api/auth/passkey/register", {"credential": k2.create(opts), "enroll_token": link})
+        self.assertEqual(len(r["recovery_codes"]), 10)
+        self.assertGreaterEqual(PK.unlock("recovery"), PK.LOCK_FAILS)
+        await self.post("/api/auth/recovery", {"code": r["recovery_codes"][0]})
+
+    async def test_schema_migration_keeps_existing_sessions_and_login(self):
+        # таблицы passkeys создаются при первом обращении и не трогают auth_sessions: прежняя сессия действует
+        tok = await self.login(OWNER)
+        from core import passkeys as PK
+        PK.list_passkeys(OWNER)
+        PK.new_recovery_codes(OWNER)
+        me = await (await self.client.get("/api/me", headers=bearer(tok))).json()
+        self.assertEqual((me["user_id"], me["role"]), (OWNER, "owner"))
+
+
 class OwnerKillswitch(PasskeyBase):
     async def test_web_killswitch_owner_only(self):
         from agents.broker_agent import broker

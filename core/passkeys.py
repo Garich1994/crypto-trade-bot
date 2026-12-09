@@ -19,6 +19,7 @@ import json
 import os
 import secrets
 import time
+from contextlib import contextmanager
 
 from core.db import CORE_DB
 
@@ -82,6 +83,24 @@ def _con():
     return con
 
 
+@contextmanager
+def _atomic():
+    """Транзакция с блокировкой записи с самого начала (BEGIN IMMEDIATE): проверка одноразовых данных и их
+    расходование выполняются как одна операция — параллельный запрос ждёт и видит уже израсходованное."""
+    con = _con()
+    con.isolation_level = None
+    try:
+        con.execute("BEGIN IMMEDIATE")
+        try:
+            yield con
+        except BaseException:
+            con.execute("ROLLBACK")
+            raise
+        con.execute("COMMIT")
+    finally:
+        con.close()
+
+
 # ------------------------------------------------------------------ настройки RP
 def rp_id(env=None) -> str | None:
     e = env if env is not None else os.environ
@@ -123,11 +142,11 @@ def _take_challenge(kind: str, client_data_b64: str, now: float) -> dict:
         ch = base64url_to_bytes(cd["challenge"])
     except Exception:  # noqa: BLE001
         raise PasskeyError("bad_credential", "Ответ ключа не распознан.") from None
-    with _con() as con:
+    with _atomic() as con:
         row = con.execute("SELECT kind, user_id, challenge, expires_at FROM auth_challenges WHERE challenge_hash=?",
                           (_h(ch),)).fetchone()
-        con.execute("DELETE FROM auth_challenges WHERE challenge_hash=?", (_h(ch),))
-    if not row or row[0] != kind or row[3] < now:
+        taken = con.execute("DELETE FROM auth_challenges WHERE challenge_hash=?", (_h(ch),)).rowcount == 1
+    if not row or not taken or row[0] != kind or row[3] < now:
         raise PasskeyError("challenge_expired", "Запрос устарел или уже использован — начните вход заново.", 401)
     return {"user_id": row[1], "challenge": row[2]}
 
@@ -154,8 +173,11 @@ def registration_options(user_id: int, display: str = "Владелец", now: f
     return json.loads(options_to_json(opts))
 
 
-def register(user_id: int, credential: dict, label: str = "", now: float | None = None) -> dict:
-    """Проверить ответ ключа и сохранить passkey. Первый passkey владельца выдаёт коды восстановления (один раз)."""
+def register(user_id: int, credential: dict, label: str = "", now: float | None = None, *,
+             enroll_token: str | None = None) -> dict:
+    """Проверить ответ ключа и сохранить passkey. Первый passkey владельца выдаёт коды восстановления (один раз).
+    Если передана ссылка с сервера (`enroll_token`), она расходуется В ТОЙ ЖЕ транзакции, что и запись passkey:
+    два параллельных запроса с одной ссылкой не создадут два ключа."""
     _need_enabled()
     from webauthn import verify_registration_response
     from webauthn.helpers import bytes_to_base64url
@@ -171,14 +193,28 @@ def register(user_id: int, credential: dict, label: str = "", now: float | None 
         raise PasskeyError("verification_failed", f"Ключ не прошёл проверку: {type(exc).__name__}", 401) from None
     cid = bytes_to_base64url(v.credential_id)
     transports = (credential.get("response") or {}).get("transports") or []
-    with _con() as con:
-        first = not con.execute("SELECT 1 FROM owner_passkeys WHERE user_id=? AND revoked_at IS NULL",
-                                (int(user_id),)).fetchone()
-        con.execute("INSERT INTO owner_passkeys (credential_id, user_id, public_key, sign_count, transports, label, "
-                    "created_at) VALUES (?,?,?,?,?,?,?)",
-                    (cid, int(user_id), v.credential_public_key, int(v.sign_count), json.dumps(transports),
-                     (label or "passkey")[:60], now))
-    codes = new_recovery_codes(user_id, now=now) if first else None
+    codes = None
+    with _atomic() as con:
+        if enroll_token is not None:
+            tok_uid = _consume_token_in(con, enroll_token, now)
+            if tok_uid is None or tok_uid != int(user_id):
+                bad_token = True
+            else:
+                bad_token = False
+        else:
+            bad_token = False
+        if not bad_token:
+            first = not con.execute("SELECT 1 FROM owner_passkeys WHERE user_id=? AND revoked_at IS NULL",
+                                    (int(user_id),)).fetchone()
+            con.execute("INSERT INTO owner_passkeys (credential_id, user_id, public_key, sign_count, transports, "
+                        "label, created_at) VALUES (?,?,?,?,?,?,?)",
+                        (cid, int(user_id), v.credential_public_key, int(v.sign_count), json.dumps(transports),
+                         (label or "passkey")[:60], now))
+            if first:
+                codes = _new_codes_in(con, user_id, now)
+    if bad_token:
+        fail("enroll", now)
+        raise PasskeyError("bad_enroll_token", "Ссылка недействительна, устарела или уже использована.", 401)
     return {"credential_id": cid, "recovery_codes": codes}
 
 
@@ -218,7 +254,7 @@ def authenticate(credential: dict, now: float | None = None) -> int:
         raise PasskeyError("verification_failed", f"Подпись ключа не прошла проверку: {type(exc).__name__}",
                            401) from None
     with _con() as con:
-        con.execute("UPDATE owner_passkeys SET sign_count=?, last_used=? WHERE credential_id=?",
+        con.execute("UPDATE owner_passkeys SET sign_count=MAX(sign_count, ?), last_used=? WHERE credential_id=?",
                     (int(v.new_sign_count), now, cid))
     return int(row[0])
 
@@ -252,15 +288,19 @@ def _norm(code: str) -> str:
     return "".join(ch for ch in str(code or "").upper() if ch.isalnum())
 
 
+def _new_codes_in(con, user_id: int, now: float) -> list[str]:
+    codes = [_code() for _ in range(RECOVERY_CODES)]
+    con.execute("DELETE FROM owner_recovery_codes WHERE user_id=? AND used_at IS NULL", (int(user_id),))
+    con.executemany("INSERT INTO owner_recovery_codes VALUES (?,?,?,NULL)",
+                    [(_h(_norm(c)), int(user_id), now) for c in codes])
+    return codes
+
+
 def new_recovery_codes(user_id: int, now: float | None = None) -> list[str]:
     """Новый набор кодов; прежние неиспользованные коды владельца перестают действовать."""
     now = time.time() if now is None else now
-    codes = [_code() for _ in range(RECOVERY_CODES)]
-    with _con() as con:
-        con.execute("DELETE FROM owner_recovery_codes WHERE user_id=? AND used_at IS NULL", (int(user_id),))
-        con.executemany("INSERT INTO owner_recovery_codes VALUES (?,?,?,NULL)",
-                        [(_h(_norm(c)), int(user_id), now) for c in codes])
-    return codes
+    with _atomic() as con:
+        return _new_codes_in(con, user_id, now)
 
 
 def fail(kind: str, now: float | None = None) -> None:
@@ -279,20 +319,38 @@ def locked(kind: str, now: float | None = None) -> bool:
 
 
 def use_recovery_code(code: str, now: float | None = None) -> int:
+    """Проверка блокировки, проверка кода, его расходование и учёт неудачи — одна транзакция: параллельные
+    запросы с одним кодом не войдут дважды, и перебор не обгонит счётчик неудач."""
     now = time.time() if now is None else now
-    if locked("recovery", now):
+    h = _h(_norm(code))
+    uid, is_locked = None, False
+    with _atomic() as con:
+        n = con.execute("SELECT COUNT(*) FROM auth_failures WHERE kind='recovery' AND ts >= ?",
+                        (now - LOCK_WINDOW_S,)).fetchone()[0]
+        if n >= LOCK_FAILS:
+            is_locked = True
+        else:
+            row = con.execute("SELECT user_id FROM owner_recovery_codes WHERE code_hash=? AND used_at IS NULL",
+                              (h,)).fetchone()
+            if row and con.execute("UPDATE owner_recovery_codes SET used_at=? WHERE code_hash=? AND used_at IS NULL",
+                                   (now, h)).rowcount == 1:
+                uid = int(row[0])
+            else:
+                con.execute("INSERT INTO auth_failures VALUES (?,?)", (now, "recovery"))
+    if is_locked:
         raise PasskeyError("locked", "Слишком много неудачных попыток — вход по кодам временно заблокирован (1 час).",
                            429)
-    h = _h(_norm(code))
-    with _con() as con:
-        row = con.execute("SELECT user_id FROM owner_recovery_codes WHERE code_hash=? AND used_at IS NULL",
-                          (h,)).fetchone()
-        if row:
-            con.execute("UPDATE owner_recovery_codes SET used_at=? WHERE code_hash=?", (now, h))
-    if not row:
-        fail("recovery", now)
+    if uid is None:
         raise PasskeyError("bad_code", "Код не подходит или уже использован.", 401)
-    return int(row[0])
+    return uid
+
+
+def unlock(kind: str | None = None) -> int:
+    """Снять блокировку после перебора (команда владельца на сервере: owner_access.py unlock)."""
+    with _atomic() as con:
+        if kind:
+            return con.execute("DELETE FROM auth_failures WHERE kind=?", (kind,)).rowcount
+        return con.execute("DELETE FROM auth_failures").rowcount
 
 
 def recovery_left(user_id: int) -> int:
@@ -322,9 +380,20 @@ def peek_enroll_token(tok: str, now: float | None = None) -> int:
     return int(row[0])
 
 
+def _consume_token_in(con, tok: str, now: float) -> int | None:
+    """Израсходовать ссылку внутри уже открытой транзакции: условное обновление — ровно один победитель."""
+    h = _h(str(tok or ""))
+    row = con.execute("SELECT user_id FROM owner_enroll_tokens WHERE token_hash=?", (h,)).fetchone()
+    n = con.execute("UPDATE owner_enroll_tokens SET used_at=? WHERE token_hash=? AND used_at IS NULL AND expires_at>=?",
+                    (now, h, now)).rowcount
+    return int(row[0]) if row and n == 1 else None
+
+
 def consume_enroll_token(tok: str, now: float | None = None) -> int:
-    uid = peek_enroll_token(tok, now)
     now = time.time() if now is None else now
-    with _con() as con:
-        con.execute("UPDATE owner_enroll_tokens SET used_at=? WHERE token_hash=?", (now, _h(str(tok))))
+    with _atomic() as con:
+        uid = _consume_token_in(con, tok, now)
+    if uid is None:
+        fail("enroll", now)
+        raise PasskeyError("bad_enroll_token", "Ссылка недействительна, устарела или уже использована.", 401)
     return uid

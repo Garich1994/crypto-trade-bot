@@ -103,12 +103,13 @@ async def register_options(request: web.Request) -> web.Response:
 async def register(request: web.Request) -> web.Response:
     body = await _body(request)
     uid, how = _owner_or_token(request, body, consume=False)
+    tok = str(body.get("enroll_token")) if how == "enroll_link" else None
     try:
-        res = await asyncio.to_thread(PK.register, uid, body.get("credential") or {}, str(body.get("label") or ""))
+        # ссылка расходуется в той же транзакции, что и запись passkey (core.passkeys.register)
+        res = await asyncio.to_thread(lambda: PK.register(uid, body.get("credential") or {},
+                                                          str(body.get("label") or ""), enroll_token=tok))
     except PK.PasskeyError as e:
         raise _err(request, e, "auth.passkey_register_fail", uid) from None
-    if how == "enroll_link":
-        PK.consume_enroll_token(str(body.get("enroll_token")))
     audit("auth.passkey_register", actor_id=uid, channel="web", result="ok", ip=client_ip(request),
           details={"via": how, "first": res["recovery_codes"] is not None})
     extra = {"recovery_codes": res["recovery_codes"]}
