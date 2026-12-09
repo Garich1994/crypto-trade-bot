@@ -123,9 +123,8 @@ def main() -> int:
         if time.time() - last_sync >= SYNC_EVERY_S or a.once:
             try:
                 st = rep or (json.loads(P["status"].read_text(encoding="utf-8")) if P["status"].exists() else None)
-                res = SY.push(SY.export(PRIVATE / "mt5", store, st,
-                                        connection={"status": "connected", "server": (st or {}).get("account", {})
-                                                    .get("server")}), sync_cfg)
+                res = SY.push(SY.export(PRIVATE / "mt5", store, st, connection={"status": "connected"},
+                                        ledger_path=P["ledger"], lab_path=P["lab"]), sync_cfg)
                 if res["status"] == "error":
                     store.error(None, "sync", json.dumps(res, ensure_ascii=False))
             except Exception as e:  # noqa: BLE001

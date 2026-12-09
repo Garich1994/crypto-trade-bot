@@ -54,7 +54,9 @@ def load_cfg(path: Path) -> dict | None:
 
 
 def _latest_report(private: Path) -> dict | None:
-    files = sorted(f for f in glob.glob(str(private / "research" / "report-*.json")) if "scratch" not in f)
+    # по времени записи, а не по имени: «report-htf-…» и «report-xinst-…» иначе всегда «новее» обычного отчёта
+    files = sorted((f for f in glob.glob(str(private / "research" / "report-*.json")) if "scratch" not in Path(f).name),
+                   key=lambda f: (os.path.getmtime(f), f))
     return json.loads(Path(files[-1]).read_text(encoding="utf-8")) if files else None
 
 
@@ -73,12 +75,24 @@ def _forward(private: Path) -> list[dict]:
     return list({h: json.loads(b) for h, b in rows}.values())
 
 
-def export(private: Path, store: D.DeskStore, status: dict | None, *, connection: dict | None = None) -> Path:
+def export(private: Path, store: D.DeskStore, status: dict | None, *, connection: dict | None = None,
+           ledger_path: Path | None = None, lab_path: Path | None = None, shadow_path: Path | None = None,
+           status_age_s: int | None = None) -> Path:
+    """Сводка для сервера. Три контура раздельно: исследование, внешняя демо-торговля (desk.trades — позиции и
+    результаты по журналу исполнения), Shadow (shadow — виртуальные позиции); активность агентов. Все личные базы —
+    только чтение; новые разделы при ошибке дают «нет данных» и не мешают выгрузке остального."""
+    from brokers.mt5 import owner_results as R
     cyc = dict(status or {})
     if cyc:
         cyc["status"] = cyc.get("stopped") or cyc.get("idle_reason") or "ok"
+    view = D.owner_view(store, status)
+    if ledger_path is not None:
+        view["trades"] = R.safe(R.desk_trades, ledger_path, store, status)
+    shadow = R.safe(R.shadow_view, shadow_path or Path(private) / "shadow.db")
+    agents = R.safe(R.agents_activity, Path(private), store, status, shadow=shadow, status_age_s=status_age_s,
+                    lab_path=lab_path or Path(private) / "strategy_lab_mt5.db")
     s = summary.build(_latest_report(private), cyc or None, _forward(private), connection,
-                      desk=D.owner_view(store, status))
+                      desk=view, shadow=shadow, agents_activity=agents)
     s["exported_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     out = private / "research_summary.json"
     tmp = out.with_suffix(".tmp")
@@ -123,14 +137,16 @@ def export_offline(private: Path, paths: dict) -> Path:
     if paths["status"].exists():
         status = json.loads(paths["status"].read_text(encoding="utf-8"))
     conn = {"status": "unknown", "detail": "торговый цикл не запущен или давно не обновлял статус"}
+    age = None
     if status:
-        age = time.time() - paths["status"].stat().st_mtime
+        age = round(time.time() - paths["status"].stat().st_mtime)
         if age <= 600 and (status.get("account") or {}).get("mode") == "demo":
-            conn = {"status": "connected", "server": (status.get("account") or {}).get("server")}
-        conn["status_age_s"] = round(age)
+            conn = {"status": "connected"}                       # имя сервера и номер счёта не выгружаются
+        conn["status_age_s"] = age
     store = D.DeskStore(paths["desk"])
     try:
-        return export(private, store, status, connection=conn)
+        return export(private, store, status, connection=conn, ledger_path=paths.get("ledger"),
+                      lab_path=paths.get("lab"), status_age_s=age)
     finally:
         store.close()
 
