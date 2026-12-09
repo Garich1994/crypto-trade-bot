@@ -31,6 +31,7 @@ class Family:
     intraday_only: bool = False
     pair: bool = False
     tfs: tuple = ()       # если задано — семейство исследуется ТОЛЬКО на этих таймфреймах
+    exit_grid: dict | None = None   # если задано — сетка выходов семейства вместо общей EXIT_GRID
 
     def combos(self) -> list[dict]:
         keys = list(self.grid)
@@ -390,5 +391,156 @@ PAIR_MAX_BARS = {"1h": 120, "4h": 60, "1d": 30}
 def combos(fam: Family) -> list[dict]:
     if fam.pair:
         return fam.combos()
-    ex = [dict(zip(EXIT_GRID, v)) for v in itertools.product(*EXIT_GRID.values())]
+    eg = fam.exit_grid or EXIT_GRID
+    ex = [dict(zip(eg, v)) for v in itertools.product(*eg.values())]
     return [{**c, **e} for c in fam.combos() for e in ex]
+
+
+# ============================================================================================== HTF-фильтр
+# Пакет 2026-12-09 (ветка trading/research-mtf). Новые семейства-обёртки: условие СУЩЕСТВУЮЩЕГО семейства на
+# рабочем таймфрейме принимается только в сторону тренда старшего таймфрейма (D1 или W1). Исходники
+# существующих функций семейств, признаков, симулятора и модели издержек не меняются.
+#
+# * Старший бар собирается из баров рабочего таймфрейма по СЕРВЕРНЫМ суткам (1d) или неделям с воскресенья
+#   (1w) — как D1/W1 MetaQuotes-Demo (сверка H1→D1 по серверным суткам: 0 расхождений, QUANT_INTELLIGENCE §2).
+#   Своих данных старшего таймфрейма обёртке не нужно, поэтому усечение истории (lookahead.py) проверяет и
+#   контекст: он считается заново по усечённым барам.
+# * Контекст на рабочем баре t — только старший бар, ЗАКРЫТЫЙ к закрытию бара t (`mtf.htf_index`); тренд —
+#   `mtf.trend_context` (закрытие выше/ниже EMA(50) и наклон EMA); первые 50 старших баров — без контекста
+#   (EMA ещё не установилась). Незакрытый старший бар (текущие сутки/неделя) не используется.
+# * Выходы — R:R владельца: не меньше 2, цель 3; стоп 1.5 или 2.5 ATR рабочего таймфрейма.
+
+HTF_EMA = 50
+HTF_SERVER = "MetaQuotes-Demo"
+HTF_EXIT_GRID = {"stop_atr": (1.5, 2.5), "rr": (2.0, 3.0)}
+_DAY = 86400
+
+
+def _server_offset(t: np.ndarray, server: str = HTF_SERVER) -> np.ndarray:
+    """Сдвиг времени сервера относительно UTC для каждого момента (как ServerTZ.offset_at_utc), векторно."""
+    import calendar
+
+    from brokers.mt5 import servertime as ST
+    winter, summer, rule = ST.MODELS[server]
+    if rule != "eu":
+        raise KeyError(f"правило перехода {rule!r} для {server} не поддержано")
+    t = np.asarray(t, dtype=np.int64)
+    yr = t.astype("datetime64[s]").astype("datetime64[Y]").astype(np.int64) + 1970
+    ys = np.unique(yr)
+    a = np.array([calendar.timegm((int(y), 3, ST._last_sunday(int(y), 3), 1, 0, 0)) for y in ys], dtype=np.int64)
+    z = np.array([calendar.timegm((int(y), 10, ST._last_sunday(int(y), 10), 1, 0, 0)) for y in ys], dtype=np.int64)
+    k = np.searchsorted(ys, yr)
+    return np.where((t >= a[k]) & (t < z[k]), summer, winter).astype(np.int64)
+
+
+def _server_to_utc(s: np.ndarray, server: str = HTF_SERVER) -> np.ndarray:
+    """Серверное время («как будто UTC») → UTC (как ServerTZ.to_utc), векторно."""
+    from brokers.mt5 import servertime as ST
+    winter, summer, _ = ST.MODELS[server]
+    s = np.asarray(s, dtype=np.int64)
+    u = s - summer
+    return np.where(_server_offset(u, server) == summer, u, s - winter).astype(np.int64)
+
+
+def htf_bars(b, htf: str) -> F.Bars:
+    """Бары старшего таймфрейма из баров `b`: серверные сутки (1d) или недели с воскресенья (1w). Время бара —
+    начало суток/недели сервера в UTC. Последний бар ряда может быть незавершённым — контекст его не берёт."""
+    key = f"htf_bars_{htf}"
+    if key not in b.cache:
+        if htf not in ("1d", "1w"):
+            raise ValueError(f"старший таймфрейм {htf} не поддержан")
+        day = (b.t + _server_offset(b.t)) // _DAY
+        g = day if htf == "1d" else day - (day + 4) % 7     # 1970-01-01 — четверг: (day + 4) % 7 == 0 — воскресенье
+        first = np.flatnonzero(np.r_[True, g[1:] != g[:-1]])
+        last = np.r_[first[1:] - 1, len(b) - 1]
+        b.cache[key] = F.Bars(b.symbol, htf, _server_to_utc(g[first] * _DAY), b.o[first].copy(),
+                              np.maximum.reduceat(b.h, first), np.minimum.reduceat(b.l, first), b.c[last].copy(),
+                              np.zeros(len(first)))
+    return b.cache[key]
+
+
+def htf_trend(b, htf: str, n: int = HTF_EMA) -> np.ndarray:
+    """Направление старшего таймфрейма на закрытии каждого рабочего бара: +1, −1 или 0 (нет закрытого старшего
+    бара, EMA не установилась или тренда нет)."""
+    key = f"htf_trend_{htf}_{n}"
+    if key not in b.cache:
+        from brokers.mt5 import mtf as M                    # mtf импортирует этот модуль — импорт при вызове
+        hb = htf_bars(b, htf)
+        tr = M.trend_context(hb, n).copy()
+        tr[:n] = 0
+        j = M.htf_index(b.t, b.tf, hb.t, htf)
+        b.cache[key] = np.where(j >= 0, tr[np.clip(j, 0, None)], 0)
+    return b.cache[key]
+
+
+def _htf_filtered(b, sig, htf: str):
+    long, short = sig
+    ctx = htf_trend(b, htf)
+    return long & (ctx > 0), short & (ctx < 0)
+
+
+def htf_d1_volatility_breakout(b, p):
+    return _htf_filtered(b, volatility_breakout(b, p), "1d")
+
+
+def htf_d1_supply_demand(b, p):
+    return _htf_filtered(b, supply_demand(b, p), "1d")
+
+
+def htf_d1_donchian_breakout(b, p):
+    return _htf_filtered(b, donchian_breakout(b, p), "1d")
+
+
+def htf_d1_market_structure(b, p):
+    return _htf_filtered(b, market_structure(b, p), "1d")
+
+
+def htf_d1_liquidity_sweep(b, p):
+    return _htf_filtered(b, liquidity_sweep(b, p), "1d")
+
+
+def htf_w1_volatility_breakout(b, p):
+    return _htf_filtered(b, volatility_breakout(b, p), "1w")
+
+
+def htf_w1_supply_demand(b, p):
+    return _htf_filtered(b, supply_demand(b, p), "1w")
+
+
+def htf_w1_donchian_breakout(b, p):
+    return _htf_filtered(b, donchian_breakout(b, p), "1w")
+
+
+def htf_w1_market_structure(b, p):
+    return _htf_filtered(b, market_structure(b, p), "1w")
+
+
+def htf_w1_liquidity_sweep(b, p):
+    return _htf_filtered(b, liquidity_sweep(b, p), "1w")
+
+
+#: отпечаток правила обёртки (desk.rule_hash) включает исходник базового семейства и всего контекста
+HTF_RULE_DEPS = tuple(f"brokers.mt5.research.families:{f}" for f in
+                      ("_htf_filtered", "htf_trend", "htf_bars", "_server_offset", "_server_to_utc")) + (
+    "brokers.mt5.mtf:htf_index", "brokers.mt5.mtf:trend_context", "brokers.mt5.servertime")
+#: семейство-обёртка → (базовое семейство, старший таймфрейм, рабочие таймфреймы)
+HTF_FAMILIES = {}
+
+
+def _reg_htf(fn, base: str, htf: str, tfs: tuple) -> None:
+    fam0 = FAMILIES[base][0]
+    fn.rule_deps = (f"brokers.mt5.research.families:{base}",) + HTF_RULE_DEPS
+    HTF_FAMILIES[fn.__name__] = (base, htf, tfs)
+    _reg(Family(fn.__name__, f"{fam0.label} + HTF {htf.upper()}",
+                f"{fam0.description}; только по тренду {htf.upper()} (EMA{HTF_EMA} закрытого старшего бара)",
+                dict(fam0.grid), tfs=tfs, exit_grid=HTF_EXIT_GRID), fn)
+
+
+for _fn, _base in ((htf_d1_volatility_breakout, "volatility_breakout"), (htf_d1_supply_demand, "supply_demand"),
+                   (htf_d1_donchian_breakout, "donchian_breakout"), (htf_d1_market_structure, "market_structure"),
+                   (htf_d1_liquidity_sweep, "liquidity_sweep")):
+    _reg_htf(_fn, _base, "1d", ("30m", "1h", "4h"))
+for _fn, _base in ((htf_w1_volatility_breakout, "volatility_breakout"), (htf_w1_supply_demand, "supply_demand"),
+                   (htf_w1_donchian_breakout, "donchian_breakout"), (htf_w1_market_structure, "market_structure"),
+                   (htf_w1_liquidity_sweep, "liquidity_sweep")):
+    _reg_htf(_fn, _base, "1w", ("4h",))
