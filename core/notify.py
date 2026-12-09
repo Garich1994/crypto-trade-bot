@@ -3,7 +3,7 @@
 Фоновые задачи (Сторож, исполнение лимиток и стоп/тейк виртуальных позиций, автодайджест, автопуш)
 отправляют текст через «уведомитель», а не напрямую через Telegram-бота:
 
-- `TelegramNotifier(bot)` — как раньше: `bot.send_message(user_id, text)`;
+- `TelegramNotifier(bot)` — как раньше: `bot.send_message(user_id, text)`, плюс копия во «входящие»;
 - `InboxNotifier()` — автономный режим без Telegram (TELEGRAM_ENABLED=0): сообщение сохраняется во
   «входящие» (таблица `notifications` в основной базе), чтобы веб-платформа могла показать его позже.
   Хранится не больше `INBOX_MAX_ROWS` последних строк.
@@ -84,6 +84,11 @@ class TelegramNotifier(_BaseNotifier):
 
     async def deliver(self, user_id: int, text: str) -> None:
         await self.bot.send_message(user_id, text)
+        # копия во «входящие» — уведомления видны и на веб-платформе; сбой копии не делает доставку неудачной
+        try:
+            store(user_id, text)
+        except Exception:  # noqa: BLE001
+            logging.exception("Не удалось сохранить копию уведомления во входящих")
 
     def is_permanent_error(self, exc: Exception) -> bool:
         return is_permanent_telegram_error(exc)

@@ -70,7 +70,8 @@ def _owner_or_token(request: web.Request, body: dict, *, consume: bool) -> tuple
 # ------------------------------------------------------------------ handlers
 async def status(request: web.Request) -> web.Response:
     """GET /api/auth/methods — какие способы входа включены на сервере (для страницы входа)."""
-    return json_resp({"ok": True, "passkey": PK.enabled(), "telegram": True})
+    # вход через Telegram проверяет подпись ключом бота — работает, пока задан BOT_TOKEN (даже без polling)
+    return json_resp({"ok": True, "passkey": PK.enabled(), "telegram": _telegram_on(polling=False)})
 
 
 async def login_options(request: web.Request) -> web.Response:
@@ -172,6 +173,30 @@ async def killswitch_status(request: web.Request) -> web.Response:
                       "mt5_note": "Торговый отдел MT5 работает на ПК владельца; остановка — локальной командой."})
 
 
+async def inbox(request: web.Request) -> web.Response:
+    """GET /api/owner/inbox — уведомления владельца (Сторож, исполнение виртуальных позиций, дайджест) прямо на
+    платформе: в режиме без Telegram — единственный канал, с Telegram — копия отправленного."""
+    uid = require_perm(request, "killswitch.engage")
+    try:
+        limit = int(request.query.get("limit", "30"))
+    except ValueError:
+        limit = 30
+    from core import notify
+    items = await asyncio.to_thread(notify.recent, uid, max(1, min(limit, 100)))
+    return json_resp({"ok": True, "items": items,
+                      "channel": "telegram+inbox" if _telegram_on() else "inbox"})
+
+
+def _telegram_on(polling: bool = True) -> bool:
+    from core.config import require_bot_token, telegram_enabled
+    if polling and not telegram_enabled():
+        return False
+    try:
+        return bool(require_bot_token())
+    except RuntimeError:
+        return False
+
+
 def setup(app: web.Application) -> None:
     r = app.router
     r.add_get("/api/auth/methods", status)
@@ -184,4 +209,5 @@ def setup(app: web.Application) -> None:
     r.add_post("/api/owner/passkeys/revoke", revoke_passkey)
     r.add_post("/api/owner/recovery-codes", new_codes)
     r.add_get("/api/owner/killswitch", killswitch_status)
+    r.add_get("/api/owner/inbox", inbox)
     r.add_post("/api/owner/killswitch", killswitch_engage)

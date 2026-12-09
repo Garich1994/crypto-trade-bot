@@ -97,12 +97,14 @@ class InboxTests(unittest.IsolatedAsyncioTestCase):
         tg = notify.TelegramNotifier(B())
         self.assertTrue(await tg.send(U, "привет"))
         self.assertEqual(B.sent, [(U, "привет")])
+        self.assertEqual([m["text"] for m in notify.recent(U, 5)], ["привет"])   # копия на платформе
 
         class Fail:
             async def send_message(self, uid, text):
                 raise ConnectionError("timeout")
         with self.assertLogs(level="ERROR"):
             self.assertFalse(await notify.TelegramNotifier(Fail()).send(U, "x"))
+        self.assertEqual(len(notify.recent(U, 5)), 1, "неотправленное в копию не попадает")
         self.assertTrue(tg.is_permanent_error(Exception("Forbidden: bot was blocked by the user")))
         self.assertFalse(notify.InboxNotifier().is_permanent_error(Exception("chat not found")))
 

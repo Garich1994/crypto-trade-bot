@@ -51,7 +51,7 @@ function accountKpis(fin) {
 
 export async function render(box, { force }) {
   const d = await loadAll({ fin: "/api/3d/finance", ov: "/api/corp/overview", health: "/api/admin/health",
-    appr: "/api/corp/approvals", glob: "/api/owner/global", agents: "/api/agents" }, force);
+    appr: "/api/corp/approvals", glob: "/api/owner/global", agents: "/api/agents", inbox: "/api/owner/inbox?limit=15" }, force);
   const fin = isBad(d.fin) ? null : d.fin, ov = isBad(d.ov) ? null : d.ov, h = isBad(d.health) ? null : d.health.health;
   const lab = fin && fin.lab, mt5 = fin && fin.mt5_research, staff = ov && ov.staff;
   const active = staff ? (staff.by_status.active || 0) : null;   // by_status содержит только ненулевые группы
@@ -119,11 +119,22 @@ export async function render(box, { force }) {
         dir && !isBad(dir) ? txt(dir.text) : unavailable(dir, "сводка директора") || empty("обзора директора ещё не было"),
         el("div", { class: "btnrow mt" }, el("a", { class: "btn sm", href: "#/corp" }, "Corporate Intelligence"), el("a", { class: "btn sm", href: "#/markets" }, "Global Markets"))),
       card(["Живой поток корпорации", feedState], feedBox)),
+    inboxCard(d.inbox),
     card(["Последние процессы", el("a", { href: "#/control", class: "note" }, "Control Center →")],
       Array.isArray(wfs) ? table([["процесс", (w) => kindRu(w.kind)], ["статус", (w) => chip(w.status)], ["завершён", (w) => ts(w.finished_ms)]], wfs.slice(0, 10), "процессов ещё не было", { short: true })
         : unavailable(d.fin)),
   );
   return liveFeed(feedBox, feedState, { max: 30, names });
+}
+
+// Уведомления владельца (Сторож, исполнение виртуальных позиций, дайджест): без Telegram — единственный канал,
+// с Telegram — копия отправленного. Текст — как есть, без разметки.
+function inboxCard(ib) {
+  if (isBad(ib)) return card("Уведомления", unavailable(ib, "уведомления"));
+  const items = ib.items || [];
+  return card(["Уведомления", el("span", { class: "note" }, ib.channel === "inbox" ? "только на платформе" : "копия сообщений Telegram")],
+    items.length ? rows(...items.map((m) => row(el("span", { class: "pre-wrap" }, m.text), el("span", { class: "note" }, ts(m.ts * 1000)))))
+      : empty("Уведомлений пока нет."));
 }
 
 async function decide(tid, what) {

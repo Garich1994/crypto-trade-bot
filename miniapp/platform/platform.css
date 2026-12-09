@@ -167,3 +167,5 @@ main.view { min-width: 0; padding: var(--sp-5) var(--sp-5) var(--sp-6); animatio
 .row > .chips { max-width: 70%; }
 .cmds { display: grid; gap: 10px; margin-top: 8px; }
 .cmd code { display: block; margin-top: 4px; padding: 6px 8px; border-radius: 6px; background: var(--s2); border: 1px solid var(--line); white-space: pre-wrap; word-break: break-all; font-size: var(--fs-1); }
+
+.pre-wrap { white-space: pre-wrap; overflow-wrap: anywhere; }

@@ -289,6 +289,19 @@ class OwnerKillswitch(PasskeyBase):
         self.assertTrue(broker.is_killed())
 
 
+class OwnerInbox(PasskeyBase):
+    async def test_inbox_owner_only_and_own_messages(self):
+        from core import notify
+        notify.store(OWNER, "Сторож: условие выполнено")
+        notify.store(A, "чужое")
+        r = await self.client.get("/api/owner/inbox", headers=bearer(await self.login(A)))
+        self.assertEqual(r.status, 403)
+        r = await self.client.get("/api/owner/inbox?limit=abc", headers=bearer(await self.login(OWNER)))
+        d = await r.json()
+        self.assertEqual([m["text"] for m in d["items"]], ["Сторож: условие выполнено"])
+        self.assertIn(d["channel"], ("inbox", "telegram+inbox"))
+
+
 class NotConfigured(HttpBase):
     async def test_passkey_off_without_rp_id(self):
         r = await self.client.get("/api/auth/methods")
