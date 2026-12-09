@@ -66,6 +66,7 @@ main.view { min-width: 0; padding: var(--sp-5) var(--sp-5) var(--sp-6); animatio
 .card > h3 a, .card > h3 .note, .card > h3 .btnrow { text-transform: none; letter-spacing: 0; font-weight: 500; }
 .card > h3 .btnrow select { min-height: 26px; }
 .card .tbl-wrap { max-height: 520px; overflow: auto; }
+.tbl td.wide { min-width: 380px; white-space: normal; }
 .card .tbl-wrap.short { max-height: 300px; }
 .card + .card { margin-top: 0; }
 .stack { display: flex; flex-direction: column; gap: var(--sp-3); }

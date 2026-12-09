@@ -86,7 +86,7 @@ export const note = (t, cls) => el("div", { class: "note" + (cls ? " " + cls : "
 export function table(cols, data, empty, opts = {}) {
   if (!data || !data.length) return el("div", { class: "m-na" }, empty || "нет записей");
   const head = el("tr", {}, ...cols.map((c) => el("th", { class: c[2] ? "r" : null }, c[0])));
-  const body = data.map((r) => el("tr", {}, ...cols.map((c) => el("td", { class: c[2] ? "r num" : null }, c[1](r)))));
+  const body = data.map((r) => el("tr", {}, ...cols.map((c) => el("td", { class: [c[2] ? "r num" : "", c[3] || ""].join(" ").trim() || null }, c[1](r)))));
   return el("div", { class: "tbl-wrap" + (opts.short ? " short" : "") }, el("table", { class: "tbl" }, el("thead", {}, head), el("tbody", {}, ...body)));
 }
 /** Блок без данных: статус сервера и причина — вместо нулей. */

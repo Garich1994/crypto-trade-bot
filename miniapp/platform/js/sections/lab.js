@@ -26,7 +26,7 @@ function mt5View(m) {
       ["IS, R", (r) => r3(r.in_sample.expectancy_r), 1], ["WF, R (сделок)", (r) => `${r3(r.walk_forward.expectancy_r)} (${r.walk_forward.trades ?? "—"})`, 1],
       ["OOS, R (сделок)", (r) => `${r3(r.oos.expectancy_r)} (${r.oos.trades ?? "—"})`, 1], ["PF OOS", (r) => r3(r.oos.profit_factor), 1],
       ["p Holm", (r) => r3(r.p_holm), 1], ["профиль $50k", (r) => prof(r, "standard")], ["лимиты владельца", (r) => prof(r, "owner_caps")],
-      ["причина", (r) => (r.reasons || []).join("; ")]], m.results, "исследований ещё не было")),
+      ["причина", (r) => (r.reasons || []).join("; "), 0, "wide"]], m.results, "исследований ещё не было")),
     el("div", { class: "g g2" },
       card("Проспективное наблюдение", table([["гипотеза", (r) => r.hypothesis_id], ["семейство", (r) => r.family], ["статус", (r) => chip(r.status)],
         ["дней", (r) => `${r.days} / ${r.min_days}`, 1], ["сделок", (r) => `${r.trades} / ${r.min_trades}`, 1], ["ожидание R", (r) => r3(r.expectancy_r), 1]],

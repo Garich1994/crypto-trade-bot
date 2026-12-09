@@ -58,7 +58,7 @@ export async function render(box, { force }) {
   box.replaceChildren(
     kpis(
       kpi("Сводка MT5 на сервере", m && m.status === "ok" ? "есть" : "нет", m && m.status === "ok" ? "выгружена " + ts(m.exported_at || m.generated_at) : (m && m.reason) || "сводка с ПК владельца не выгружена", m && m.status === "ok" ? "ok" : "warn"),
-      kpi("Подключение MT5", conn ? conn.status || "—" : "—", conn ? conn.detail || "демо-счёт MetaQuotes; номер счёта не показывается" : ""),
+      kpi("Подключение MT5", conn && conn.status ? chip(conn.status) : "—", conn ? conn.detail || "демо-счёт MetaQuotes; номер счёта не показывается" : ""),
       kpi("Внешние контуры", String(ext.length), ext.map((c) => `${CONTOUR_RU[c.contour] || c.contour}: ${c.status}`).join(" · ") || "—"),
       kpi("Live Trading", "выключен", "реальные деньги и торговые ключи запрещены", "ok")),
     el("div", { class: "g g21" }, card("Контуры исполнения", contourTable(cs)),
