@@ -92,6 +92,35 @@ CREATE TRIGGER IF NOT EXISTS lclog_no_update BEFORE UPDATE ON lifecycle_log
     BEGIN SELECT RAISE(ABORT, 'журнал жизненного цикла неизменяем'); END;
 CREATE TRIGGER IF NOT EXISTS lclog_no_delete BEFORE DELETE ON lifecycle_log
     BEGIN SELECT RAISE(ABORT, 'журнал жизненного цикла неизменяем'); END;
+-- QUANT INTELLIGENCE (P1): исследовательские серии, учёт ВСЕХ испытаний (включая неизвестные прошлые — нижней
+-- границей), каталог гипотез = база знаний (до тестирования; отклонённые не повторяются без обоснования)
+CREATE TABLE IF NOT EXISTS research_series (
+    series_id TEXT PRIMARY KEY, title TEXT NOT NULL, rationale TEXT NOT NULL, parent_id TEXT, created_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS study_series (study_id TEXT PRIMARY KEY, series_id TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS trial_ledger (
+    entry_id TEXT PRIMARY KEY, kind TEXT NOT NULL, trials_lower_bound INTEGER NOT NULL, oos_opened INTEGER NOT NULL,
+    note TEXT NOT NULL, created_at REAL NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS trial_ledger_no_update BEFORE UPDATE ON trial_ledger
+    BEGIN SELECT RAISE(ABORT, 'учёт испытаний неизменяем'); END;
+CREATE TRIGGER IF NOT EXISTS trial_ledger_no_delete BEFORE DELETE ON trial_ledger
+    BEGIN SELECT RAISE(ABORT, 'учёт испытаний неизменяем'); END;
+CREATE TABLE IF NOT EXISTS hypothesis_catalog (
+    hyp_key TEXT PRIMARY KEY, family TEXT NOT NULL, tf TEXT NOT NULL, rationale TEXT NOT NULL, status TEXT NOT NULL,
+    source TEXT NOT NULL, study_id TEXT, note TEXT, created_at REAL NOT NULL, updated_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS catalog_log (
+    log_id TEXT PRIMARY KEY, hyp_key TEXT NOT NULL, from_status TEXT, to_status TEXT NOT NULL, actor TEXT NOT NULL,
+    reason TEXT, created_at REAL NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS catalog_log_no_update BEFORE UPDATE ON catalog_log
+    BEGIN SELECT RAISE(ABORT, 'журнал каталога неизменяем'); END;
+CREATE TRIGGER IF NOT EXISTS catalog_log_no_delete BEFORE DELETE ON catalog_log
+    BEGIN SELECT RAISE(ABORT, 'журнал каталога неизменяем'); END;
+CREATE TRIGGER IF NOT EXISTS catalog_no_delete BEFORE DELETE ON hypothesis_catalog
+    BEGIN SELECT RAISE(ABORT, 'гипотезы каталога не удаляются'); END;
+
 CREATE TABLE IF NOT EXISTS trading_permission (
     strategy TEXT NOT NULL, version TEXT NOT NULL, mode TEXT NOT NULL, granted_by TEXT, granted_at REAL,
     note TEXT, PRIMARY KEY (strategy, version)
@@ -319,6 +348,99 @@ class Registry:
             n = con.execute("SELECT COUNT(*) FROM runs WHERE segment='oos'").fetchone()[0]
             ext = con.execute("SELECT COALESCE(SUM(oos_tests), 0) FROM external_tests").fetchone()[0]
         return int(n) + int(ext)
+
+    # ---------------------------------------------------------------- QUANT P1: серии, учёт испытаний, каталог
+    CATALOG_STATUSES = ("proposed", "registered", "tested", "rejected", "promising", "blocked_data", "retired")
+
+    def create_series(self, title: str, rationale: str, parent_id: str | None = None) -> str:
+        sid = "se_" + uuid.uuid4().hex[:16]
+        with self._db() as con:
+            con.execute("INSERT INTO research_series VALUES (?,?,?,?,?)", (sid, title, rationale, parent_id, time.time()))
+        return sid
+
+    def link_study(self, study_id: str, series_id: str) -> None:
+        with self._db() as con:
+            con.execute("INSERT OR REPLACE INTO study_series VALUES (?,?)", (study_id, series_id))
+
+    def series(self) -> list[dict]:
+        with self._db() as con:
+            rows = [dict(r) for r in con.execute("SELECT * FROM research_series ORDER BY created_at")]
+            for r in rows:
+                r["studies"] = [x[0] for x in con.execute("SELECT study_id FROM study_series WHERE series_id=?",
+                                                          (r["series_id"],))]
+        return rows
+
+    def record_trials(self, kind: str, trials_lower_bound: int, note: str, *, oos_opened: int = 0) -> str:
+        """Испытания вне реестра: временные (scratch) прогоны, прошлые исследования без журнала. Неизвестное
+        число записывается НИЖНЕЙ границей с пояснением — не нулём."""
+        eid = "tl_" + uuid.uuid4().hex[:16]
+        with self._db() as con:
+            con.execute("INSERT INTO trial_ledger VALUES (?,?,?,?,?,?)",
+                        (eid, kind, int(trials_lower_bound), int(oos_opened), note, time.time()))
+        return eid
+
+    def trial_ledger(self) -> list[dict]:
+        with self._db() as con:
+            return [dict(r) for r in con.execute("SELECT * FROM trial_ledger ORDER BY created_at")]
+
+    def total_trials(self) -> dict:
+        """Все испытания: точки сеток in-sample в реестре + испытания вне реестра (нижняя граница)."""
+        with self._db() as con:
+            grid = con.execute("SELECT COUNT(*) FROM is_grid").fetchone()[0]
+            studies = con.execute("SELECT COUNT(*) FROM studies").fetchone()[0]
+            oos = con.execute("SELECT COUNT(*) FROM runs WHERE segment='oos'").fetchone()[0]
+            ext = con.execute("SELECT COALESCE(SUM(oos_tests), 0) FROM external_tests").fetchone()[0]
+            led = con.execute("SELECT COALESCE(SUM(trials_lower_bound), 0), COALESCE(SUM(oos_opened), 0) "
+                              "FROM trial_ledger").fetchone()
+        return {"studies": int(studies), "is_grid_trials": int(grid), "oos_tests": int(oos),
+                "external_oos_tests": int(ext), "outside_registry_lower_bound": int(led[0]),
+                "outside_registry_oos": int(led[1]), "total_trials_lower_bound": int(grid) + int(led[0])}
+
+    def catalog_upsert(self, hyp_key: str, *, family: str, tf: str, rationale: str, status: str, source: str,
+                       actor: str, reason: str = "", study_id: str | None = None, note: str | None = None) -> None:
+        if status not in self.CATALOG_STATUSES:
+            raise RegistryError(f"неизвестный статус каталога {status}")
+        now = time.time()
+        with self._db() as con:
+            r = con.execute("SELECT status FROM hypothesis_catalog WHERE hyp_key=?", (hyp_key,)).fetchone()
+            prev = r[0] if r else None
+            if r is None:
+                con.execute("INSERT INTO hypothesis_catalog VALUES (?,?,?,?,?,?,?,?,?,?)",
+                            (hyp_key, family, tf, rationale, status, source, study_id, note, now, now))
+            else:
+                con.execute("UPDATE hypothesis_catalog SET status=?, study_id=COALESCE(?, study_id), "
+                            "note=COALESCE(?, note), updated_at=? WHERE hyp_key=?",
+                            (status, study_id, note, now, hyp_key))
+            if prev != status:
+                con.execute("INSERT INTO catalog_log VALUES (?,?,?,?,?,?,?)",
+                            ("cl_" + uuid.uuid4().hex[:16], hyp_key, prev, status, actor, reason, now))
+
+    def catalog(self, status: str | None = None) -> list[dict]:
+        q, a = "SELECT * FROM hypothesis_catalog", []
+        if status:
+            q, a = q + " WHERE status=?", [status]
+        with self._db() as con:
+            return [dict(r) for r in con.execute(q + " ORDER BY created_at", a)]
+
+    def catalog_item(self, hyp_key: str) -> dict | None:
+        with self._db() as con:
+            r = con.execute("SELECT * FROM hypothesis_catalog WHERE hyp_key=?", (hyp_key,)).fetchone()
+        return dict(r) if r else None
+
+    def prior_studies(self, family: str, tf: str, source: str | None = None) -> list[dict]:
+        """База знаний: прошлые исследования семейства на таймфрейме (решение, причины, гипотеза)."""
+        out = []
+        with self._db() as con:
+            for r in con.execute("SELECT study_id, tf, source, config, report, created_at FROM studies WHERE tf=? "
+                                 "ORDER BY created_at", (tf,)):
+                cfg = json.loads(r["config"] or "{}")
+                if cfg.get("family") != family or (source and r["source"] != source):
+                    continue
+                rep = json.loads(r["report"] or "{}")
+                out.append({"study_id": r["study_id"], "created_at": r["created_at"],
+                            "decision": rep.get("status") or rep.get("decision"), "reasons": rep.get("reasons"),
+                            "hypothesis_id": rep.get("hypothesis_id")})
+        return out
 
     # ---------------------------------------------------------------- Phase 04.1: жизненный цикл
     def lifecycle_status(self, strategy: str, version: str) -> str:

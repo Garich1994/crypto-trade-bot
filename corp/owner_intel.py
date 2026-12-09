@@ -134,6 +134,16 @@ def _collector() -> dict:
                                    "series")}
 
 
+def _mt5() -> dict:
+    """MT5 (демо-счёт владельца): подключение, исследования, наблюдение — из сводки, без цен и номера счёта."""
+    from brokers.mt5.research import summary
+    s = summary.load()
+    if s is None:
+        return {"status": "not_connected", "reason": "сводка исследования MT5 ещё не выгружена "
+                                                     "(scripts/mt5_research_summary.py на ПК владельца)"}
+    return {"status": "ok", **s}
+
+
 def _paper(owner: int) -> dict:
     from private_paper import PrivatePaper
     pp = PrivatePaper(market=None)
@@ -184,6 +194,7 @@ def build(rt, owner: int, quotes_block: dict | None = None, tf: str = "1h") -> d
         "workflows": [w for w in rt.orch.workflows(owner_user_id=owner, is_owner=True, limit=30)
                       if w["kind"] in ("market_review", "trading_research")],
         "lab": _safe(_lab),
+        "mt5": _safe(_mt5),
         "forward": _safe(lambda: _forward(owner)),
         "paper": _safe(lambda: _paper(owner)),
         "collector": _safe(_collector),
