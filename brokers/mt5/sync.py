@@ -146,6 +146,9 @@ def main(argv=None) -> int:
     ap.add_argument("cmd", choices=("export", "install-task", "remove-task", "task-status"))
     ap.add_argument("--push", action="store_true", help="после выгрузки передать сводку на сервер (sync.env)")
     a = ap.parse_args(argv)
+    for st in (sys.stdout, sys.stderr):                  # консоль Windows (cp1252) и pythonw (вывода нет)
+        if st is not None and hasattr(st, "reconfigure"):
+            st.reconfigure(encoding="utf-8", errors="replace")
     if a.cmd == "export":
         out = export_offline(PRIVATE / "mt5", paths(os.environ))
         print(f"[ok] сводка: {out}")
