@@ -41,6 +41,14 @@ _BOT_TOKEN = os.environ.get("BOT_TOKEN", "").strip()
 HTTP_TIMEOUT = int(os.environ.get("HTTP_TIMEOUT", "10"))
 
 
+def telegram_enabled() -> bool:
+    """Telegram-бот включён? TELEGRAM_ENABLED=0 — автономный режим без бота (core/runtime.py).
+
+    По умолчанию включён: поведение production без этой настройки не меняется.
+    """
+    return os.environ.get("TELEGRAM_ENABLED", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
 def require_bot_token() -> str:
     """Вернуть токен бота или понятно упасть, если он не задан.
 

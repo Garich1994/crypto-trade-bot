@@ -14,7 +14,12 @@
   включать killswitch и открывать админ-эндпоинты · CSP-заголовок · Telegram-бот
   (getMe, нет webhook, пульс приёма сообщений) · копия БД создана и проверена.
 
-Код выхода: 0 — всё хорошо (WARN допустимы), 1 — есть FAIL. Секреты и значения
+Режим без Telegram (TELEGRAM_ENABLED=0 в окружении контейнера, процесс `python -m core.runtime`): проверки
+BOT_TOKEN, getMe/webhook и пульса polling печатаются как [SKIP] с причиной (не OK); вход по подписи Telegram
+проверяется, если BOT_TOKEN задан (подпись проверяется локально, без обращения к Telegram), иначе тоже [SKIP].
+Всё остальное — как в режиме с ботом.
+
+Код выхода: 0 — всё хорошо (WARN и SKIP допустимы), 1 — есть FAIL. Секреты и значения
 финансовых лимитов в вывод не попадают (только имена переменных).
 """
 from __future__ import annotations
@@ -37,10 +42,23 @@ OWNER_ENV = "OWNER_TELEGRAM_IDS"
 
 _results: list[tuple[str, str, str]] = []
 
+#: Режим с Telegram-ботом (TELEGRAM_ENABLED, по умолчанию 1). Определяется в main() до проверок.
+TELEGRAM = True
+_NO_TG = "TELEGRAM_ENABLED=0 — режим без Telegram"
+
+
+def telegram_enabled() -> bool:
+    """Как в приложении (core.config.telegram_enabled); старый образ без этой функции — по окружению."""
+    try:
+        from core.config import telegram_enabled as _te
+        return _te()
+    except Exception:  # noqa: BLE001
+        return os.environ.get("TELEGRAM_ENABLED", "1").strip().lower() not in ("0", "false", "no", "off")
+
 
 def report(status: str, name: str, detail: str = "") -> None:
     _results.append((status, name, detail))
-    mark = {"OK": "[OK]  ", "WARN": "[WARN]", "FAIL": "[FAIL]"}[status]
+    mark = {"OK": "[OK]  ", "WARN": "[WARN]", "FAIL": "[FAIL]", "SKIP": "[SKIP]"}[status]
     print(f"{mark} {name}" + (f" — {detail}" if detail else ""), flush=True)
 
 
@@ -103,11 +121,15 @@ ALLOW_UNCONFIGURED = False   # --allow-unconfigured: отсутствие нас
 
 def check_settings() -> None:
     soft = "WARN" if ALLOW_UNCONFIGURED else "FAIL"
-    missing = [k for k in REQUIRED_ENV if not os.environ.get(k, "").strip()]
+    required = REQUIRED_ENV if TELEGRAM else tuple(k for k in REQUIRED_ENV if k != "BOT_TOKEN")
+    missing = [k for k in required if not os.environ.get(k, "").strip()]
     if missing:
         report("FAIL", "Обязательные настройки", "не заданы: " + ", ".join(missing))
     else:
-        report("OK", "Обязательные настройки", "BOT_TOKEN и DOMAIN заданы")
+        report("OK", "Обязательные настройки", " и ".join(required) + (" заданы" if len(required) > 1 else " задан"))
+    if not TELEGRAM:
+        report("SKIP", "BOT_TOKEN", f"{_NO_TG}: токен бота не обязателен"
+               + ("" if os.environ.get("BOT_TOKEN", "").strip() else " (не задан — вход по подписи Telegram недоступен)"))
     from core import roles
     if roles.owner_ids():
         report("OK", "Владелец", f"{OWNER_ENV}: задан ({len(roles.owner_ids())} id)")
@@ -201,12 +223,27 @@ def check_scanner(timeout: float) -> None:
     report("FAIL", "Сканер", f"нет результатов за {int(timeout)} с ({last})")
 
 
+def _no_bot_token() -> bool:
+    """Режим без Telegram и BOT_TOKEN не задан: вход по подписи Telegram на сервере не настроен (503)."""
+    if TELEGRAM:
+        return False
+    from core.config import require_bot_token
+    try:
+        require_bot_token()
+        return False
+    except RuntimeError:
+        return True
+
+
 def check_auth_and_isolation() -> None:
+    no_token = _no_bot_token()
     # 1) Подделки отклоняются.
     for label, payload in (("мусор", "garbage"), ("подпись другого токена", sign_init_data("1:OTHER", VERIFY_UID))):
         st, _, d = http("POST", "/api/auth/webapp", headers={"X-CP-Request": "1"}, body={"init_data": payload})
         if st == 401:
             report("OK", f"Подделка входа отклонена ({label})", "401")
+        elif no_token and st == 503:
+            report("OK", f"Подделка входа отклонена ({label})", f"503: {_NO_TG}, вход по подписи не настроен")
         else:
             report("FAIL", f"Подделка входа отклонена ({label})", f"статус {st} вместо 401")
 
@@ -221,6 +258,9 @@ def check_auth_and_isolation() -> None:
 
     # 3) Настоящий вход по подписи (токен бота остаётся внутри процесса, не печатается).
     from core.config import require_bot_token
+    if no_token:
+        return report("SKIP", "Вход по подписи Telegram",
+                      f"{_NO_TG}, BOT_TOKEN не задан: вход, сессия, изоляция и админ-эндпоинты под входом не проверены")
     token = None
     try:
         st, _, d = http("POST", "/api/auth/webapp", headers={"X-CP-Request": "1"},
@@ -286,6 +326,21 @@ def check_csp() -> None:
 
 
 def check_telegram() -> None:
+    if not TELEGRAM:
+        report("SKIP", "Telegram API (getMe, webhook)", f"{_NO_TG}: бот не запускается")
+        report("SKIP", "Бот принимает сообщения", f"{_NO_TG}: polling нет")
+        from core import health
+        deadline, ages = time.time() + 120, {}
+        while time.time() < deadline:
+            ages = health.ages()
+            if ages.get("alerts", 1e9) < 400:
+                break
+            time.sleep(5)
+        if ages.get("alerts", 1e9) < 400:
+            report("OK", "Фоновые задачи работают", f"Сторож {ages['alerts']:.0f} с назад")
+        else:
+            report("FAIL", "Фоновые задачи работают", "нет пульса Сторожа")
+        return
     from core.config import require_bot_token
     token = require_bot_token()
 
@@ -405,9 +460,10 @@ def main() -> int:
     ap.add_argument("--compare", help="JSON счётчиков «до» — сравнить после перезапуска")
     a = ap.parse_args(sys.argv[1:])
 
-    global ALLOW_UNCONFIGURED
+    global ALLOW_UNCONFIGURED, TELEGRAM
     ALLOW_UNCONFIGURED = a.allow_unconfigured
     sys.path.insert(0, os.getcwd())
+    TELEGRAM = telegram_enabled()
     if a.snapshot:
         print(json.dumps(snapshot()))
         return 0
@@ -423,9 +479,10 @@ def main() -> int:
                 step()
             except Exception as exc:  # noqa: BLE001
                 report("FAIL", getattr(step, "__name__", "проверка"), f"{type(exc).__name__}: {str(exc)[:120]}")
-    n = {k: sum(1 for r in _results if r[0] == k) for k in ("OK", "WARN", "FAIL")}
+    n = {k: sum(1 for r in _results if r[0] == k) for k in ("OK", "WARN", "FAIL", "SKIP")}
     verdict = "PASS" if n["FAIL"] == 0 else "FAIL"
-    print(f"RESULT: {verdict} (ok {n['OK']}, warn {n['WARN']}, fail {n['FAIL']})")
+    skip = f", skip {n['SKIP']}" if n["SKIP"] else ""   # в режиме с Telegram строка прежняя
+    print(f"RESULT: {verdict} (ok {n['OK']}, warn {n['WARN']}, fail {n['FAIL']}{skip})")
     return 0 if verdict == "PASS" else 1
 
 
