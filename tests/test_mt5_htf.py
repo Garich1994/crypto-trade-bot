@@ -17,6 +17,7 @@ from brokers.mt5 import mtf as M
 from brokers.mt5.research import discovery as D
 from brokers.mt5.research import families as FAM
 from brokers.mt5.research import features as F
+from brokers.mt5.research import htf2_families as H2
 from brokers.mt5.research import htf_batch as HB
 from brokers.mt5.research import lookahead as LA
 from brokers.mt5.research import protocol as PR
@@ -193,7 +194,7 @@ class RuleIdentity(unittest.TestCase):
     def test_existing_rule_hashes_unchanged(self):
         """Отпечаток прежних семейств считается как раньше (исходник функции + признаки, симулятор, издержки)."""
         for name, (_, fn) in FAM.FAMILIES.items():
-            if name in HTF or name.startswith("ic_"):            # ic_* — пакет intraday cost (test_mt5_intraday)
+            if name in HTF or name in H2.SPECS or name.startswith("ic_"):        # HTF2 и intraday cost — свои тесты
                 continue
             self.assertFalse(hasattr(fn, "rule_deps"), name)
             h = hashlib.sha256(inspect.getsource(fn).encode())
@@ -232,7 +233,7 @@ class GridsAndBatch(unittest.TestCase):
             self.assertLessEqual(len(FAM.combos(fam)), D.MAX_GRID)
             self.assertNotIn("1d", fam.tfs)
         for name, (fam, _) in FAM.FAMILIES.items():                             # прежние семейства — общая сетка выходов
-            if name not in HTF and not name.startswith("ic_"):
+            if name not in HTF and name not in H2.SPECS and not name.startswith("ic_"):
                 self.assertIsNone(fam.exit_grid)
                 self.assertTrue(all(c["rr"] in FAM.EXIT_GRID["rr"] for c in FAM.combos(fam)))
 

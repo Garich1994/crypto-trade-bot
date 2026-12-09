@@ -47,8 +47,17 @@ def costs(b):
 
 class Registration(unittest.TestCase):
     def test_admitted_rule_hashes_unchanged(self):
-        self.assertEqual(desk.rule_hash("volatility_breakout"), "7b14c79e57e1d719")
-        self.assertEqual(desk.rule_hash("supply_demand"), "ded264596f1a26a6")
+        """Как на ПК владельца (CRLF); в CI (LF) те же байты — заменой окончаний строк."""
+        import hashlib
+        import inspect
+        crlf, lf = bytes([13, 10]), bytes([10])
+        for name, want in (("volatility_breakout", "7b14c79e57e1d719"), ("supply_demand", "ded264596f1a26a6")):
+            fn = FAM.FAMILIES[name][1]
+            self.assertFalse(hasattr(fn, "rule_deps"), name)
+            h = hashlib.sha256(inspect.getsource(fn).encode())
+            for f in ("features.py", "simulator.py", "costs.py"):
+                h.update((desk._RESEARCH_DIR / f).read_bytes().replace(crlf, lf).replace(lf, crlf))
+            self.assertEqual(h.hexdigest()[:16], want, name)
 
     def test_families_and_grids(self):
         self.assertEqual(len(IC_NAMES), 12)
