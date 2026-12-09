@@ -361,6 +361,77 @@ class Execute(Base):
         self.assertEqual(self.store.decisions(code="KILL_SWITCH")[0]["outcome"], "blocked")
 
 
+class TimeExitAndPending(Base):
+    """Выход по времени — по закрытым барам (как в исследовании), отложенные ордера отдела блокируют новые заявки."""
+    def setUp(self):
+        super().setUp()
+        self.admit()
+        self.switch_on()
+
+    def _open_one(self):
+        self.side["USDJPY"] = "buy"
+        d = self.desk()
+        rep = d.step()
+        self.assertEqual(rep["external_orders_sent"], 1)
+        self.side.clear()
+        return d
+
+    def test_bars_held_counts_closed_bars_not_calendar_days(self):
+        d = self._open_one()
+        day = 86400
+        fri = 1_765_497_600 - 3 * day                    # дневной бар условия
+        bars, t = [], fri
+        while len(bars) < 14:                            # 20 календарных дней ≈ 14 торговых баров (без выходных)
+            t += day
+            if time_gmt_weekday(t) < 5:
+                bars.append({"open_time_ms": t * 1000, "closed": True})
+        bars.append({"open_time_ms": (t + day) * 1000, "closed": False})   # текущий незакрытый бар не считается
+        self.c.candles = lambda sym, tf, a, b: [{"open_time_ms": fri * 1000, "closed": True}] + bars
+        self.assertEqual(d.bars_held("USDJPY", "1d", fri * 1000), 14)
+
+    def test_time_exit_only_after_max_bars_closed(self):
+        d = self._open_one()
+        mx = FAM.MAX_BARS["1h"]
+        with mock.patch.object(D.TradingDesk, "bars_held", return_value=mx - 1):
+            self.desk().step()
+        self.assertEqual(len(self.f.positions), 1, "до max_bars баров позиция не закрывается")
+        with mock.patch.object(D.TradingDesk, "bars_held", return_value=mx):
+            self.desk().step()
+        self.assertEqual(len(self.f.positions), 0, "на max_bars-м закрытом баре — выход по времени")
+
+    def test_history_unavailable_does_not_close_early(self):
+        self._open_one()
+        with mock.patch.object(D.TradingDesk, "bars_held", side_effect=MT5Unavailable("нет истории")):
+            rep = self.desk().step()
+        self.assertEqual(len(self.f.positions), 1)
+        self.assertTrue(any("выход по времени" in e for e in rep["errors"]))
+
+    def test_own_pending_order_blocks_new_orders(self):
+        from brokers.mt5.demo_engine import MAGIC
+        self.f.pending_orders = [NS(ticket=77, magic=MAGIC, symbol="USDJPY")]
+        self.side["USDJPY"] = "buy"
+        rep = self.desk().step()
+        self.assertEqual((rep["mode"], rep["external_orders_sent"]), ("observe", 0))
+        self.assertEqual(self.f.sent, [])
+        codes = [r["code"] for r in self.store.decisions(limit=100)]
+        self.assertIn("UNKNOWN_PENDING_ORDER", codes)
+
+    def test_foreign_orders_and_positions_are_reported_not_touched(self):
+        self.f.pending_orders = [NS(ticket=5, magic=0, symbol="EURUSD")]
+        self.f.positions.append(NS(ticket=9, symbol="EURUSD", magic=0, comment="", type=0, volume=0.01,
+                                   price_open=1.08, price_current=1.08, sl=0.0, tp=0.0))
+        self.side["USDJPY"] = "buy"
+        rep = self.desk().step()
+        self.assertEqual(rep["external_orders_sent"], 1)
+        self.assertEqual(len(rep.get("warnings") or []), 2)
+        self.assertFalse(any(s.get("position") == 9 for s in self.f.sent))
+
+
+def time_gmt_weekday(t):
+    import time as _t
+    return _t.gmtime(t).tm_wday
+
+
 class Memory(Base):
     def test_journal_is_immutable_and_proposals_never_apply(self):
         self.admit()

@@ -12,6 +12,8 @@ import subprocess
 from pathlib import Path
 
 TASK = "CryptoPilot MT5 Desk"
+#: отдельное задание выгрузки сводки на сервер: без терминала MT5 и без заявок, раз в N минут
+SYNC_TASK = "CryptoPilot MT5 Sync"
 
 
 def _ps_quote(s: str) -> str:
@@ -46,13 +48,35 @@ def install(python_exe, repo, log, *, run=subprocess.run) -> dict:
     return {"ok": r.returncode == 0, "task": TASK, "stderr": (r.stderr or "")[-500:]}
 
 
-def remove(*, run=subprocess.run) -> dict:
-    r = _ps(f"Unregister-ScheduledTask -TaskName {_ps_quote(TASK)} -Confirm:$false", run)
-    return {"ok": r.returncode == 0, "task": TASK, "stderr": (r.stderr or "")[-500:]}
+def sync_script(python_exe: str | Path, repo: str | Path, every_min: int = 15) -> str:
+    """Задание выгрузки: каждые `every_min` минут, не дольше 5 минут, второй экземпляр не запускается.
+    Команда только читает локальные файлы отдела и передаёт сводку (`python -m brokers.mt5.sync export --push`)."""
+    exe = Path(python_exe)
+    pyw = exe.with_name("pythonw.exe") if exe.with_name("pythonw.exe").exists() else exe
+    every = max(5, int(every_min))
+    return "\n".join([
+        f"$a = New-ScheduledTaskAction -Execute {_ps_quote(pyw)} -Argument '-m brokers.mt5.sync export --push' "
+        f"-WorkingDirectory {_ps_quote(repo)}",
+        f"$t = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes {every})",
+        "$s = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 5) -StartWhenAvailable "
+        "-AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew",
+        f"Register-ScheduledTask -TaskName {_ps_quote(SYNC_TASK)} -Action $a -Trigger $t -Settings $s "
+        "-Description 'CryptoPilot AI: выгрузка сводки MT5 на сервер (без цен, номера счёта и заявок)' -Force | Out-Null",
+    ])
 
 
-def status(*, run=subprocess.run) -> dict:
-    r = _ps(f"$x = Get-ScheduledTask -TaskName {_ps_quote(TASK)} -ErrorAction SilentlyContinue; "
+def install_sync(python_exe, repo, *, every_min: int = 15, run=subprocess.run) -> dict:
+    r = _ps(sync_script(python_exe, repo, every_min), run)
+    return {"ok": r.returncode == 0, "task": SYNC_TASK, "stderr": (r.stderr or "")[-500:]}
+
+
+def remove(*, task: str = TASK, run=subprocess.run) -> dict:
+    r = _ps(f"Unregister-ScheduledTask -TaskName {_ps_quote(task)} -Confirm:$false", run)
+    return {"ok": r.returncode == 0, "task": task, "stderr": (r.stderr or "")[-500:]}
+
+
+def status(*, task: str = TASK, run=subprocess.run) -> dict:
+    r = _ps(f"$x = Get-ScheduledTask -TaskName {_ps_quote(task)} -ErrorAction SilentlyContinue; "
             "if ($x) { $i = $x | Get-ScheduledTaskInfo; \"$($x.State)|$($i.LastRunTime)|$($i.LastTaskResult)\" }",
             run)
     out = (r.stdout or "").strip()
