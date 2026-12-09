@@ -712,7 +712,7 @@ class TradingDesk:
             except Exception as e:  # noqa: BLE001
                 rep["errors"].append(f"учёт бюджета риска v2: {type(e).__name__}: {e}"[:300])
                 S.error(cid, "risk_v2", f"{type(e).__name__}: {e}"[:300])
-        perf = self.performance()
+        perf = self.performance(float(acc["equity"]) if acc.get("equity") else None)
         rep["performance"] = perf
         proposals = self._propose(perf)
         rep["new_proposals"] = proposals
@@ -909,48 +909,58 @@ class TradingDesk:
         return False
 
     # ---- Performance Analyst: отдельно по режимам, стратегиям и режимам рынка
-    def performance(self) -> dict:
+    def performance(self, equity: float | None = None) -> dict:
+        """Фактические результаты закрытых сделок отдела по режимам (журнал исполнения ↔ сделки брокера).
+        Сделка = позиция: все её сделки брокера (вход, частичные и полное закрытие) с комиссией, свопом и сборами
+        суммируются один раз. Открытые позиции не учитываются. Доходность — от средств счёта до этих результатов."""
         intents = {i["tag"]: i for i in self.eng.ledger.intents()}
-        out = {m: {"trades": 0, "net_usd": 0.0, "r": [], "by_regime": {}, "by_strategy": {}} for m in MODES}
+        by_tag: dict[str, list] = {}
         for x in self.eng.ledger.deals():
-            if x["entry"] != "out":
+            by_tag.setdefault(x["tag"], []).append(x)
+        out = {m: {"trades": 0, "net_usd": 0.0, "r": [], "nets": [], "by_regime": {}, "by_strategy": {}} for m in MODES}
+        for tag, deals in by_tag.items():
+            it = intents.get(tag)
+            if not it or not it["decision_id"].startswith("desk:") or it["state"] != "closed":
                 continue
-            it = intents.get(x["tag"])
-            if not it or not it["decision_id"].startswith("desk:"):
+            if not any(x["entry"] == "out" for x in deals):
                 continue
             row = self.store.decision_by_id(it["decision_id"]) or {}
             m = row.get("mode")
             if m not in out:
                 continue
-            net = (x["profit"] or 0) + (x["commission"] or 0) + (x["swap"] or 0) + (x["fee"] or 0)
-            # комиссия входа — отдельной сделкой IN
-            net += sum((y["commission"] or 0) + (y["fee"] or 0) for y in self.eng.ledger.deals()
-                       if y["tag"] == x["tag"] and y["entry"] == "in")
+            net = float(sum((x["profit"] or 0) + (x["commission"] or 0) + (x["swap"] or 0) + (x["fee"] or 0)
+                            for x in deals))
             risk = (json.loads(it["risk"] or "{}") or {}).get("risk_to_stop") or 0
             r = net / risk if risk else None
-            o = out[m]
-            o["trades"] += 1
-            o["net_usd"] += net
-            if r is not None:
-                o["r"].append(r)
-            for key, k in (("by_regime", row.get("regime") or "?"), ("by_strategy", row.get("hypothesis_id") or "?")):
-                s = o[key].setdefault(k, {"trades": 0, "net_usd": 0.0, "r": []})
-                s["trades"] += 1
-                s["net_usd"] += net
+            for o in (out[m], out[m]["by_regime"].setdefault(row.get("regime") or "?", {"trades": 0, "net_usd": 0.0,
+                                                                                         "r": [], "nets": []}),
+                      out[m]["by_strategy"].setdefault(row.get("hypothesis_id") or "?", {"trades": 0, "net_usd": 0.0,
+                                                                                          "r": [], "nets": []})):
+                o["trades"] += 1
+                o["net_usd"] += net
+                o["nets"].append(net)
                 if r is not None:
-                    s["r"].append(r)
+                    o["r"].append(r)
 
         def fin(s):
-            rs = s.pop("r")
+            rs, nets = s.pop("r"), s.pop("nets")
             s["net_usd"] = round(s["net_usd"], 2)
+            s["wins"] = sum(1 for v in nets if v > 0)
+            s["losses"] = sum(1 for v in nets if v <= 0)
+            s["win_rate"] = round(s["wins"] / len(nets), 3) if nets else None
+            gw, gl = sum(v for v in nets if v > 0), -sum(v for v in nets if v < 0)
+            s["profit_factor"] = round(gw / gl, 3) if gl > 0 else None
             s["expectancy_r"] = round(float(np.mean(rs)), 4) if rs else None
-            s["win_rate"] = round(float(np.mean([v > 0 for v in rs])), 3) if rs else None
+            s["net_r"] = round(float(np.sum(rs)), 3) if rs else None
             return s
+        total = sum(out[m]["net_usd"] for m in MODES)
+        base = (equity - total) if equity else None
         for m in MODES:
             for key in ("by_regime", "by_strategy"):
                 for k in out[m][key]:
                     fin(out[m][key][k])
             fin(out[m])
+            out[m]["return_pct"] = round(out[m]["net_usd"] / base * 100, 4) if base and base > 0 else None
             out[m]["note"] = ("эксперимент: результат не является доказательством прибыльности" if m == "experimental"
                               else "проверенные стратегии")
         return out

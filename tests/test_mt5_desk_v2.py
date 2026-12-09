@@ -197,6 +197,27 @@ class Integration(V2Base):
         self.assertEqual(e.exception.code, "SHADOW_NO_EXECUTION")
 
 
+class Performance(V2Base):
+    def test_position_counted_once_with_partial_close_and_metrics(self):
+        self.side["USDJPY"] = "buy"
+        d = self.desk()
+        d.step()
+        it = self.eng.ledger.intents()[0]
+        self.assertEqual(d.performance()["experimental"]["trades"], 0)          # открытая позиция не учитывается
+        self.eng.close(it["decision_id"], reason="тест")
+        con = self.eng.ledger._con                                               # частичное закрытие раньше полного
+        con.execute("INSERT INTO deals (deal_ticket, tag, symbol, entry, side, volume, price, profit, commission, swap, "
+                    "fee, time_ms) VALUES (999, ?, 'USDJPY', 'out', 'sell', 0.01, 150.1, 20.0, -1.0, 0, 0, 1)",
+                    (it["tag"],))
+        con.commit()
+        p = d.performance(equity=1_000_000.0)["experimental"]
+        self.assertEqual((p["trades"], p["wins"], p["losses"]), (1, 1, 0))
+        self.assertAlmostEqual(p["net_usd"], -7.0 + 19.0, places=1)
+        self.assertEqual(p["win_rate"], 1.0)
+        self.assertIsNone(p["profit_factor"])                                    # убытков нет — PF не определён
+        self.assertAlmostEqual(p["return_pct"], 12.0 / (1_000_000 - 12.0) * 100, places=4)
+
+
 class Limits(unittest.TestCase):
     def test_v2_executor_limits_match_owner_config(self):
         L, O = DemoLimits.v2(), RE.OWNER_V2
