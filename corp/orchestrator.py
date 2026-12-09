@@ -263,8 +263,44 @@ class Orchestrator:
     def _wf(self, con, wf: str) -> sqlite3.Row:
         return con.execute("SELECT * FROM workflows WHERE workflow_id=?", (wf,)).fetchone()
 
+    RECLAIM_GRACE_MS = 30_000   # запас после истечения аренды: исполнитель с тайм-аутом успевает сам закрыть задачу
+
+    def _reclaim_expired(self, grace_ms: int = 0, orphaned_before_ms: int | None = None) -> tuple[list, list]:
+        """Задачи `running` с ИСТЁКШЕЙ арендой (исполнитель прерван перезапуском или завис) → снова в очередь,
+        либо `failed` (CRASH), если попытки исчерпаны. Вызывается на каждом шаге, а не только при старте:
+        после быстрого перезапуска аренда ещё действует, и разовая проверка при старте её не видит. Поздний
+        результат прежнего исполнителя отклоняется по токену аренды (`complete` → «stale»).
+        orphaned_before_ms — только для единственного процесса-исполнителя при его старте: задачи, захваченные
+        ДО старта этого процесса, принадлежат завершённому процессу и подбираются сразу, не дожидаясь аренды."""
+        now = self._ms()
+        back, dead = [], []
+        with self._tx() as con:
+            q = "SELECT * FROM tasks WHERE status='running' AND (lease_until_ms < ?"
+            args: list = [now - grace_ms]
+            if orphaned_before_ms is not None:
+                q += " OR started_ms < ?"
+                args.append(int(orphaned_before_ms))
+            for r in con.execute(q + ")", args).fetchall():
+                if r["attempts"] < r["max_attempts"]:
+                    con.execute("UPDATE tasks SET status='queued', lease_token=NULL WHERE task_id=? AND status='running'",
+                                (r["task_id"],))
+                    back.append(r)
+                else:
+                    con.execute("UPDATE tasks SET status='failed', lease_token=NULL, finished_ms=?, error=? "
+                                "WHERE task_id=? AND status='running'",
+                                (now, json.dumps({"code": "CRASH", "message": "исполнитель прерван, попытки "
+                                                                               "исчерпаны"}), r["task_id"]))
+                    dead.append(r)
+        for r in back + dead:
+            self.emit("system.recover", r["agent_id"], workflow_id=r["workflow_id"], task_id=r["task_id"],
+                      owner_user_id=self._owner(r["workflow_id"]),
+                      payload={"name": r["name"], "action": "requeued" if r in back else "failed"})
+        return back, dead
+
     def _promote(self) -> None:
-        """pending → queued/awaiting_approval/skipped по состоянию зависимостей; сроки → timed_out."""
+        """pending → queued/awaiting_approval/skipped по состоянию зависимостей; сроки → timed_out;
+        running с истёкшей арендой → очередь (или failed)."""
+        self._reclaim_expired(self.RECLAIM_GRACE_MS)
         now = self._ms()
         changed = []
         with self._tx() as con:
@@ -688,25 +724,10 @@ class Orchestrator:
             r = self._con.execute("SELECT cancel_requested FROM workflows WHERE workflow_id=?", (workflow_id,)).fetchone()
         return bool(r and r[0])
 
-    def recover(self) -> dict:
+    def recover(self, *, orphaned_before_ms: int | None = None) -> dict:
         """После перезапуска: задачи с истёкшей арендой → в очередь (или failed, если попытки исчерпаны);
-        неподтверждённые передачи → повторная доставка."""
-        now = self._ms()
-        back, dead = [], []
-        with self._tx() as con:
-            for r in con.execute("SELECT * FROM tasks WHERE status='running' AND lease_until_ms < ?", (now,)).fetchall():
-                if r["attempts"] < r["max_attempts"]:
-                    con.execute("UPDATE tasks SET status='queued', lease_token=NULL WHERE task_id=?", (r["task_id"],))
-                    back.append(r)
-                else:
-                    con.execute("UPDATE tasks SET status='failed', lease_token=NULL, finished_ms=?, error=? "
-                                "WHERE task_id=?", (now, json.dumps({"code": "CRASH", "message": "исполнитель "
-                                                                     "прерван, попытки исчерпаны"}), r["task_id"]))
-                    dead.append(r)
-        for r in back + dead:
-            self.emit("system.recover", r["agent_id"], workflow_id=r["workflow_id"], task_id=r["task_id"],
-                      owner_user_id=self._owner(r["workflow_id"]),
-                      payload={"name": r["name"], "action": "requeued" if r in back else "failed"})
+        неподтверждённые передачи → повторная доставка. orphaned_before_ms — см. `_reclaim_expired`."""
+        back, dead = self._reclaim_expired(orphaned_before_ms=orphaned_before_ms)
         redo = self.handoffs.redeliver()
         self._promote()
         return {"requeued": len(back), "failed": len(dead), **redo}

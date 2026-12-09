@@ -24,6 +24,14 @@ class CorpService:
         self.functions: dict = {}
         for name, (interval, per_day) in self.jobs.items():
             self.rt.scheduler.define(name, interval_s=interval, max_runs_per_day=per_day, lease_s=900)
+        # После перезапуска: задачи, захваченные прежним процессом (сервис корпорации — единственный исполнитель
+        # в контейнере), → очередь; неподтверждённые передачи → повторная доставка.
+        try:
+            rec = self.rt.orch.recover(orphaned_before_ms=self.rt.orch._ms())
+            if any(rec.values()):
+                logger.info("corp: восстановление после старта %s", rec)
+        except Exception:  # noqa: BLE001 — сбой восстановления не мешает старту; задачи подберёт шаг оркестратора
+            logger.exception("corp: восстановление после старта не выполнено")
 
     def add_functions(self, functions: dict, schedule: dict) -> None:
         """Задания-функции (автопилот владельца): имя → вызываемое; расписание — имя → (интервал, лимит в сутки)."""
