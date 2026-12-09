@@ -33,6 +33,13 @@ class FakeAlpaca:
         self.positions: dict[str, dict] = {}
         self.drop_reply = False
         self.market_open = True
+        # сценарии гонок и сбоев (по умолчанию — обычное поведение)
+        self.entry_fill_qty: str | None = None      # частичное исполнение входа: status partially_filled
+        self.close_fill_qty: str | None = None      # частичное исполнение закрытия: canceled с filled_qty
+        self.drop_close_reply = False               # потерян ответ на закрывающую заявку (заявка у брокера есть)
+        self.cancel_pending = False                 # DELETE → pending_cancel (не окончательный статус)
+        self.posts: list[dict] = []                 # тела всех POST /v2/orders
+        self.on_delete = None                       # вызывается перед отменой заявки (например, стоп исполнился)
         self.reject_status: int | None = None
         self._ids = itertools.count(1)
 
@@ -46,14 +53,25 @@ class FakeAlpaca:
     def by_coid(self, coid: str) -> dict | None:
         return next((o for o in self.orders.values() if o.get("client_order_id") == coid), None)
 
+    def move(self, symbol: str, delta: float) -> None:
+        """Изменить позицию на delta (может уйти в минус — короткая позиция, как у настоящего брокера с шортом)."""
+        cur = self.positions.get(symbol)
+        q = (float(cur["qty"]) * (-1 if cur.get("side") == "short" else 1) if cur else 0.0) + delta
+        if abs(q) < 1e-9:
+            self.positions.pop(symbol, None)
+        else:
+            self.positions[symbol] = {"symbol": symbol, "qty": f"{q:g}", "side": "long" if q > 0 else "short",
+                                      "unrealized_pl": "12.5"}
+
     def fill_leg(self, coid: str, which: str, price: float) -> None:
         parent = self.by_coid(coid)
+        qty = parent["filled_qty"]
         for leg in parent["legs"]:
             if (leg["type"] == "limit") == (which == "take_profit"):
-                leg.update(status="filled", filled_qty=parent["qty"], filled_avg_price=str(price), filled_at=T0)
+                leg.update(status="filled", filled_qty=qty, filled_avg_price=str(price), filled_at=T0)
             else:
                 leg["status"] = "canceled"
-        self.positions.pop(parent["symbol"], None)
+        self.move(parent["symbol"], -float(qty) if parent["side"] == "buy" else float(qty))
 
     # ------------------------------------------------------------------ transport
     def __call__(self, method, url, *, headers, params=None, body=None, timeout=15.0):
@@ -99,29 +117,36 @@ class FakeAlpaca:
             return 200, self.orders[p.rsplit("/", 1)[1]]
         if p.startswith("/v2/orders/") and method == "DELETE":
             o = self.orders[p.rsplit("/", 1)[1]]
+            if self.on_delete:
+                self.on_delete(o)
             if o["status"] == "filled":
                 return 422, {"message": "order already filled"}
-            o["status"] = "canceled"
+            o["status"] = "pending_cancel" if self.cancel_pending else "canceled"
+            for leg in o.get("legs") or []:
+                if leg["status"] not in ("filled",):
+                    leg["status"] = o["status"]
             return 204, None
         if p == "/v2/orders" and method == "POST":
+            self.posts.append(dict(body))
             if self.reject_status:
                 return self.reject_status, {"message": "insufficient buying power"}
             q = self.quotes[body["symbol"]]
             px = q["ap"] if body["side"] == "buy" else q["bp"]
+            bracket = body.get("order_class") == "bracket"
+            fq = (self.entry_fill_qty if bracket else self.close_fill_qty) or body["qty"]
+            partial = float(fq) < float(body["qty"])
+            st = ("partially_filled" if bracket else "canceled") if partial else "filled"
             o = self._order(symbol=body["symbol"], qty=body["qty"], side=body["side"], type=body["type"],
                             client_order_id=body["client_order_id"], order_class=body.get("order_class", "simple"),
-                            status="filled", filled_qty=body["qty"], filled_avg_price=str(px), filled_at=T0)
-            if body.get("order_class") == "bracket":
+                            status=st, filled_qty=fq, filled_avg_price=str(px), filled_at=T0)
+            if bracket:
                 exit_side = "sell" if body["side"] == "buy" else "buy"
                 o["legs"] = [self._order(symbol=body["symbol"], qty=body["qty"], side=exit_side, type="limit",
                                          limit_price=body["take_profit"]["limit_price"]),
                              self._order(symbol=body["symbol"], qty=body["qty"], side=exit_side, type="stop",
                                          stop_price=body["stop_loss"]["stop_price"], status="held")]
-                self.positions[body["symbol"]] = {"symbol": body["symbol"], "qty": body["qty"],
-                                                  "unrealized_pl": "12.5"}
-            else:
-                self.positions.pop(body["symbol"], None)
-            if self.drop_reply:
+            self.move(body["symbol"], float(fq) if body["side"] == "buy" else -float(fq))
+            if self.drop_reply or (self.drop_close_reply and not bracket):
                 raise AlpacaNetworkError("TimeoutError")
             return 200, o
         if p == "/v2/positions":

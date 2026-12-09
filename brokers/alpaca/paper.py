@@ -43,7 +43,13 @@ CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, ts_ms I
 CREATE TRIGGER IF NOT EXISTS fills_immutable BEFORE UPDATE ON fills BEGIN SELECT RAISE(ABORT, 'fills immutable'); END;
 CREATE TRIGGER IF NOT EXISTS intents_kept BEFORE DELETE ON intents BEGIN SELECT RAISE(ABORT, 'intents kept'); END;
 """
-ACTIVE = ("pending", "submitted", "open", "unknown")
+ACTIVE = ("pending", "submitted", "open", "unknown", "closing_unknown")
+# unknown          — нет ответа на заявку входа: новые операции запрещены до сверки
+# closing_unknown  — закрытие не подтверждено (защитные ордера не в окончательном статусе, потерян ответ на закрытие,
+#                    позиция у брокера не совпала с журналом): новые операции запрещены до сверки
+HOLD = ("unknown", "closing_unknown")
+FINAL = ("filled", "canceled", "expired", "rejected")          # окончательные статусы заявки Alpaca
+CLOSE_SUFFIXES = ("-x", "-x2", "-x3")                          # client_order_id закрывающих заявок: не больше 3 попыток
 OPEN_ORDER = ("new", "accepted", "pending_new", "partially_filled", "held", "accepted_for_bidding", "pending_replace",
               "replaced", "calculated", "done_for_day")
 DEAD_ORDER = ("canceled", "expired", "rejected", "suspended", "stopped")
@@ -183,8 +189,10 @@ class PaperLedger:
 
 class AlpacaPaperEngine:
     def __init__(self, http: AlpacaHTTP, ledger: PaperLedger, killswitch: KillSwitch, *, data=None, env=None,
-                 base_url: str = PAPER_BASE, limits: PaperLimits | None = None):
+                 base_url: str = PAPER_BASE, limits: PaperLimits | None = None, sleep=time.sleep,
+                 confirm_tries: int = 10):
         self.http, self.ledger, self.ks, self.data = http, ledger, killswitch, data
+        self.sleep, self.confirm_tries = sleep, confirm_tries
         self.env, self.base_url, self.limits = env, base_url, limits or PaperLimits.owner(env)
 
     # ------------------------------------------------------------------ базовые операции
@@ -279,6 +287,12 @@ class AlpacaPaperEngine:
         if self.ks.engaged:
             raise PaperBlocked("KILL_SWITCH", "включена аварийная остановка — новые заявки запрещены")
         base = self._base()
+        if self.ledger.intents(HOLD):
+            self.reconcile()
+            held = [i["decision_id"] for i in self.ledger.intents(HOLD)]
+            if held:
+                raise PaperBlocked("UNKNOWN_STATE", f"состояние заявок не подтверждено ({len(held)}) — новые операции "
+                                                    "запрещены до сверки с брокером")
         have = self.ledger.get(d.decision_id)
         if have:
             return {"status": "duplicate", "intent": have}
@@ -336,23 +350,69 @@ class AlpacaPaperEngine:
         return self.http.call("GET", f"{base}/v2/orders/{order_id}", params={"nested": "true"})
 
     def _record_entry(self, it: dict, o: dict) -> None:
+        """Позиция есть, как только у входа filled_qty > 0; исполнение записывается, когда заявка входа окончательна
+        (частичное исполнение не фиксируется как полное)."""
         q = float(o.get("filled_qty") or 0)
         if q > 0 and o.get("filled_avg_price"):
             px = float(o["filled_avg_price"])
-            self.ledger.add_fill(o["id"], it["decision_id"], "entry", o["side"], q, px,
-                                 ts_ms(o["filled_at"]) if o.get("filled_at") else self.ledger.ms())
-            if it["entry_price"] is None or it["state"] in ("submitted", "unknown", "pending"):
+            if o.get("status") in FINAL:
+                self.ledger.add_fill(o["id"], it["decision_id"], "entry", o["side"], q, px,
+                                     ts_ms(o["filled_at"]) if o.get("filled_at") else self.ledger.ms())
+            if it["state"] in ("submitted", "unknown", "pending"):
                 self.ledger.update(it["decision_id"], state="open", entry_price=px, order_id=o["id"])
+            elif it["entry_price"] != px and it["state"] in ("open", "closing_unknown"):
+                self.ledger.update(it["decision_id"], entry_price=px)
 
-    def _record_exit(self, it: dict, o: dict, why: str) -> bool:
-        if o.get("status") != "filled" or not o.get("filled_avg_price"):
+    def _filled(self, decision_id: str) -> tuple[float, float]:
+        fl = [f for f in self.ledger.fills() if f["decision_id"] == decision_id]
+        return (sum(f["qty"] for f in fl if f["leg"] == "entry"), sum(f["qty"] for f in fl if f["leg"] == "exit"))
+
+    def _record_exit(self, it: dict, o: dict | None, why: str) -> bool:
+        """Записать окончательную выходную заявку (в т.ч. частично исполненную); закрыть намерение, когда весь
+        исполненный объём входа вышел. Цена выхода — средневзвешенная по всем выходам."""
+        if not o or o.get("status") not in FINAL or float(o.get("filled_qty") or 0) <= 0 or not o.get("filled_avg_price"):
             return False
-        px = float(o["filled_avg_price"])
-        self.ledger.add_fill(o["id"], it["decision_id"], "exit", o["side"], float(o["filled_qty"]), px,
-                             ts_ms(o["filled_at"]) if o.get("filled_at") else self.ledger.ms())
-        self.ledger.update(it["decision_id"], state="closed", exit_price=px, exit_reason=why)
-        self.ledger.event("closed", {"decision_id": it["decision_id"], "why": why, "price": px})
+        new = self.ledger.add_fill(o["id"], it["decision_id"], "exit", o["side"], float(o["filled_qty"]),
+                                   float(o["filled_avg_price"]),
+                                   ts_ms(o["filled_at"]) if o.get("filled_at") else self.ledger.ms())
+        if new:
+            self.ledger.event("exit_fill", {"decision_id": it["decision_id"], "why": why, "qty": float(o["filled_qty"]),
+                                            "price": float(o["filled_avg_price"])})
+        return self._maybe_close(it["decision_id"], why)
+
+    def _maybe_close(self, decision_id: str, why: str) -> bool:
+        it = self.ledger.get(decision_id)
+        if it["state"] == "closed":
+            return False
+        fl = [f for f in self.ledger.fills() if f["decision_id"] == decision_id]
+        eq = sum(f["qty"] for f in fl if f["leg"] == "entry")
+        ex = [f for f in fl if f["leg"] == "exit"]
+        xq = sum(f["qty"] for f in ex)
+        if eq <= 0 or xq < eq - 1e-9:
+            return False
+        px = sum(f["qty"] * f["price"] for f in ex) / xq
+        self.ledger.update(decision_id, state="closed", exit_price=round(px, 6), exit_reason=why)
+        self.ledger.event("closed", {"decision_id": decision_id, "why": why, "price": px, "qty": xq})
         return True
+
+    def _held_qty(self, base: str, symbol: str) -> float:
+        """Фактический остаток у брокера: > 0 — длинная, < 0 — короткая, 0 — позиции нет."""
+        p = self._position(base, symbol)
+        if not p:
+            return 0.0
+        q = float(p.get("qty") or 0)
+        return -abs(q) if p.get("side") == "short" else q
+
+    def _not_final(self, base: str, it: dict) -> list[dict]:
+        full = self._order_full(base, it["order_id"]) if it.get("order_id") else {}
+        return [o for o in [full, *(full.get("legs") or [])] if o and o.get("status") not in FINAL]
+
+    def _closes(self, base: str, it: dict) -> list[dict]:
+        return [o for o in (self._by_coid(base, it["client_order_id"] + s) for s in CLOSE_SUFFIXES) if o]
+
+    def _hold(self, decision_id: str, why: str, **payload) -> None:
+        self.ledger.update(decision_id, state="closing_unknown", error=why)
+        self.ledger.event("closing_unknown", {"decision_id": decision_id, "why": why, **payload})
 
     def reconcile(self) -> dict:
         base = self._base(require_enabled=False)
@@ -375,12 +435,19 @@ class AlpacaPaperEngine:
             done = False
             for leg in full.get("legs") or []:
                 why = "take_profit" if leg.get("type") == "limit" else "stop_loss"
-                done = done or self._record_exit(it, leg, why)
-            manual = self._by_coid(base, it["client_order_id"] + "-x")
-            if not done and manual:
-                done = self._record_exit(it, manual, "manual")
+                done = self._record_exit(it, leg, why) or done
+            closes = self._closes(base, it)
+            for c in closes:
+                done = self._record_exit(it, c, "manual") or done
             if done:
                 changed.append(it["decision_id"])
+            it = self.ledger.get(it["decision_id"])
+            if it["state"] == "closing_unknown":
+                pending = [o for o in [full, *(full.get("legs") or []), *closes] if o.get("status") not in FINAL]
+                if not pending:                               # всё окончательно, позиция осталась — снова «open»
+                    self.ledger.update(it["decision_id"], state="open", error=None)
+                    self.ledger.event("closing_resolved", {"decision_id": it["decision_id"]})
+                    changed.append(it["decision_id"])
         try:
             acc = self.account()
             self.ledger.snapshot(acc)
@@ -392,42 +459,85 @@ class AlpacaPaperEngine:
         """После перезапуска: журнал + сверка; чужие позиции на счёте — только счётчик, не трогаются."""
         r = self.reconcile()
         base = self._base(require_enabled=False)
-        ours = {i["symbol"] for i in self.ledger.intents(("open",))}
+        ours = {i["symbol"] for i in self.ledger.intents(("open", "closing_unknown"))}
         positions = self.http.call("GET", f"{base}/v2/positions") or []
         r["foreign_positions"] = sum(1 for p in positions if p.get("symbol") not in ours)
         return r
 
     # ------------------------------------------------------------------ закрытие и аварийная остановка
     def close(self, decision_id: str, *, reason: str = "") -> dict:
-        """Закрытие разрешено и при аварийной остановке (снижает риск), но только при включённом контуре."""
+        """Закрытие без гонок. Порядок: (1) отменить незавершённый вход и защитные ноги и ДОЖДАТЬСЯ их окончательного
+        статуса; (2) сверка — если стоп/тейк успел исполниться, закрывать нечего; (3) фактический остаток у брокера;
+        закрывающая заявка не больше остатка и не больше исполненного входа — короткая позиция возникнуть не может;
+        (4) идемпотентно по client_order_id (-x, -x2, -x3), без повтора вслепую. Любая неопределённость → closing_unknown
+        (новые операции запрещены до сверки). Закрытие разрешено и при аварийной остановке, но только при включённом
+        контуре."""
         it = self.ledger.get(decision_id)
         if not it:
             return {"status": "not_found"}
         base = self._base()
         self.reconcile()
         it = self.ledger.get(decision_id)
-        if it["state"] != "open":
+        if it["state"] not in ("open", "closing_unknown"):
             return {"status": it["state"]}
-        full = self._order_full(base, it["order_id"])
-        for leg in full.get("legs") or []:
-            if leg.get("status") in OPEN_ORDER:
-                try:
-                    self.http.call("DELETE", f"{base}/v2/orders/{leg['id']}")
-                except AlpacaHTTPError:
-                    pass                                    # уже исполнена/отменена — покажет сверка
+        # (1) окончательный статус входа и защитных ордеров
+        pending = []
+        for n in range(self.confirm_tries):
+            pending = self._not_final(base, it)
+            if not pending:
+                break
+            for o in pending:
+                if o.get("status") in OPEN_ORDER:
+                    try:
+                        self.http.call("DELETE", f"{base}/v2/orders/{o['id']}")
+                    except AlpacaHTTPError:
+                        pass                                # уже исполнена или отменяется — проверим статус
+            if n:
+                self.sleep(0.5)
+        if pending:
+            self._hold(decision_id, "защитные ордера не в окончательном статусе — закрытие отложено до сверки",
+                       statuses=[o.get("status") for o in pending])
+            return {"status": "closing_unknown", "reason": "orders_not_final"}
+        # (2) стоп/тейк могли исполниться во время отмены
         self.reconcile()
         it = self.ledger.get(decision_id)
-        if it["state"] != "open":
+        if it["state"] not in ("open", "closing_unknown"):
             return {"status": it["state"]}
-        coid = it["client_order_id"] + "-x"
-        if not self._by_coid(base, coid):
-            try:
-                self.http.call("POST", f"{base}/v2/orders", body={
-                    "symbol": it["symbol"], "qty": str(it["qty"]), "side": "sell" if it["side"] == "buy" else "buy",
-                    "type": "market", "time_in_force": "day", "client_order_id": coid})
-            except AlpacaNetworkError:
-                pass                                        # сверка найдёт по client_order_id
-        self.ledger.event("close_requested", {"decision_id": decision_id, "reason": reason})
+        for c in self._closes(base, it):
+            if c.get("status") not in FINAL:
+                return {"status": "closing", "order_status": c.get("status")}     # закрытие уже в работе
+        # (3) фактический остаток
+        held = self._held_qty(base, it["symbol"])
+        sign = 1 if it["side"] == "buy" else -1
+        if held * sign < 0:
+            self.ks.engage(f"у брокера позиция в обратную сторону по {it['symbol']} ({held})", by="alpaca_paper_engine")
+            self._hold(decision_id, "позиция у брокера в обратную сторону — закрытие запрещено", held=held)
+            return {"status": "closing_unknown", "reason": "opposite_position"}
+        entry_q, exit_q = self._filled(decision_id)
+        qty = min(abs(held), max(0.0, entry_q - exit_q))
+        if qty <= 0:
+            self._hold(decision_id, "позиции у брокера нет, а выход в журнале не найден", held=held,
+                       entry=entry_q, exit=exit_q)
+            return {"status": "closing_unknown", "reason": "position_mismatch"}
+        coid = next((it["client_order_id"] + s for s in CLOSE_SUFFIXES
+                     if self._by_coid(base, it["client_order_id"] + s) is None), None)
+        if coid is None:
+            self._hold(decision_id, "исчерпаны попытки закрытия")
+            return {"status": "closing_unknown", "reason": "close_attempts_exhausted"}
+        # (4) закрывающая заявка
+        body = {"symbol": it["symbol"], "qty": f"{qty:g}", "side": "sell" if sign > 0 else "buy", "type": "market",
+                "time_in_force": "day", "client_order_id": coid}
+        self.ledger.event("close_requested", {"decision_id": decision_id, "reason": reason, "qty": qty,
+                                              "client_order_id": coid})
+        try:
+            self.http.call("POST", f"{base}/v2/orders", body=body)
+        except AlpacaNetworkError:
+            self._hold(decision_id, "нет ответа на закрывающую заявку — сверка по client_order_id", client_order_id=coid)
+            self.reconcile()
+            return {"status": self.ledger.get(decision_id)["state"], "reply_lost": True}
+        except AlpacaHTTPError as e:
+            self._hold(decision_id, f"закрывающая заявка отклонена: {e}", client_order_id=coid)
+            return {"status": "closing_unknown", "reason": "close_rejected", "error": str(e)}
         self.reconcile()
         return {"status": self.ledger.get(decision_id)["state"]}
 
@@ -445,7 +555,7 @@ class AlpacaPaperEngine:
                 except AlpacaHTTPError:
                     pass
         if close:
-            for it in self.ledger.intents(("open",)):
+            for it in self.ledger.intents(("open", "closing_unknown")):
                 try:
                     out["closed"].append(self.close(it["decision_id"], reason=reason)["status"])
                 except GuardDenied:                         # исполнение выключено — закрыть нечем, сообщаем
@@ -468,7 +578,8 @@ class AlpacaPaperEngine:
             agents = json.loads(it["agents"])
             sign = 1 if it["side"] == "buy" else -1
             if it["state"] == "closed" and it["entry_price"] is not None:
-                pnl = (it["exit_price"] - it["entry_price"]) * it["qty"] * sign
+                fq = self._filled(it["decision_id"])[0] or it["qty"]
+                pnl = (it["exit_price"] - it["entry_price"]) * fq * sign
                 realized += pnl
                 closed.append({"decision_id": it["decision_id"], "symbol": it["symbol"], "side": it["side"],
                                "qty": it["qty"], "entry": it["entry_price"], "exit": it["exit_price"],
@@ -477,7 +588,7 @@ class AlpacaPaperEngine:
                 s = by_symbol.setdefault(it["symbol"], {"trades": 0, "pnl": 0.0})
                 s["trades"] += 1
                 s["pnl"] = round(s["pnl"] + pnl, 2)
-            elif it["state"] == "open":
+            elif it["state"] in ("open", "closing_unknown"):
                 p = positions.get(it["symbol"]) or {}
                 u = float(p["unrealized_pl"]) if p.get("unrealized_pl") not in (None, "") else None
                 unreal += u or 0.0

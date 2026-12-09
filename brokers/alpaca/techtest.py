@@ -164,7 +164,7 @@ def run(http: AlpacaHTTP, d: Path, *, symbol: str = "SPY", env: dict, clock=time
                     pass
             for _ in range(10):
                 eng.reconcile()
-                if not eng.ledger.intents(("pending", "submitted", "open", "unknown")):
+                if not eng.ledger.intents(("pending", "submitted", "open", "unknown", "closing_unknown")):
                     break
                 sleep(1.0)
             cleanup = left()
