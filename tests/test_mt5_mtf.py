@@ -1,9 +1,11 @@
 """Multi-Timeframe (P1): закрытые бары, контекст старшего таймфрейма без look-ahead, пригодность таймфреймов."""
 import unittest
+from unittest import mock
 
 import numpy as np
 
 from brokers.mt5 import mtf as M
+from brokers.mt5.research import families as FAM
 from brokers.mt5.research import features as F
 
 
@@ -98,6 +100,47 @@ class Scanner(unittest.TestCase):
         for o in obs:
             self.assertLessEqual(o["bar_close_s"], now)
             self.assertEqual(o["context_tf"], "1w")
+
+
+class Cycles(unittest.TestCase):
+    """Последовательные циклы: новая закрытая свеча видна, повтор того же бара не выдаётся, кэш не устаревает."""
+
+    def setUp(self):
+        always = (FAM.Family("_always", "Test", "условие на каждом баре", {}), lambda b, p: (
+            np.ones(len(b), bool), np.zeros(len(b), bool)))
+        self.p = mock.patch.dict(FAM.FAMILIES, {"_always": always})
+        self.p.start()
+        self.data = {("EURUSD", "1h"): rows("1h", 400), ("EURUSD", "1d"): rows("1d", 400)}
+        self.calls = 0
+
+    def tearDown(self):
+        self.p.stop()
+
+    def candles(self, sym, tf, a, b_):
+        self.calls += 1
+        return [r for r in self.data[(sym, tf)] if a <= r["open_time_ms"] // 1000 <= b_]
+
+    def test_sequential_cycles_new_bar_and_dedup(self):
+        first_h1 = self.data[("EURUSD", "1h")][0]["open_time_ms"] // 1000
+        now = [first_h1 + 300 * 3600 + 1800]               # бар 300 ещё открыт, последний закрытый — 299
+        sc = M.MTFScanner(self.candles, clock=lambda: now[0])
+        spec = [M.ScanSpec("_always", "1h", {}, "1d")]
+        o1 = sc.scan(spec, ["EURUSD"])
+        self.assertEqual([o["bar_open_s"] for o in o1], [first_h1 + 299 * 3600])
+        calls = self.calls
+        self.assertEqual(sc.scan(spec, ["EURUSD"]), [])     # тот же бар — без повтора
+        self.assertGreater(self.calls, calls)              # но данные перечитаны (кэш не переживает цикл)
+        now[0] += 3600                                     # закрылся бар 300
+        o3 = sc.scan(spec, ["EURUSD"])
+        self.assertEqual([o["bar_open_s"] for o in o3], [first_h1 + 300 * 3600])
+        sc2 = M.MTFScanner(self.candles, clock=lambda: now[0], seen=sc.seen)   # перезапуск с восстановлением
+        self.assertEqual(sc2.scan(spec, ["EURUSD"]), [])
+
+    def test_weekend_gap_context_is_last_closed_day(self):
+        h1 = np.array([0, 3600, 4 * 86400, 4 * 86400 + 3600])        # пятница 00–02, затем понедельник 00–02
+        d1 = np.array([0, 4 * 86400])                                # бары D1: пятница, понедельник
+        idx = M.htf_index(h1, "1h", d1, "1d")
+        self.assertEqual(list(idx), [-1, -1, 0, 0])        # в понедельник контекст — закрытая пятница, не понедельник
 
 
 if __name__ == "__main__":

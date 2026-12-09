@@ -97,6 +97,11 @@ def feasibility_report(probe: dict, history: dict | None = None, f: Feasibility 
 
 
 # ============================================================================================ сканер
+def obs_key(sp: "ScanSpec", symbol: str, bar_open_s: int, side: int) -> str:
+    par = ",".join(f"{k}={sp.params[k]}" for k in sorted(sp.params))
+    return f"{sp.family}[{par}]:{sp.tf}:{symbol}:{bar_open_s}:{'buy' if side > 0 else 'sell'}"
+
+
 @dataclass(frozen=True)
 class ScanSpec:
     family: str
@@ -106,11 +111,16 @@ class ScanSpec:
 
 
 class MTFScanner:
-    """candles(symbol, tf, start_s, end_s) -> строки как у MT5Client.candles; clock() -> UTC, с."""
+    """candles(symbol, tf, start_s, end_s) -> строки как у MT5Client.candles; clock() -> UTC, с.
 
-    def __init__(self, candles, clock=time.time, bars: int = 700):
+    Кэш баров живёт ОДИН цикл scan(): каждый вызов scan() начинается с пустого кэша и заново читает закрытые бары,
+    поэтому новая закрытая свеча видна в следующем цикле. Наблюдение по одному и тому же бару выдаётся один раз
+    (ключ: семейство, параметры, таймфрейм, инструмент, бар, сторона); `seen` можно восстановить после перезапуска."""
+
+    def __init__(self, candles, clock=time.time, bars: int = 700, seen: set | None = None):
         self.candles, self.clock, self.n = candles, clock, bars
         self._cache: dict = {}
+        self.seen: set = set(seen or ())
 
     def load(self, symbol: str, tf: str) -> F.Bars:
         key = (symbol, tf)
@@ -121,8 +131,9 @@ class MTFScanner:
             self._cache[key] = F.from_rows(symbol, tf, rows)
         return self._cache[key]
 
-    def scan(self, specs: list[ScanSpec], symbols: list[str]) -> list[dict]:
+    def scan(self, specs: list[ScanSpec], symbols: list[str], *, new_only: bool = True) -> list[dict]:
         """Наблюдения на последнем закрытом баре: условие семейства + согласие с контекстом старшего таймфрейма."""
+        self._cache = {}                                   # данные каждого цикла — свежие
         out = []
         for sp in specs:
             fam, fn = FAM.FAMILIES[sp.family]
@@ -149,7 +160,11 @@ class MTFScanner:
                         ctx = int(trend_context(hb)[j]) if j >= 0 else None
                     except (ValueError, Exception):  # noqa: BLE001
                         ctx = None
-                out.append({"symbol": sym, "tf": sp.tf, "family": sp.family, "label": fam.label,
+                key = obs_key(sp, sym, int(b.t[t]), side)
+                if new_only and key in self.seen:
+                    continue                               # этот бар уже наблюдался в прошлом цикле
+                self.seen.add(key)
+                out.append({"obs_id": key, "symbol": sym, "tf": sp.tf, "family": sp.family, "label": fam.label,
                             "side": "buy" if side > 0 else "sell", "bar_open_s": int(b.t[t]),
                             "bar_close_s": int(b.t[t]) + TF_SECONDS[sp.tf], "context_tf": ctx_tf, "context": ctx,
                             "aligned": None if ctx is None else (ctx == side)})

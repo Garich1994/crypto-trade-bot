@@ -113,7 +113,7 @@ def main(out_dir: Path) -> dict:
                 req = R.TradeRequest(f"audit:{s}", s, "buy", tk.ask, tk.ask - dist, tk.ask + p["rr"] * dist, mode)
                 try:
                     c = R.assess(R.RiskConfig(), req, spec, q, acct)
-                    v2[mode] = {k: c[k] for k in ("tier_usd", "volume", "risk_usd", "cost_in_r", "notional_usd")}
+                    v2[mode] = {k: c[k] for k in ("cap_usd", "volume", "risk_usd", "gross_rr", "net_rr", "cost_in_r", "notional_usd")}
                 except R.RiskRefused as e:
                     v2[mode] = {"refused": e.code, "minlot_risk_usd": e.detail.get("minlot_risk_usd")}
             rep["strategies"].setdefault(strat, {})[s] = {"current": cur, "v2": v2}
