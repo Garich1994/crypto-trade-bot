@@ -194,7 +194,7 @@ class RuleIdentity(unittest.TestCase):
     def test_existing_rule_hashes_unchanged(self):
         """Отпечаток прежних семейств считается как раньше (исходник функции + признаки, симулятор, издержки)."""
         for name, (_, fn) in FAM.FAMILIES.items():
-            if name in HTF or name in H2.SPECS:                                 # пакет HTF2 — tests/test_mt5_htf2.py
+            if name in HTF or name in H2.SPECS or name.startswith("ic_"):        # HTF2 и intraday cost — свои тесты
                 continue
             self.assertFalse(hasattr(fn, "rule_deps"), name)
             h = hashlib.sha256(inspect.getsource(fn).encode())
@@ -233,7 +233,7 @@ class GridsAndBatch(unittest.TestCase):
             self.assertLessEqual(len(FAM.combos(fam)), D.MAX_GRID)
             self.assertNotIn("1d", fam.tfs)
         for name, (fam, _) in FAM.FAMILIES.items():                             # прежние семейства — общая сетка выходов
-            if name not in HTF and name not in H2.SPECS:
+            if name not in HTF and name not in H2.SPECS and not name.startswith("ic_"):
                 self.assertIsNone(fam.exit_grid)
                 self.assertTrue(all(c["rr"] in FAM.EXIT_GRID["rr"] for c in FAM.combos(fam)))
 

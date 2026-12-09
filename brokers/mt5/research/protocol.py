@@ -74,7 +74,7 @@ _SRC = Path(__file__).resolve().parent
 
 def code_hash() -> str:
     h = hashlib.sha256()
-    for f in ("families.py", "simulator.py", "costs.py", "features.py", "protocol.py"):
+    for f in ("families.py", "simulator.py", "costs.py", "features.py", "protocol.py", "intraday.py"):
         h.update((_SRC / f).read_bytes())
     return h.hexdigest()[:16]
 
@@ -166,6 +166,14 @@ def git_commit() -> str | None:
 # ---------------------------------------------------------------------------------------------- прогоны
 def run_single(data: Data, fam_name: str, params: dict, *, t0: int, t1: int, scenario=BASE) -> list:
     _, fn = FAM.FAMILIES[fam_name]
+    ext = getattr(fn, "ext_simulate", None)
+    if ext is not None:
+        # пакет intraday cost: стоп задаёт правило (структурный / H4), свой выход — intraday.simulate_ext;
+        # у прежних семейств атрибута нет — их путь ниже не меняется
+        out = []
+        for s, b in data.bars.items():
+            out += ext(b, params, data.costs(s, scenario), data.tf, start_i=data.idx(s, t0), end_i=data.idx(s, t1))
+        return sorted(out, key=lambda t: (t.entry_t, t.symbol))
     sig_p = {k: v for k, v in params.items() if k not in ("stop_atr", "rr")}
     out = []
     for s, b in data.bars.items():
@@ -244,9 +252,12 @@ def neighbours(grid: list[dict], p: dict) -> list[dict]:
 
 # ---------------------------------------------------------------------------------------------- контроль
 def random_control(data: Data, params: dict, oos_trades, *, t0: int, t1: int, reps: int = RANDOM_REPS,
-                   seed: int = 101) -> dict:
+                   seed: int = 101, fam_name: str | None = None) -> dict:
     """Случайные входы (те же инструменты, то же число сделок, те же выходы, случайная сторона)."""
     rng = np.random.default_rng(seed)
+    ext_fn = FAM.FAMILIES[fam_name][1] if fam_name in FAM.FAMILIES else None
+    if ext_fn is not None and getattr(ext_fn, "ext_simulate", None) is not None:
+        return _random_control_ext(data, ext_fn, params, oos_trades, t0=t0, t1=t1, reps=reps, seed=seed)
     per_sym: dict[str, int] = {}
     longs: dict[str, int] = {}
     for t in oos_trades:
@@ -276,6 +287,33 @@ def random_control(data: Data, params: dict, oos_trades, *, t0: int, t1: int, re
             means.append(float(np.mean(rs)))
     m = np.array(means)
     return {"reps": len(m), "seed": seed, "matched": "инструмент, число сделок, доля лонгов, выходы",
+            "p50": float(np.median(m)) if len(m) else None, "p95": float(np.quantile(m, 0.95)) if len(m) else None}
+
+
+def _random_control_ext(data: Data, fn, params: dict, oos_trades, *, t0: int, t1: int, reps: int, seed: int) -> dict:
+    """Случайный контроль семейств пакета intraday cost (intraday.random_trades): те же инструменты, число сделок,
+    доля лонгов, ликвидные часы, распределение стопа в ATR, цель, политика выхода и фильтр издержек."""
+    from brokers.mt5.research import intraday as IC
+    rng = np.random.default_rng(seed)
+    per_sym: dict[str, int] = {}
+    longs: dict[str, int] = {}
+    for t in oos_trades:
+        per_sym[_sym(t)] = per_sym.get(_sym(t), 0) + 1
+        longs[_sym(t)] = longs.get(_sym(t), 0) + (1 if t.side > 0 else 0)
+    means = []
+    for _ in range(reps):
+        rs = []
+        for s, k in per_sym.items():
+            b = data.bars[s]
+            tr = IC.random_trades(fn, b, params, data.costs(s), data.tf, rng, start_i=data.idx(s, t0),
+                                  end_i=data.idx(s, t1), k=k, long_share=longs.get(s, 0) / k)
+            if len(tr) > k:
+                tr = [tr[i] for i in sorted(rng.choice(len(tr), size=k, replace=False))]
+            rs += [x.r for x in tr]
+        if rs:
+            means.append(float(np.mean(rs)))
+    m = np.array(means)
+    return {"reps": len(m), "seed": seed, "matched": "инструмент, число сделок, доля лонгов, часы, стоп в ATR, выходы",
             "p50": float(np.median(m)) if len(m) else None, "p95": float(np.quantile(m, 0.95)) if len(m) else None}
 
 
@@ -468,7 +506,7 @@ def study(reg, data: Data, fam_name: str, journal: Journal, *, allow_oos: bool =
                 "oos_by_symbol": by_symbol(oos), "oos_by_year": by_year(oos), "trades_sha": tsha,
                 "passive": passive(data, oos0, oos1)})
     if fam_name != FAM.PAIR_FAMILY.name:
-        res["random_control"] = random_control(data, sel_p, oos, t0=oos0, t1=oos1)
+        res["random_control"] = random_control(data, sel_p, oos, t0=oos0, t1=oos1, fam_name=fam_name)
         res["oos_regimes"] = regimes(data, oos)
     res["profiles"] = {}
     for k, prof in P.PROFILES.items():
