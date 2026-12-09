@@ -16,6 +16,7 @@
 """
 from __future__ import annotations
 
+import calendar
 import glob
 import json
 import sqlite3
@@ -184,7 +185,25 @@ def desk_trades(ledger_path, store, status: dict | None) -> dict:
                       "open_positions": sum(1 for p in opened if p["mode"] == m)}
     return {**base, "status": "ok", "positions": shown, "positions_total": len(out), "open_total": len(opened),
             "closed_total": len(closed_all), "by_strategy": by_strategy, "by_mode": by_mode,
+            **_drawdown(closed_all, base_eq), "return_pct": pct(total) if closed_all else None,
+            "net_usd": round(total, 2) if closed_all else None,
             "time_basis": "utc" if to_utc else "server_time_unconverted"}
+
+
+def _drawdown(closed: list[dict], base_eq: float | None) -> dict:
+    """Максимальная просадка по закрытым сделкам в порядке закрытия: $ от пика накопленного результата и % от средств
+    на пике (база — средства до этих сделок). Открытые позиции не входят."""
+    seq = sorted(closed, key=lambda p: p.get("closed_at") or "")
+    cum = peak = mdd = 0.0
+    mdd_pct = 0.0
+    for p in seq:
+        cum += p["result_usd"] or 0.0
+        peak = max(peak, cum)
+        mdd = max(mdd, peak - cum)
+        if base_eq and base_eq > 0:
+            mdd_pct = max(mdd_pct, (peak - cum) / (base_eq + peak) * 100)
+    return {"max_drawdown_usd": round(mdd, 2) if seq else None,
+            "max_drawdown_pct": round(mdd_pct, 4) if seq and base_eq and base_eq > 0 else None}
 
 
 def _close_reason(last_out: dict, event_reason: str | None, fill, sl, tp) -> dict:
@@ -210,42 +229,125 @@ def _close_reason(last_out: dict, event_reason: str | None, fill, sl, tp) -> dic
 
 
 # ======================================================================================== Shadow Trading
+SHADOW_STALE_S = 3600                 # проход Shadow — раз в 15 минут; старше часа — «данные устарели»
+SHADOW_RISK_USD = 25.0                # = brokers.mt5.shadow.analytics.RISK_USD (тест следит за совпадением)
+OLD_MODEL_LABEL = "устаревшая модель, ограниченная достоверность"
+CURRENT_MODEL_LABEL = "текущая модель"
+#: известные ограничения версий, если в журнале нет таблицы model_versions с описанием
+KNOWN_LIMITATIONS = {"p2-shadow-1": "известные ограничения модели: заглядывание вперёд (look-ahead) в части расчётов — "
+                                    "результаты ограниченно достоверны"}
+_AGG = ("COUNT(CASE WHEN t.status='closed' THEN 1 END) AS closed_trades, "
+        "COUNT(CASE WHEN t.status='open' THEN 1 END) AS open_positions, "
+        "COUNT(CASE WHEN t.status='closed' AND t.r>0 THEN 1 END) AS wins, "
+        "SUM(CASE WHEN t.status='closed' AND t.r>0 THEN t.r ELSE 0 END) AS gw, "
+        "SUM(CASE WHEN t.status='closed' AND t.r<0 THEN -t.r ELSE 0 END) AS gl, "
+        "SUM(CASE WHEN t.status='closed' THEN t.r END) AS net_r, "
+        "COUNT(DISTINCT CASE WHEN t.status='closed' THEN t.cluster END) AS effective_n")
+
+
+def freshness(updated_at: str | None, stale_after_s: int, now: float) -> dict:
+    t = calendar.timegm(time.strptime(updated_at, "%Y-%m-%dT%H:%M:%SZ")) if updated_at else None
+    age = round(now - t) if t is not None else None
+    return {"updated_at": updated_at, "age_s": age, "stale_after_s": stale_after_s,
+            "stale": True if age is None else age > stale_after_s}
+
+
+def _model_versions(con) -> tuple[dict, str | None]:
+    """Таблица model_versions (может отсутствовать; схема — у отдела Shadow): версия → ограничения; текущая — по флагу."""
+    cols = [r[1] for r in con.execute("PRAGMA table_info(model_versions)").fetchall()]
+    vcol = next((c for c in ("version", "model_version", "name") if c in cols), None)
+    if not vcol:
+        return {}, None
+    lim = next((c for c in ("limitations", "limitations_text", "known_limitations", "limitation", "note", "notes",
+                            "description") if c in cols), None)
+    flag = next((c for c in ("is_current", "current", "active", "is_active") if c in cols), None)
+    out, current = {}, None
+    for r in _rows(con, "SELECT * FROM model_versions"):
+        v = str(r[vcol])
+        st = str(r.get("status") or "").lower()
+        out[v] = {"limitations": str(r[lim])[:400] if lim and r.get(lim) else None,
+                  "deprecated": st in ("deprecated", "obsolete", "superseded", "old", "retired")}
+        if (flag and r.get(flag) not in (None, 0, "0", "", False)) or st in ("current", "active"):
+            current = v
+    return out, current
+
+
+def _max_dd_r(rs: list[float]) -> float | None:
+    if not rs:
+        return None
+    cum = peak = mdd = 0.0
+    for r in rs:
+        cum += r
+        peak = max(peak, cum)
+        mdd = max(mdd, peak - cum)
+    return round(mdd, 3)
+
+
+def _shadow_version(con, version: str, *, full: bool) -> dict:
+    def q(cols: tuple) -> list[dict]:
+        sel = "".join(f"t.{c} AS {c}, " for c in cols)
+        grp = ("GROUP BY " + ", ".join(f"t.{c}" for c in cols)) if cols else ""
+        return [_fin(r) for r in _rows(con, f"SELECT {sel}{_AGG} FROM trades t JOIN variants v ON "
+                                            "v.variant_id=t.variant_id WHERE t.contour='shadow' AND v.version=? AND "
+                                            f"(t.status<>'closed' OR t.r IS NOT NULL) {grp}", (version,))]
+    totals = (q(()) or [{}])[0]
+    by_tf, by_policy, by_family = q(("tf",)), q(("policy",)), q(("family",))
+    by_tf.sort(key=lambda r: TF_ORDER.index(r["tf"]) if r["tf"] in TF_ORDER else len(TF_ORDER))
+    by_family.sort(key=lambda r: (-r["closed_trades"], r["family"]))
+    rs = [r["r"] for r in _rows(con, "SELECT t.r AS r FROM trades t JOIN variants v ON v.variant_id=t.variant_id "
+                                     "WHERE t.contour='shadow' AND v.version=? AND t.status='closed' AND t.r IS NOT "
+                                     "NULL ORDER BY t.exit_t, t.trade_id", (version,))]
+    var = _rows(con, "SELECT COUNT(*) AS n, COUNT(DISTINCT family) AS families, MIN(registered_at) AS first_at, "
+                     "MAX(registered_at) AS last_at FROM variants WHERE contour='shadow' AND version=?", (version,))[0]
+    net = totals.get("net_r")
+    out = {"version": version, "totals": totals, "by_tf": by_tf, "by_policy": by_policy, "by_family": by_family,
+           "variants": {"n": var["n"], "families": var["families"]},
+           "registered_from": iso(var["first_at"] * 1000) if var["first_at"] else None,
+           "registered_to": iso(var["last_at"] * 1000) if var["last_at"] else None,
+           "max_drawdown_r": _max_dd_r(rs), "net_usd_at_25": round(net * SHADOW_RISK_USD, 2) if net is not None else None}
+    if full:
+        rows = q(("family", "tf", "policy"))
+        rows.sort(key=lambda r: (-r["closed_trades"], -r["open_positions"], r["family"], r["tf"], r["policy"]))
+        out.update(top=rows[:SHADOW_TOP], rows_total=len(rows))
+    return out
+
+
 def shadow_view(path, *, now: float | None = None) -> dict:
-    """Виртуальные результаты Shadow (только контур shadow; пересчитываемый replay сюда не входит)."""
+    """Виртуальные результаты Shadow (только контур shadow; пересчитываемый replay сюда не включён) по версиям модели:
+    текущая версия — в прежних полях (totals, by_tf …) и первой в ``versions``; прежние — с пометкой
+    «устаревшая модель, ограниченная достоверность». Таблица model_versions может отсутствовать."""
     base = {"contour": "shadow", "label": SHADOW_LABEL, "virtual": True,
             "note": "Виртуальные позиции по новым закрытым барам после регистрации варианта. Варианты одной сделки "
                     "(R:R, сопровождение) не независимы — смотрите число независимых наблюдений. Не доказательство "
-                    "прибыльности; заявок брокеру нет."}
+                    "прибыльности; заявок брокеру нет. Деньги — условно при риске $25 на сделку; доходности в % нет: "
+                    "у виртуальных вариантов нет капитала."}
     con = ro(path)
-    if con is None:
-        return {**base, "status": "no_journal"}
     now = time.time() if now is None else now
+    if con is None:
+        return {**base, "status": "no_journal", **freshness(None, SHADOW_STALE_S, now)}
     try:
-        agg_sql = ("SELECT {g} COUNT(CASE WHEN status='closed' THEN 1 END) AS closed_trades, "
-                   "COUNT(CASE WHEN status='open' THEN 1 END) AS open_positions, "
-                   "COUNT(CASE WHEN status='closed' AND r>0 THEN 1 END) AS wins, "
-                   "SUM(CASE WHEN status='closed' AND r>0 THEN r ELSE 0 END) AS gw, "
-                   "SUM(CASE WHEN status='closed' AND r<0 THEN -r ELSE 0 END) AS gl, "
-                   "SUM(CASE WHEN status='closed' THEN r END) AS net_r, "
-                   "COUNT(DISTINCT CASE WHEN status='closed' THEN cluster END) AS effective_n "
-                   "FROM trades WHERE contour='shadow' AND (status<>'closed' OR r IS NOT NULL) {grp}")
-
-        def q(cols: str) -> list[dict]:
-            g = f"{cols}, " if cols else ""
-            grp = f"GROUP BY {cols}" if cols else ""
-            return [_fin(r) for r in _rows(con, agg_sql.format(g=g, grp=grp))]
-        totals = (q("") or [{}])[0]
-        rows = q("family, tf, policy")
-        by_tf = q("tf")
-        by_policy = q("policy")
-        variants = _rows(con, "SELECT COUNT(*) AS n, COUNT(DISTINCT family) AS families FROM variants "
-                              "WHERE contour='shadow'")
+        meta, flagged = _model_versions(con)
+        vrows = _rows(con, "SELECT version, MAX(registered_at) AS last_at FROM variants WHERE contour='shadow' "
+                           "GROUP BY version")
+        known = {r["version"]: r["last_at"] or 0 for r in vrows}
+        current = flagged if flagged in known else (max(known, key=lambda v: (known[v], v)) if known else None)
+        order = ([current] if current else []) + sorted((v for v in known if v != current),
+                                                        key=lambda v: (-known[v], v))
+        versions = []
+        for v in order:
+            x = _shadow_version(con, v, full=v == current)
+            m = meta.get(v) or {}
+            old = v != current
+            x.update(current=not old, label=OLD_MODEL_LABEL if old else CURRENT_MODEL_LABEL,
+                     limitations=m.get("limitations") or KNOWN_LIMITATIONS.get(v),
+                     reliability="limited" if (old or m.get("deprecated")) else "normal")
+            versions.append(x)
         runs = _rows(con, "SELECT started_at, finished_at, note FROM runs WHERE contour='shadow' "
                           "ORDER BY started_at DESC LIMIT 200")
     finally:
         con.close()
-    rows.sort(key=lambda r: (-r["closed_trades"], -r["open_positions"], r["family"], r["tf"], r["policy"]))
-    by_tf.sort(key=lambda r: TF_ORDER.index(r["tf"]) if r["tf"] in TF_ORDER else len(TF_ORDER))
+    cur = versions[0] if versions else {"totals": {}, "by_tf": [], "by_policy": [], "top": [], "rows_total": 0,
+                                        "variants": {}}
     day0 = int(now // 86400 * 86400)
     last = runs[0] if runs else None
     last_note = {}
@@ -254,10 +356,13 @@ def shadow_view(path, *, now: float | None = None) -> dict:
             last_note = json.loads(last["note"])
         except ValueError:
             last_note = {}
-    return {**base, "status": "ok", "totals": totals, "by_tf": by_tf, "by_policy": by_policy,
-            "top": rows[:SHADOW_TOP], "rows_total": len(rows),
+    fin = next((r for r in runs if r.get("finished_at")), None)
+    return {**base, "status": "ok", "current_version": current, "model_versions_table": bool(meta),
+            "totals": cur["totals"], "by_tf": cur["by_tf"], "by_policy": cur["by_policy"],
+            "top": cur.get("top") or [], "rows_total": cur.get("rows_total", 0),
             "top_rule": f"первые {SHADOW_TOP} строк по числу закрытых виртуальных сделок (не по прибыли)",
-            "variants": (variants[0] if variants else {}),
+            "variants": cur.get("variants") or {}, "versions": versions,
+            **freshness(iso(fin["finished_at"] * 1000) if fin else None, SHADOW_STALE_S, now),
             "runs": {"last_started_at": iso(last["started_at"] * 1000) if last else None,
                      "last_finished_at": iso(last["finished_at"] * 1000) if last and last.get("finished_at") else None,
                      "last_closed_this_pass": last_note.get("closed_trades_this_pass"),
@@ -329,11 +434,15 @@ def desk_agents(store, status: dict | None, *, status_age_s: int | None = None, 
 
 
 def agents_activity(private: Path, store, status: dict | None, *, lab_path=None, shadow: dict | None = None,
-                    status_age_s: int | None = None) -> dict:
+                    status_age_s: int | None = None, alpaca_shadow: dict | None = None) -> dict:
     sh = shadow if isinstance(shadow, dict) else {}
+    ash = alpaca_shadow if isinstance(alpaca_shadow, dict) else {}
     return {"desk": safe(desk_agents, store, status, status_age_s=status_age_s),
             "shadow": {"status": sh.get("status"), **(sh.get("runs") or {}),
+                       "current_version": sh.get("current_version"),
                        "open_positions": (sh.get("totals") or {}).get("open_positions"),
                        "closed_trades": (sh.get("totals") or {}).get("closed_trades")},
+            "alpaca_shadow": {"status": ash.get("status"), **(ash.get("runs") or {}),
+                              "books": len(ash.get("books") or []), "stale": ash.get("stale")},
             "research": safe(research_batches, private, lab_path),
             "note": "Все агенты — программные алгоритмы на ПК владельца; LLM в торговых решениях не участвует."}
