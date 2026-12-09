@@ -686,20 +686,27 @@ def dsr_block(m: np.ndarray, n_trials: float, var_sr: float) -> dict:
     return {k: (round(v, 5) if isinstance(v, float) else v) for k, v in r.items()}
 
 
+def _v(x, default: float) -> float:
+    """None → default (0.0 остаётся 0.0, а не подменяется значением по умолчанию)."""
+    return default if x is None else float(x)
+
+
 def decide(sel: dict) -> dict:
     """Критерии предрегистрации по выбранному варианту (см. pmom_def.CRITERIA)."""
     dv, fam = sel["dev"], sel["family"]
     ci = (dv.get("bootstrap") or {}).get("sharpe_ci") or [None, None]
-    c1 = (dv.get("sharpe") or -9) > 0 and ci[0] is not None and ci[0] > 0
-    c2 = (dv.get("sharpe") or -9) > (sel["random_dev"].get("sharpe_p95") or 9)
-    c3 = True if fam not in ("B", "D") else (dv.get("sharpe") or -9) > (sel["ew_dev"].get("sharpe") or -9)
+    sh = _v(dv.get("sharpe"), -9.0)
+    c1 = sh > 0 and ci[0] is not None and ci[0] > 0
+    c2 = sh > _v(sel["random_dev"].get("sharpe_p95"), 9.0)
+    c3 = True if fam not in ("B", "D") else sh > _v(sel["ew_dev"].get("sharpe"), -9.0)
     out = {"c1_dev_sharpe_ci_gt0": bool(c1), "c2_beats_random_p95": bool(c2), "c3_beats_ew": bool(c3)}
     if "holdout" in sel:
-        c4 = (sel["stress_full"].get("sharpe") or -9) > 0
+        c4 = _v(sel["stress_full"].get("sharpe"), -9.0) > 0
         ho = sel["holdout"]
-        c5 = (ho.get("sharpe") or -9) > 0 and (ho.get("ann_return") or -9) > 0
+        ho_sh = _v(ho.get("sharpe"), -9.0)
+        c5 = ho_sh > 0 and _v(ho.get("ann_return"), -9.0) > 0
         out.update({"c4_stress_full_gt0": bool(c4), "c5_holdout_gt0": bool(c5)})
-        if (dv.get("sharpe") or -9) <= 0 or (ho.get("sharpe") or -9) <= 0:
+        if sh <= 0 or ho_sh <= 0:
             verdict = "rejected"
         elif all(out.values()):
             verdict = "candidate" if fam != "BLS" else "research_positive"
@@ -707,5 +714,5 @@ def decide(sel: dict) -> dict:
             verdict = "inconclusive"
         out["verdict"] = verdict
     else:
-        out["verdict_dev"] = "rejected" if (dv.get("sharpe") or -9) <= 0 else "open"
+        out["verdict_dev"] = "rejected" if sh <= 0 else "open"
     return out

@@ -270,3 +270,26 @@ class PipelineTest(unittest.TestCase):
                                      and not f.endswith("__stress.csv")), D.N_TRIALS)
                 self.assertIn("summary.json", files)
                 self.assertIn("control_A_cash.csv", files)
+
+
+class DecideTest(unittest.TestCase):
+    def _sel(self, **kw):
+        base = {"family": "B", "dev": {"sharpe": 0.8, "bootstrap": {"sharpe_ci": [0.1, 1.4]}},
+                "random_dev": {"sharpe_p95": 0.5}, "ew_dev": {"sharpe": 0.6}, "stress_full": {"sharpe": 0.4},
+                "holdout": {"sharpe": 0.3, "ann_return": 0.02}}
+        base.update(kw)
+        return base
+
+    def test_verdicts(self):
+        self.assertEqual(PM.decide(self._sel())["verdict"], "candidate")
+        self.assertEqual(PM.decide(self._sel(family="BLS"))["verdict"], "research_positive")
+        self.assertEqual(PM.decide(self._sel(holdout={"sharpe": -0.1, "ann_return": -0.01}))["verdict"], "rejected")
+        self.assertEqual(PM.decide(self._sel(ew_dev={"sharpe": 0.9}))["verdict"], "inconclusive")
+        self.assertEqual(PM.decide(self._sel(family="A", ew_dev={"sharpe": 0.9}))["verdict"], "candidate")
+
+    def test_zero_is_not_replaced_by_default(self):
+        d = PM.decide(self._sel(random_dev={"sharpe_p95": 0.0}))
+        self.assertTrue(d["c2_beats_random_p95"])
+        d = PM.decide(self._sel(ew_dev={"sharpe": 0.0}))
+        self.assertTrue(d["c3_beats_ew"])
+        self.assertEqual(PM.decide(self._sel(dev={"sharpe": 0.0, "bootstrap": {}}))["verdict"], "rejected")
