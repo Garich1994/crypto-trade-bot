@@ -72,6 +72,21 @@ class DemoLimits:
     max_position_usd: float | None = OWNER_CAPS["max_position_usd"]     # номинал позиции в валюте счёта
     max_data_age_s: float = OWNER_CAPS["max_data_age_s"]                # котировка старше — исполнение запрещено
     min_rr: float = 1.5                 # утверждённый проектом минимальный R:R
+    max_trade_risk_usd: float | None = None   # абсолютный риск до стопа на сделку (Risk Engine v2)
+
+    @classmethod
+    def v2(cls) -> "DemoLimits":
+        """Лимиты исполнителя MT5 Demo при Risk Engine v2 (подтверждены владельцем 2026-12-09, только MT5 Demo).
+        Согласованы с brokers/mt5/risk_engine.OWNER_V2: потолки риска сделки по режимам, бюджет дня, маржа, плечо и
+        ёмкость проверяет и резервирует RiskBook отдела; здесь — вторая линия защиты на каждой заявке. Номинал
+        позиции размер не задаёт (max_position_usd нет). OWNER_CAPS (их использует и Alpaca) не меняются."""
+        from brokers.mt5.risk_engine import OWNER_V2
+        return cls(max_risk_pct=0.5, max_margin_use=0.20, min_margin_level=OWNER_V2["min_margin_level"],
+                   max_leverage=OWNER_V2["max_leverage"], max_open_positions=OWNER_V2["max_open_positions"],
+                   # дневной предел — утверждённая сумма в USD; процент от средств её не сужает
+                   daily_loss_pct=100.0, max_daily_loss_usd=OWNER_V2["daily_risk_budget_usd"], max_position_usd=None,
+                   max_data_age_s=OWNER_V2["max_data_age_s"], min_rr=OWNER_V2["min_rr"],
+                   max_trade_risk_usd=max(OWNER_V2["mode_caps"].values()))
 
     @classmethod
     def owner(cls, env=None, **kw) -> "DemoLimits":
@@ -264,6 +279,8 @@ class MT5DemoEngine:
             raise DemoBlocked("LEVERAGE", f"плечо после открытия {out['leverage_after']} > {L.max_leverage}")
         if L.max_position_usd is not None and notional_ccy > L.max_position_usd + 1e-9:
             raise DemoBlocked("POSITION_SIZE", f"номинал {notional_ccy:.2f} > лимита владельца {L.max_position_usd:.0f}")
+        if L.max_trade_risk_usd is not None and risk_ccy > L.max_trade_risk_usd + 1e-9:
+            raise DemoBlocked("RISK_PER_TRADE", f"убыток до стопа {risk_ccy:.2f} > ${L.max_trade_risk_usd:.0f} на сделку")
         if L.max_daily_loss_usd is not None and risk_ccy > L.max_daily_loss_usd + 1e-9:
             raise DemoBlocked("RISK_PER_TRADE", f"убыток до стопа {risk_ccy:.2f} > дневного лимита {L.max_daily_loss_usd:.0f}")
         budget = self.risk_budget(acc)

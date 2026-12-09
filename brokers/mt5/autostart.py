@@ -75,6 +75,23 @@ def remove(*, task: str = TASK, run=subprocess.run) -> dict:
     return {"ok": r.returncode == 0, "task": task, "stderr": (r.stderr or "")[-500:]}
 
 
+def restart_script(task: str = TASK) -> str:
+    """Перезапуск цикла отдела (новая версия кода): процессы mt5_demo_cycle.py завершаются, задание запускается
+    заново. Позиции остаются под SL/TP брокера; первый шаг нового процесса — сверка с брокером."""
+    return "\n".join([
+        f"Stop-ScheduledTask -TaskName {_ps_quote(task)} -ErrorAction SilentlyContinue",
+        "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*mt5_demo_cycle.py*' } | "
+        "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }",
+        "Start-Sleep -Seconds 3",
+        f"Start-ScheduledTask -TaskName {_ps_quote(task)}",
+    ])
+
+
+def restart(*, task: str = TASK, run=subprocess.run) -> dict:
+    r = _ps(restart_script(task), run)
+    return {"ok": r.returncode == 0, "task": task, "stderr": (r.stderr or "")[-500:]}
+
+
 def status(*, task: str = TASK, run=subprocess.run) -> dict:
     r = _ps(f"$x = Get-ScheduledTask -TaskName {_ps_quote(task)} -ErrorAction SilentlyContinue; "
             "if ($x) { $i = $x | Get-ScheduledTaskInfo; \"$($x.State)|$($i.LastRunTime)|$($i.LastTaskResult)\" }",

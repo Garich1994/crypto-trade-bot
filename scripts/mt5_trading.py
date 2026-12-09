@@ -17,6 +17,11 @@ stop                   — аварийная остановка: новые з�
 release-stop           — снять аварийную остановку (только владелец, с подтверждением).
 install-autostart / remove-autostart — задание Планировщика Windows: цикл после входа в Windows и при сбое.
 techtest-cleanup       — закрыть остатки технической проверки (после сбоя), сверка с брокером.
+activate-risk-v2       — включить Risk Engine v2 (подтверждён владельцем 2026-12-09, только MT5 Demo): бюджет риска
+                         дня $10 000, риск до стопа ≤ $25 (эксперимент) / ≤ $100 (подтверждённые), R:R ≥ 1:2.
+                         Нужна версия кода с v2 (сначала restart-desk); пробный расчёт без заявок; ввод ДА.
+deactivate-risk-v2     — вернуть прежние лимиты (v1) со следующего шага; позиции остаются под SL/TP.
+restart-desk           — перезапустить цикл отдела (после обновления кода); первый шаг — сверка с брокером.
 reset-account          — забыть разрешённый номер счёта и выключить исполнение.
 
 Пароль здесь не нужен и не запрашивается: терминал уже вошёл в счёт.
@@ -36,6 +41,7 @@ from brokers.mt5 import autostart as AU  # noqa: E402
 from brokers.mt5 import sync as SY  # noqa: E402
 from brokers.mt5 import techtest  # noqa: E402
 from brokers.mt5 import desk as D  # noqa: E402
+from brokers.mt5 import risk_activation as RA  # noqa: E402
 from execution.killswitch import KillSwitch  # noqa: E402
 from strategy_lab.registry import Registry  # noqa: E402
 
@@ -47,7 +53,7 @@ def paths(env) -> dict:
     return {"data": data, "ledger": data / "mt5_demo.db", "ks": data / "mt5_demo.killswitch.json",
             "status": data / "mt5_desk.json", "desk": PRIVATE / "mt5" / "trading_desk.db",
             "lab": Path(env.get("MT5_LAB_DB_PATH") or PRIVATE / "mt5" / "strategy_lab_mt5.db"),
-            "forward": PRIVATE / "mt5" / "forward.db"}
+            "forward": PRIVATE / "mt5" / "forward.db", "risk": PRIVATE / "mt5" / "risk_v2.db"}
 
 
 def show_candidates(cands) -> None:
@@ -75,7 +81,8 @@ def main() -> int:
             st.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser()
     ap.add_argument("cmd", choices=("status", "activate-experimental", "deactivate", "stop", "release-stop",
-                                    "install-autostart", "remove-autostart", "techtest-cleanup", "reset-account"))
+                                    "install-autostart", "remove-autostart", "techtest-cleanup", "reset-account",
+                                    "activate-risk-v2", "deactivate-risk-v2", "restart-desk"))
     ap.add_argument("--symbol", default="AUDUSD", choices=("AUDUSD", "NZDUSD", "USDJPY", "USDCHF", "USDCAD"),
                     help="символ технической проверки (номинал минимального лота ≤ $1000)")
     ap.add_argument("--no-autostart", action="store_true", help="не создавать задание автозапуска при включении")
@@ -101,10 +108,29 @@ def main() -> int:
             print(f"  {x['mode']}: {x['strategy']} {x['tf']} {', '.join(x['symbols'])} (с {x['granted_at']})")
         print("Гипотезы исследования MT5 по режимам:")
         show_candidates([c for c in D.candidates(reg, forward_stats=fwd) if c["status"] != "insufficient_is"])
+        print(f"Risk Engine: настройка {store.setting('risk_engine', 'v1')}")
         if P["status"].exists():
             last = json.loads(P["status"].read_text(encoding="utf-8"))
             print("Последний шаг отдела:", json.dumps(last.get("director"), ensure_ascii=False))
+            print(f"  исполнитель: {last.get('risk_engine', 'прежняя версия кода (без v2)')}; бюджет риска v2: "
+                  f"{json.dumps(last.get('risk_v2'), ensure_ascii=False) if last.get('risk_v2') else '—'}")
         return 0
+
+    if a.cmd == "deactivate-risk-v2":
+        if input("Вернуть прежние лимиты (Risk Engine v1)? Введите ДА: ").strip().upper() != "ДА":
+            print("Отменено.")
+            return 1
+        RA.deactivate(store)
+        print("Risk Engine v1 со следующего шага (≤ 1 мин). Открытые позиции остаются под своими SL/TP.")
+        return 0
+
+    if a.cmd == "restart-desk":
+        if input("Перезапустить цикл торгового отдела? Введите ДА: ").strip().upper() != "ДА":
+            print("Отменено.")
+            return 1
+        r = AU.restart()
+        print(f"Перезапуск: {'выполнен' if r['ok'] else 'НЕ выполнен: ' + r['stderr']}. Проверка через 2 минуты: status")
+        return 0 if r["ok"] else 6
 
     if a.cmd == "deactivate":
         A.deactivate(store)
@@ -149,6 +175,32 @@ def main() -> int:
         print(json.dumps(r, ensure_ascii=False))
         c.shutdown()
         return 0 if r["clean"] else 7
+
+    if a.cmd == "activate-risk-v2":
+        pre = RA.preflight(P["status"])
+        print("Предварительная проверка: " + ("OK, исполнитель поддерживает v2" if pre["ok"] else "НЕТ — " + pre["why"]))
+        if not pre["ok"]:
+            c.shutdown()
+            return 3
+        cfg = RA.RE.RiskConfig()
+        print(RISK_V2_TEXT.format(budget=cfg.daily_risk_budget_usd, exp=cfg.mode_caps["experimental"],
+                                  val=cfg.mode_caps["validated"], marg=100 * cfg.effective_margin_fraction))
+        print("Пробный расчёт по допущенным гипотезам (покупка на текущих котировках, заявки НЕ отправляются):")
+        desk = D.TradingDesk(c, None, reg, store)
+        for r in RA.dry_run(desk, store.admissions()):
+            what = (f"объём {r['volume']}, риск ${r['risk_usd']}, R:R {r['gross_rr']} (после издержек {r['net_rr']})"
+                    if "volume" in r else f"пропуск: {r.get('refused') or r.get('error')}"
+                    + (f" (минимальный лот ≈ ${r['minlot_risk_usd']})" if r.get("minlot_risk_usd") else ""))
+            print(f"  {r['strategy']} {r['tf']} {r['symbol']}: {what}")
+        c.shutdown()
+        word = input("Включить Risk Engine v2 для MT5 Demo? Введите ДА: ")
+        try:
+            RA.activate(store, typed_word=word, pre=pre)
+        except RA.RiskActivationRefused as e:
+            print(f"[x] Не включено: {e}")
+            return 4
+        print("Включено: Risk Engine v2 со следующего шага (≤ 1 мин). Откат: deactivate-risk-v2")
+        return 0
 
     if a.cmd == "stop":
         from brokers.mt5.demo_engine import DemoLimits, Ledger, MT5DemoEngine
@@ -209,6 +261,19 @@ WARNING = """
 дневной убыток $100, позиция ≤ $1000, не больше 3 позиций, котировка ≤ 60 с.
 Выключить в любой момент: deactivate (наблюдение) или stop (закрыть всё).
 ==========================================================================
+"""
+
+
+RISK_V2_TEXT = """
+=========================== RISK ENGINE v2 (MT5 Demo) ===========================
+Бюджет риска дня ${budget:,.0f}: убытки дня его уменьшают, прибыль не увеличивает.
+Риск до стопа на сделку: эксперимент ≤ ${exp:.0f}, подтверждённые стратегии ≤ ${val:.0f} — не номинал позиции.
+Если минимальный лот рискованнее — сделка пропускается (только виртуальное наблюдение).
+R:R ≥ 1:2; стоп у брокера обязателен; плечо ≤ 5; маржа ≤ {marg:.0f}% средств (уровень ≥ 500 %);
+риск ≤ $1 500 на валюту и ≤ $1 000 на группу коррелированных; ≤ 40 позиций и ≤ 20 заявок в минуту.
+Стоп не гарантирует точный убыток: при разрыве цены и проскальзывании он может быть больше.
+Только демо-счёт; Live, Testnet и реальные деньги запрещены. Alpaca и сервер не меняются.
+=================================================================================
 """
 
 
