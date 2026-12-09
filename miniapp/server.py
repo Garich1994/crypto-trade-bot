@@ -66,7 +66,11 @@ from agents.backtest_agent import BacktestError
 from agents.data_agent import DataAgentError, DataPolicyError
 from core import data_policy
 
-_INDEX = Path(__file__).resolve().parent / "index.html"
+_INDEX = Path(__file__).resolve().parent / "index.html"          # совместимый режим Telegram Mini App (/tg)
+#: единая платформа CryptoPilot AI (главный интерфейс владельца): оболочка, разделы, дизайн-система Phase 12 (3D-команда)
+_PLATFORM = Path(__file__).resolve().parent / "platform"
+_PLATFORM_TYPES = {".js": "application/javascript", ".css": "text/css", ".json": "application/json",
+                   ".svg": "image/svg+xml"}
 
 # Хост/порт берём из окружения (удобно для Docker).
 HOST = os.environ.get("MINIAPP_HOST", "0.0.0.0")
@@ -201,13 +205,32 @@ def _fail(exc: BaseException, where: str) -> web.Response:
     return internal_error(exc, where)
 
 
+_NO_CACHE = {"Cache-Control": "no-cache, no-store, must-revalidate", "Pragma": "no-cache", "Expires": "0"}
+
+
 async def index(request: web.Request) -> web.Response:
-    # no-cache: Telegram WebApp агрессивно кэширует страницу — отдаём всегда свежую.
-    return web.FileResponse(_INDEX, headers={
-        "Cache-Control": "no-cache, no-store, must-revalidate",
-        "Pragma": "no-cache",
-        "Expires": "0",
-    })
+    """Главная: единая платформа CryptoPilot AI. Открытие внутри Telegram страница сама переводит на /tg."""
+    return web.FileResponse(_PLATFORM / "index.html", headers=_NO_CACHE)
+
+
+async def tg_index(request: web.Request) -> web.Response:
+    # Совместимый режим Telegram Mini App. no-cache: Telegram WebApp агрессивно кэширует страницу.
+    return web.FileResponse(_INDEX, headers=_NO_CACHE)
+
+
+async def platform_file(request: web.Request) -> web.StreamResponse:
+    """Файлы платформы (/app/…): только существующие файлы внутри каталога и только известные типы."""
+    rel = request.match_info["path"]
+    try:
+        f = (_PLATFORM / rel).resolve(strict=True)
+        f.relative_to(_PLATFORM.resolve())
+    except (OSError, ValueError, RuntimeError):
+        raise web.HTTPNotFound() from None
+    ctype = _PLATFORM_TYPES.get(f.suffix)
+    if ctype is None or not f.is_file() or any(part.startswith(".") for part in Path(rel).parts):
+        raise web.HTTPNotFound()
+    # no-cache = браузер переспрашивает по ETag: после выпуска новой версии старые модули не остаются в кэше
+    return web.FileResponse(f, headers={"Content-Type": ctype + "; charset=utf-8", "Cache-Control": "no-cache"})
 
 
 async def api_config(request: web.Request) -> web.Response:
@@ -725,6 +748,8 @@ def create_app() -> web.Application:
                           client_max_size=64 * 1024)
     app["csp_widget"] = lambda: bool(BOT_USERNAME)  # eval для Login Widget — только если он включён
     app.router.add_get("/", index)
+    app.router.add_get("/tg", tg_index)
+    app.router.add_get("/app/{path:.+}", platform_file)
     app.router.add_get("/healthz", healthz)
     app.router.add_get("/api/config", api_config)
     app.router.add_get("/api/best", api_best)

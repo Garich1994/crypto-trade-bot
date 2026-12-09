@@ -1,0 +1,46 @@
+/* CryptoPilot Design System (Phase 12) — Institutional Finance / Swiss Quant Minimalism.
+   Graphite surfaces + ONE accent. Green / amber / red are reserved for STATUS only. No external fonts, no CDN: system stacks.
+   Shared by the platform shell (app.css) and the embedded 3D page (embed.css). */
+:root {
+  color-scheme: dark;
+  /* typography */
+  --font: "Inter", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+  --mono: "Cascadia Mono", "JetBrains Mono", "SF Mono", Consolas, "Liberation Mono", monospace;
+  --fs-1: 11px; --fs-2: 12px; --fs-3: 13px; --fs-4: 14px; --fs-5: 16px; --fs-6: 20px; --fs-7: 28px;
+  --lh: 1.45;
+  /* spacing / radius / motion */
+  --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px; --sp-5: 24px; --sp-6: 32px;
+  --r-1: 4px; --r-2: 6px; --r-3: 10px; --r-pill: 999px;
+  --ease: cubic-bezier(.2, .7, .2, 1); --t-fast: 150ms; --t-med: 200ms; --t-slow: 250ms;
+  /* surfaces (graphite), text, lines */
+  --bg: #0a0c0f; --s1: #101318; --s2: #151920; --s3: #1c212a; --s4: #232934;
+  --line: #232831; --line2: #323946;
+  --tx: #e8ebf0; --tx2: #a1abb8; --tx3: #6c7584;
+  /* single accent */
+  --ac: #78a2ff; --ac-bg: rgba(120, 162, 255, .12); --ac-ln: rgba(120, 162, 255, .42); --ac-ink: #0a0c0f;
+  /* status colours (never decoration) */
+  --ok: #43bd86; --ok-bg: rgba(67, 189, 134, .12); --ok-ln: rgba(67, 189, 134, .38);
+  --warn: #dfa83f; --warn-bg: rgba(223, 168, 63, .12); --warn-ln: rgba(223, 168, 63, .4);
+  --bad: #f06e75; --bad-bg: rgba(240, 110, 117, .12); --bad-ln: rgba(240, 110, 117, .42);
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, .4);
+  --shadow-2: 0 10px 30px rgba(0, 0, 0, .45), 0 2px 6px rgba(0, 0, 0, .3);
+  --shadow-3: 0 24px 70px rgba(0, 0, 0, .6);
+  --scrim: rgba(4, 6, 9, .62);
+  --focus: 0 0 0 2px var(--bg), 0 0 0 4px var(--ac);
+}
+[data-theme="light"] {
+  color-scheme: light;
+  --bg: #eef0f3; --s1: #ffffff; --s2: #f6f7f9; --s3: #eceef2; --s4: #e1e5ea;
+  --line: #dde1e7; --line2: #c6cdd6;
+  --tx: #12161c; --tx2: #475162; --tx3: #78828f;
+  --ac: #2f5fd0; --ac-bg: rgba(47, 95, 208, .09); --ac-ln: rgba(47, 95, 208, .38); --ac-ink: #ffffff;
+  --ok: #1b8657; --ok-bg: rgba(27, 134, 87, .09); --ok-ln: rgba(27, 134, 87, .34);
+  --warn: #a06d08; --warn-bg: rgba(160, 109, 8, .1); --warn-ln: rgba(160, 109, 8, .36);
+  --bad: #c3363e; --bad-bg: rgba(195, 54, 62, .08); --bad-ln: rgba(195, 54, 62, .34);
+  --shadow-1: 0 1px 2px rgba(20, 30, 50, .08);
+  --shadow-2: 0 10px 30px rgba(20, 30, 50, .14), 0 2px 6px rgba(20, 30, 50, .08);
+  --shadow-3: 0 24px 70px rgba(20, 30, 50, .22);
+  --scrim: rgba(20, 28, 40, .36);
+  --focus: 0 0 0 2px var(--bg), 0 0 0 4px var(--ac);
+}
+

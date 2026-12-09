@@ -365,7 +365,7 @@ function ownerBar(){ let b=document.getElementById('owner-bar');
   b=document.createElement('div'); b.id='owner-bar'; b.setAttribute('role','navigation'); b.setAttribute('aria-label','Корпорация владельца');
   b.style.cssText='display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 12px;padding:10px 12px;border-radius:10px;background:rgba(59,90,143,.18);border:1px solid rgba(79,116,179,.5);font-size:13px';
   const lk=(h,t)=>'<a href="'+h+'" style="padding:6px 10px;border-radius:8px;background:#26324a;color:#e6e8ee;text-decoration:none">'+t+'</a>';
-  b.innerHTML='<b style="margin-right:4px">Корпорация владельца:</b>'+lk('/owner/global','🌐 Глобальный центр')+lk('/owner/intel','📈 Крипто-центр')+lk('/owner/command','🧭 Command Center')+lk('/3d/','🏢 3D Headquarters');
+  b.innerHTML='<b style="margin-right:4px">Корпорация владельца:</b>'+lk('/#/command','◆ Платформа CryptoPilot AI')+lk('/owner/global','🌐 Глобальный центр')+lk('/owner/intel','📈 Крипто-центр')+lk('/owner/command','🧭 Command Center')+lk('/3d/','🏢 3D Headquarters');
   tb.after(b); }
 let CFG = {bot_username:'', version:'', market_display:false};  // показ данных — только если сервер разрешил (Source Policy)
 

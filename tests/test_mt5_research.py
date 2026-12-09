@@ -331,6 +331,19 @@ class ForwardAndSummary(unittest.TestCase):
         self.assertEqual(summary.counts_3d(s)["external_orders"], 0)
         self.assertEqual(summary.counts_3d(None), {"status": "not_connected"})
 
+    def test_summary_carries_trials_and_known_combos_without_registry_path(self):
+        from brokers.mt5.research import summary
+        rep = {"generated_at": "t", "methodology": "mt5-2", "registry": "C:\\private\\strategy_lab_mt5.db",
+               "trials": {"studies": 75, "total_trials_lower_bound": 976},
+               "skipped_known": [{"key": "momentum|1d", "prior": 1, "last": "rejected_in_sample", "extra": "x"}],
+               "results": []}
+        s = summary.build(rep)
+        self.assertEqual(s["methodology"], "mt5-2")
+        self.assertEqual(s["trials"]["total_trials_lower_bound"], 976)
+        self.assertEqual(s["skipped_known"], [{"key": "momentum|1d", "prior": 1, "last": "rejected_in_sample"}])
+        self.assertNotIn("strategy_lab_mt5.db", json.dumps(s, ensure_ascii=False))   # локальный путь реестра не уходит
+        self.assertIsNone(summary.build(None)["trials"])                                # нет отчёта — нет данных, не ноль
+
     def test_exec_test_refuses_without_fresh_owner_decision(self):
         import datetime as dt
         import importlib.util

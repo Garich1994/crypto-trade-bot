@@ -55,6 +55,10 @@ def build(report: dict | None, cycle: dict | None = None, forward: list[dict] | 
         "contract": CONTRACT, "generated_at": (report or {}).get("generated_at"),
         "source": (report or {}).get("source"), "code_hash": (report or {}).get("code_hash"),
         "scratch": (report or {}).get("scratch"),
+        # учёт всех испытаний (поправка на множественные проверки) и уже исследованные «семейство×ТФ» — без цен
+        "methodology": (report or {}).get("methodology"),
+        "trials": (report or {}).get("trials"),
+        "skipped_known": [{k: x.get(k) for k in ("key", "prior", "last")} for x in (report or {}).get("skipped_known") or []],
         "connection": connection or {"status": "unknown"},
         "studies": len(rows), "by_status": by, "confirmed": [r for r in rows if r["status"] == "confirmed_oos"],
         "results": rows, "journal": (report or {}).get("journal") or [],
