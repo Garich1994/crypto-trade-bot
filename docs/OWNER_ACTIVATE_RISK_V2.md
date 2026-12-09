@@ -51,6 +51,16 @@ C:\Users\apkar\cp-mt5-venv\Scripts\python.exe scripts\mt5_trading.py install-aut
 cd C:\Users\apkar\cp-desk
 C:\Users\apkar\cp-mt5-venv\Scripts\python.exe scripts\mt5_trading.py restart-desk
 ```
+**Сбой `restart-desk` в версии 41118b4 (2026-12-09).** Команда останавливала отдел, но не запускала его: окно
+PowerShell попадало под собственный фильтр процессов и завершало само себя до `Start-ScheduledTask`. Исправлено
+в следующей версии ветки (фильтр только по процессам python, проверка «задание выполняется»). Пока отдел работает
+на 41118b4, перезапускать вручную:
+```powershell
+Stop-ScheduledTask -TaskName 'CryptoPilot MT5 Desk'
+Get-CimInstance Win32_Process | Where-Object { $_.Name -in @('python.exe','pythonw.exe') -and $_.CommandLine -like '*mt5_demo_cycle.py*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+Start-ScheduledTask -TaskName 'CryptoPilot MT5 Desk'
+```
+
 Учтите при откате: прежние лимиты — 3 позиции и $100 убытка в день. Если позиций больше трёх, новые заявки не
 отправляются, пока лишние не закроются по своим SL/TP. Если убыток дня уже больше $100, прежние лимиты включат
 аварийную остановку (новых заявок нет, позиции остаются под SL/TP; снять — `release-stop`).

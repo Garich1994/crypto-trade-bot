@@ -298,6 +298,11 @@ class OwnerCommands(V2Base):
         s = AU.restart_script()
         self.assertIn("mt5_demo_cycle.py", s)
         self.assertIn("Start-ScheduledTask -TaskName 'CryptoPilot MT5 Desk'", s)
+        # PowerShell с этим скриптом не должен попасть под собственный фильтр (сбой 2026-12-09)
+        self.assertIn("$_.ProcessId -ne $PID", s)
+        self.assertIn("$_.Name -in @('python.exe','pythonw.exe')", s)
+        self.assertLess(s.index("Stop-Process"), s.index("Start-ScheduledTask"))
+        self.assertIn("-ne 'Running'", s)
         calls = []
         r = AU.restart(run=lambda *a, **k: calls.append(a) or type("R", (), {"returncode": 0, "stderr": ""})())
         self.assertTrue(r["ok"])

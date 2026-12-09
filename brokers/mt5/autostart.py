@@ -77,13 +77,22 @@ def remove(*, task: str = TASK, run=subprocess.run) -> dict:
 
 def restart_script(task: str = TASK) -> str:
     """Перезапуск цикла отдела (новая версия кода): процессы mt5_demo_cycle.py завершаются, задание запускается
-    заново. Позиции остаются под SL/TP брокера; первый шаг нового процесса — сверка с брокером."""
+    заново. Позиции остаются под SL/TP брокера; первый шаг нового процесса — сверка с брокером.
+
+    Отбор только процессов python/pythonw и не самого PowerShell: командная строка этого скрипта сама содержит
+    шаблон 'mt5_demo_cycle.py' — без фильтра по имени PowerShell завершал себя до Start-ScheduledTask
+    (сбой 2026-12-09: отдел остановлен, но не запущен). В конце — проверка, что задание снова выполняется."""
+    q = _ps_quote(task)
     return "\n".join([
-        f"Stop-ScheduledTask -TaskName {_ps_quote(task)} -ErrorAction SilentlyContinue",
-        "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*mt5_demo_cycle.py*' } | "
+        f"Stop-ScheduledTask -TaskName {q} -ErrorAction SilentlyContinue",
+        "Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and "
+        "$_.Name -in @('python.exe','pythonw.exe') -and $_.CommandLine -like '*mt5_demo_cycle.py*' } | "
         "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }",
         "Start-Sleep -Seconds 3",
-        f"Start-ScheduledTask -TaskName {_ps_quote(task)}",
+        f"Start-ScheduledTask -TaskName {q}",
+        "Start-Sleep -Seconds 5",
+        f"$st = (Get-ScheduledTask -TaskName {q}).State",
+        "if ($st -ne 'Running') { [Console]::Error.WriteLine(\"задание не выполняется: $st\"); exit 1 }",
     ])
 
 
