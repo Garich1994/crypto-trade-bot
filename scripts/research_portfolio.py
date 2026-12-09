@@ -535,6 +535,43 @@ def group_attribution(pan, r: dict, w: dict) -> dict:
     return out
 
 
+def alpaca_check(root: Path) -> int:
+    """Только чтение (без заявок): спецификации ETF пакета в Alpaca Paper, снимок котировок IEX (одна биржа, не
+    весь рынок США), список торгуемых крипто-пар. Ключи — существующим загрузчиком scripts/alpaca_probe.py, не
+    печатаются; номер счёта не запрашивается."""
+    import importlib.util
+
+    from brokers.alpaca.data import PAPER_BASE, AlpacaData
+    from brokers.alpaca.http import AlpacaHTTP, keys_from_env
+    spec = importlib.util.spec_from_file_location("alpaca_probe", ROOT / "scripts" / "alpaca_probe.py")
+    probe = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(probe)
+    base = Path.home() / "cp-private"           # Проводник Windows прячет расширение: принимается и alpaca.env.txt
+    env_file = base / "alpaca.env" if (base / "alpaca.env").exists() else base / "alpaca.env.txt"
+    key, secret = keys_from_env({**os.environ, **probe.read_env_file(env_file)})
+    h = AlpacaHTTP(key, secret)
+    snaps = AlpacaData(h).snapshots(D.ETF_ALL)
+    out = {"fetched_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "feed": "iex",
+           "note": "IEX — одна биржа, не консолидированный рынок США; один снимок, не средний спред", "etf": {}}
+    for s in D.ETF_ALL:
+        a = h.call("GET", f"{PAPER_BASE}/v2/assets/{s}")
+        q = (snaps.get(s) or {}).get("quote") or {}
+        bid, ask = q.get("bid"), q.get("ask")
+        spr = (ask - bid) / ((ask + bid) / 2) * 1e4 if bid and ask and ask > bid > 0 else None
+        out["etf"][s] = {k: a.get(k) for k in ("tradable", "fractionable", "shortable", "easy_to_borrow", "marginable")}
+        out["etf"][s]["iex_spread_bps"] = None if spr is None else round(spr, 2)
+    cr = h.call("GET", f"{PAPER_BASE}/v2/assets", params={"asset_class": "crypto", "status": "active"})
+    out["crypto_pairs"] = sorted(x["symbol"] for x in cr if x.get("tradable"))
+    (root / "alpaca").mkdir(parents=True, exist_ok=True)
+    (root / "alpaca" / "alpaca-etf-check.json").write_text(_json(out), encoding="utf-8")
+    sp = sorted(v["iex_spread_bps"] for v in out["etf"].values() if v["iex_spread_bps"] is not None)
+    print(_json({"etf": len(out["etf"]), "all_tradable_fractionable_shortable": all(
+        v["tradable"] and v["fractionable"] and v["shortable"] for v in out["etf"].values()),
+        "iex_spread_bps_median": sp[len(sp) // 2] if sp else None, "iex_spread_bps_max": sp[-1] if sp else None,
+        "crypto_pairs": len(out["crypto_pairs"])}))
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     g = ap.add_mutually_exclusive_group(required=True)
@@ -542,6 +579,7 @@ def main() -> int:
     g.add_argument("--dry-run", action="store_true")
     g.add_argument("--dev", action="store_true")
     g.add_argument("--final", action="store_true")
+    g.add_argument("--alpaca-check", action="store_true")
     ap.add_argument("--out", default="")
     ap.add_argument("--root", default="")
     a = ap.parse_args()
@@ -554,6 +592,8 @@ def main() -> int:
         print("[x] нужен --root")
         return 2
     root = Path(a.root)
+    if a.alpaca_check:
+        return alpaca_check(root)
     if a.dry_run:
         return dry_run(root)
     return run_dev(root) if a.dev else run_final(root)
