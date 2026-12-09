@@ -557,10 +557,18 @@ async def _startup(app: web.Application) -> None:
         loop.call_soon_threadsafe(_wake_all)
     app["corp_on_append"] = _on_append
     app["corp"].journal.listeners.append(_on_append)
+    from corp import autopilot, single_runner
+    if not (enabled_by_env() or autopilot.enabled()):
+        return
+    # один исполнитель расписания на папку данных: второй процесс на тех же данных расписание не запускает
+    lease = single_runner.acquire(app["corp"].data_dir)
+    app["corp_scheduler_lease"] = lease
+    if lease is None:
+        app["corp_service"].busy_elsewhere = True
+        return
     if enabled_by_env():                              # по умолчанию выключено
         app["corp_stop"] = asyncio.Event()
         app["corp_loop"] = asyncio.create_task(app["corp_service"].loop(app["corp_stop"]))
-    from corp import autopilot
     try:
         await autopilot.start(app)                    # только при CORP_OWNER_AUTOPILOT=1
     except Exception:  # noqa: BLE001 — сбой автопилота не должен мешать запуску сервера
@@ -570,6 +578,8 @@ async def _startup(app: web.Application) -> None:
 async def _cleanup(app: web.Application) -> None:
     from corp import autopilot
     await autopilot.stop(app)
+    if app.get("corp_scheduler_lease") is not None:
+        app["corp_scheduler_lease"].release()
     if app.get("corp_on_append") in app["corp"].journal.listeners:
         app["corp"].journal.listeners.remove(app["corp_on_append"])
     if app.get("corp_stop") is not None:

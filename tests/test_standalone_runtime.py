@@ -241,6 +241,17 @@ class StandaloneRuntimeTests(unittest.IsolatedAsyncioTestCase):
                 await bm.main()
         start_jobs.assert_not_called()
 
+    async def test_bot_main_and_image_follow_telegram_enabled(self):
+        # замечание аудита: bot.main раньше всегда запускал режим с Telegram; образ запускал bot.main
+        os.environ["TELEGRAM_ENABLED"] = "0"
+        import bot.main as bm
+        with mock.patch.object(runtime, "run_standalone", mock.AsyncMock()) as sa,                 mock.patch.object(runtime, "run_telegram", mock.AsyncMock()) as tg:
+            await bm.main()
+        sa.assert_awaited_once()
+        tg.assert_not_awaited()
+        root = Path(__file__).resolve().parent.parent
+        self.assertIn('CMD ["python", "-m", "core.runtime"]', (root / "Dockerfile").read_text(encoding="utf-8"))
+
     async def test_default_is_telegram(self):
         os.environ.pop("TELEGRAM_ENABLED", None)
         self.assertTrue(cfg.telegram_enabled())

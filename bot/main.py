@@ -32,7 +32,8 @@ async def _deliver_alert(bot, event: dict) -> None:
 
 
 async def main() -> None:
-    await runtime.run(telegram=True)
+    """Прежняя команда `python -m bot.main` = `python -m core.runtime`: режим задаёт TELEGRAM_ENABLED."""
+    await runtime.run()
 
 
 if __name__ == "__main__":

@@ -75,6 +75,11 @@ class CorpService:
 
     def status(self) -> dict:
         autopilot = sorted(self.functions)
+        if getattr(self, "busy_elsewhere", False):
+            return {"enabled": False, "autopilot_jobs": [], "jobs": self.rt.scheduler.state(),
+                    "note": "расписание выполняет другой процесс на тех же данных — здесь не запускается",
+                    "busy_elsewhere": True,
+                    "now": datetime.fromtimestamp(self.rt.clock(), tz=timezone.utc).isoformat()}
         if autopilot:
             note = "работает автопилот владельца (CORP_OWNER_AUTOPILOT=1): задания по расписанию в процессе сервера"
         elif enabled_by_env():

@@ -24,4 +24,6 @@ EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3   CMD python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8080/healthz',timeout=4).status==200 else 1)"
 
 # BOT_TOKEN и DOMAIN приходят из окружения (.env). Секретов в образе нет.
-CMD ["python", "-m", "bot.main"]
+# Единая точка запуска: TELEGRAM_ENABLED=1 (по умолчанию) — как прежде, с ботом; TELEGRAM_ENABLED=0 — без бота
+# и без BOT_TOKEN (веб-платформа, фоновые задачи, планировщик, уведомления во «входящие»).
+CMD ["python", "-m", "core.runtime"]
