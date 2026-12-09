@@ -36,6 +36,8 @@ def main() -> int:
     ap.add_argument("--tfs", default="5m,15m,30m,1h,4h,1d")
     ap.add_argument("--symbols", default=",".join(PR.UNIVERSE))
     ap.add_argument("--scratch", action="store_true")
+    ap.add_argument("--repeat", default="", help="семейство|таймфрейм=обоснование;… — повтор уже исследованного "
+                    "(база знаний: без обоснования ранее исследованное не повторяется)")
     ap.add_argument("--out", default=str(PRIVATE / "research"))
     a = ap.parse_args()
     reg_path = (Path(tempfile.mkdtemp()) / "scratch.db" if a.scratch
@@ -46,6 +48,8 @@ def main() -> int:
     journal = Journal()
     t0 = time.time()
     results = []
+    skipped: list[dict] = []
+    repeat = dict(x.split("=", 1) for x in a.repeat.split(";") if "=" in x)
     datasets = {}
     for tf in a.tfs.split(","):
         data = PR.Data(hist, tf, a.symbols.split(","), fx=fx)
@@ -60,6 +64,13 @@ def main() -> int:
             f = PR._family(fam)
             if not PR.tf_allowed(f, tf):
                 continue
+            key = f"{fam}|{tf}"
+            prior = reg.prior_studies(fam, tf, PR.SOURCE) if not a.scratch else []
+            if prior and key not in repeat:
+                skipped.append({"key": key, "prior": len(prior), "last": prior[-1].get("decision")})
+                continue
+            if key in repeat:
+                journal.add("market_research.quant_researcher", f"{key}: повтор с обоснованием — {repeat[key]}")
             r = PR.study(reg, data, fam, journal, allow_oos=not a.scratch)
             results.append(r)
             print(json.dumps({k: r.get(k) for k in ("family", "tf", "decision")} |
@@ -68,8 +79,11 @@ def main() -> int:
                               "wf_n": (r.get("walk_forward") or {}).get("trades"),
                               "oos": (r.get("oos") or {}).get("expectancy_r"),
                               "sec": round(time.time() - t0)}, ensure_ascii=False), flush=True)
+    if skipped:
+        journal.add("market_research.quant_researcher", f"база знаний: пропущено уже исследованных сочетаний "
+                    f"{len(skipped)} (повтор только с обоснованием --repeat)")
     results = PR.finalize(reg, results, journal)
-    rep = {"generated_at": PR._iso(time.time()), "source": PR.SOURCE, "methodology": PR.METHODOLOGY,
+    rep = {"skipped_known": skipped, "trials": reg.total_trials(),"generated_at": PR._iso(time.time()), "source": PR.SOURCE, "methodology": PR.METHODOLOGY,
            "code_hash": PR.code_hash(), "scratch": a.scratch, "registry": str(reg_path), "datasets": datasets,
            "agents_note": KIND_NOTE, "journal": journal.to_list(), "results": results,
            "summary": reg.summary(), "elapsed_s": round(time.time() - t0)}

@@ -251,6 +251,38 @@ class Protocol(unittest.TestCase):
             r2 = PR.study(reg, data, "trend_ema", Journal())             # другое семейство — не затронуто
             self.assertNotEqual(r2.get("decision"), "oos_reused")
 
+    def test_mt5_2_independence_overfit_and_global_block(self):
+        h = make_hist(n=4000)
+        with tempfile.TemporaryDirectory() as d:
+            reg = Registry(Path(d) / "lab.db")
+            data = PR.Data(h, "4h", ["EURUSD", "GBPUSD"], fx=FX({}))
+            reg.record_usage(source=PR.SOURCE, market=PR.MARKET, symbol="EURUSD", tf="1h", segment="oos",
+                             start_ms=data.oos_start * 1000, end_ms=(data.end + 1) * 1000,
+                             study_id="st_x", hypothesis_id="hy_other", note="trend_ema|1h")
+            r = PR.study(reg, data, "donchian_breakout", Journal())
+            self.assertEqual(r["oos_independence"]["class"], "shared_holdout")   # другое семейство/ТФ видело окно
+            self.assertEqual(r["oos_independence"]["prior_oos_tests_on_window"], 1)
+            ov = r["overfit"]
+            self.assertIn("cscv", ov)
+            self.assertEqual(ov["n_configs"], len(FAM.combos(FAM.FAMILIES["donchian_breakout"][0])))
+            self.assertIn("cpcv", ov)
+            st_ = reg.study(r["study_id"])
+            self.assertEqual(st_["methodology_version"], "mt5-2")
+            self.assertTrue(all(len(x["sha256"]) == 24 for x in st_["datasets"]))
+            self.assertIn("git_commit", st_["config"])
+        # глобальная поправка блокирует подтверждение
+        res = {"oos": {"trades": 200, "expectancy_r": 0.3, "profit_factor": 1.6}, "in_sample": {"expectancy_r": 0.3}}
+        flags = PR.skeptic(res, 0.001, 0.2)
+        self.assertIn(("not_significant_global", "block"), [(f["code"], f["severity"]) for f in flags])
+        self.assertNotIn("not_significant_global", [f["code"] for f in PR.skeptic(res, 0.001, 0.01)])
+
+    def test_dataset_hash_is_reproducible(self):
+        b = F.from_rows("EURUSD", "1h", walk(400, seed=3))
+        b2 = F.from_rows("EURUSD", "1h", walk(400, seed=3))
+        self.assertEqual(PR.data_sha(b), PR.data_sha(b2))
+        b2.c[10] += 1e-5
+        self.assertNotEqual(PR.data_sha(b), PR.data_sha(b2))
+
     def test_journal_rejects_unknown_role(self):
         with self.assertRaises(KeyError):
             Journal().add("trading.super_agent", "x")

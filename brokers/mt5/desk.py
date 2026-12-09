@@ -325,6 +325,11 @@ def candidates(registry, *, forward_stats=None, source: str = SOURCE) -> list[di
 
 # ============================================================================================ прозрачность
 VIEW_CONTRACT = "cp-mt5-desk/1"
+def _contour(role: str) -> str | None:
+    from brokers.mt5.research.contours import contour_of
+    return contour_of(role)
+
+
 ROLE_TITLES = {
     "market_research.market_scanner": "Market Scanner — закрытые бары и котировки по допущенным символам",
     "intelligence.regime_analyst": "Regime Analyst — режим рынка (направленный/боковой) по определению исследования",
@@ -367,7 +372,7 @@ def owner_view(store: DeskStore, status: dict | None = None, *, limit: int = 100
         "execution_setting": store.setting("execution", "off"), "mode": st.get("mode"),
         "mode_reason": st.get("mode_reason"), "last_step": st.get("ts_utc"), "stopped": st.get("stopped"),
         "kill_switch": {"engaged": bool((st.get("kill_switch") or {}).get("engaged"))},
-        "employees": [{"role": a, "title": ROLE_TITLES[a], "kind": "algorithm",
+        "employees": [{"role": a, "title": ROLE_TITLES[a], "kind": "algorithm", "contour": _contour(a),
                        **roles.get(a, {"decisions": 0, "by_outcome": {}, "last": None})} for a in CHAIN],
         "admissions": [{k: a[k] for k in ("hypothesis_id", "mode", "strategy", "version", "tf", "symbols",
                                           "granted_by", "granted_at")} for a in store.admissions()],
@@ -404,6 +409,7 @@ class TradingDesk:
         self.forward_stats = forward_stats
         self.status_path = Path(status_path) if status_path else None
         self.history_bars = history_bars
+        self._deferred: set[str] = set()
         self._bars: dict[tuple[str, str], F.Bars] = {}
 
     # ---- режим исполнения
@@ -432,14 +438,29 @@ class TradingDesk:
             self._bars[key] = F.from_rows(symbol, tf, rows)
         return self._bars[key]
 
-    def _universe(self, symbol: str, tf: str) -> F.Bars:
+    def ref_spread(self, symbol: str, tf: str, b: F.Bars) -> float:
+        """Обычный спред инструмента (пункты). Спред бара MT5 — минимальный за бар, у D1/H4 это минимум за
+        день/4 часа, поэтому опорой служит медиана ненулевых спредов последних 500 закрытых баров M15; для
+        внутридневных таймфреймов — медиана ненулевых спредов самого ряда."""
+        src = b.spread
+        if tf in ("4h", "1d"):
+            try:
+                src = self._load(symbol, "15m").spread
+            except Exception:                                    # опора недоступна — спред самого ряда
+                src = b.spread
+        nz = src[-500:][src[-500:] > 0]
+        return float(np.median(nz)) if len(nz) else 0.0
+
+    def _universe(self, symbol: str, tf: str, family: str | None = None, symbols=()) -> F.Bars:
+        """Ряд инструмента и нужные правилу соседи: коррелированный сосед или вся вселенная исследования."""
         b = self._load(symbol, tf)
         peer = FAM.CORR_PEERS.get(symbol)
         uni = {symbol: b}
-        if peer:
+        others = ([s for s in symbols if s != symbol] if family in FAM.NEEDS_UNIVERSE else ([peer] if peer else []))
+        for o in others:
             try:
-                uni[peer] = self._load(peer, tf)
-            except MT5Unavailable:
+                uni[o] = self._load(o, tf)
+            except (MT5Unavailable, ValueError):
                 pass
         b.cache["universe"] = uni
         return b
@@ -537,7 +558,7 @@ class TradingDesk:
                 base = dict(mode=h["mode"], hypothesis_id=h["hypothesis_id"], strategy=h["strategy"], tf=h["tf"],
                             symbol=sym)
                 try:
-                    b = self._universe(sym, h["tf"])
+                    b = self._universe(sym, h["tf"], h["strategy"], h["symbols"])
                 except (MT5Unavailable, ValueError) as e:
                     rep["errors"].append(f"{sym}: {e}")
                     S.error(cid, "scanner", str(e), sym)
@@ -556,8 +577,10 @@ class TradingDesk:
                 closed_at = int(b.t[t]) + TF_SECONDS[h["tf"]]
                 late = now - closed_at
                 if late > ENTRY_WINDOW_S.get(h["tf"], 900):
+                    why_late = (" — спред так и не вернулся к обычному" if did in self._deferred else "")
                     S.log(cid, "skeptic", "strategy_lab.skeptic", "refused", f"окно входа пропущено: прошло {late} с после "
-                          f"закрытия бара (в исследовании вход — открытие следующего бара)", code="ENTRY_LATE", **base)
+                          f"закрытия бара (в исследовании вход — открытие следующего бара){why_late}", code="ENTRY_LATE",
+                          **base)
                     rep["refused"].append({**base, "code": "ENTRY_LATE"})
                     continue
                 info = self.c.mt5.symbol_info(sym)
@@ -567,12 +590,18 @@ class TradingDesk:
                     continue
                 pt = float(_g(info, "point"))
                 spread_now = (float(_g(tick, "ask")) - float(_g(tick, "bid"))) / pt
-                med_spread = float(np.median(b.spread[-500:])) if len(b.spread) else 0.0
+                med_spread = self.ref_spread(sym, h["tf"], b)
                 if med_spread > 0 and spread_now > SPREAD_ANOMALY_X * med_spread:
-                    S.log(cid, "skeptic", "strategy_lab.skeptic", "refused", f"спред сейчас {spread_now:.0f} п. > "
-                          f"{SPREAD_ANOMALY_X}× медианы {med_spread:.0f} п. — издержки не те, что в исследовании",
-                          code="SPREAD_ANOMALY", **base)
-                    rep["refused"].append({**base, "code": "SPREAD_ANOMALY"})
+                    # Аудит данных (P0): открытие дневного/4-часового бара = ролловер сервера, спред в 10–25 раз
+                    # выше обычного. Отказ не окончательный: решение откладывается до нормализации спреда в пределах
+                    # окна входа; по истечении окна — ENTRY_LATE. Одна запись «отложено» на бар.
+                    if did not in self._deferred:
+                        self._deferred.add(did)
+                        S.log(cid, "skeptic", "strategy_lab.skeptic", "deferred", f"спред сейчас {spread_now:.0f} п. > "
+                              f"{SPREAD_ANOMALY_X}× обычного {med_spread:.1f} п. — вход отложен до нормализации спреда "
+                              f"(окно {ENTRY_WINDOW_S.get(h['tf'], 900)} с после закрытия бара)",
+                              code="SPREAD_ANOMALY", **{**base, "decision_id": None})
+                    rep["refused"].append({**base, "code": "SPREAD_ANOMALY", "final": False})
                     continue
                 atr = float(F.atr(b)[t])
                 price = float(_g(tick, "ask")) if side == "buy" else float(_g(tick, "bid"))

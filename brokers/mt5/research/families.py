@@ -17,6 +17,8 @@ import numpy as np
 from brokers.mt5.research import features as F
 from brokers.mt5.servertime import eu_summer, us_summer
 
+TF_SECONDS = {"1m": 60, "5m": 300, "15m": 900, "30m": 1800, "1h": 3600, "4h": 14400, "1d": 86400}
+
 VERSION = "mt5-1"
 
 
@@ -174,7 +176,7 @@ def session_orb(b, p):
     n = len(b)
     long = np.zeros(n, bool)
     short = np.zeros(n, bool)
-    tf_s = int(np.median(np.diff(b.t[-500:]))) if n > 500 else 3600
+    tf_s = TF_SECONDS.get(b.tf) or 3600                      # по имени таймфрейма (не по будущим барам ряда)
     day = b.t // 86400
     days = np.unique(day)
     opens = _session_open_utc(days * 86400, p["session"])
@@ -269,7 +271,68 @@ def correlation_divergence(b, p):
     return _mask(b, hi & _lt(z, -p["z_in"]), hi & _gt(z, p["z_in"]))
 
 
+def _month_start(b) -> np.ndarray:
+    """True на ПЕРВОМ баре нового календарного месяца (UTC) — известно на этом баре без следующих баров."""
+    import time as _t
+    m = np.array([_t.gmtime(int(x)).tm_mon for x in b.t])
+    return np.r_[False, m[1:] != m[:-1]]
+
+
+def tsmom(b, p):
+    """Time-series momentum (Moskowitz, Ooi, Pedersen 2012): раз в месяц — в сторону знака доходности
+    инструмента за `lb` баров. Экономика: медленное включение информации и хеджирующие потоки создают
+    продолжение трендов на горизонтах 1–12 месяцев во многих классах активов."""
+    r = F.roc(b, p["lb"])
+    ms = _month_start(b)
+    return _mask(b, ms & _gt(r, 0), ms & _lt(r, 0))
+
+
+def _universe_returns(b, lb: int) -> tuple[np.ndarray, np.ndarray] | None:
+    """Доходности за lb баров всех инструментов вселенной на ТЕХ ЖЕ барах (точное совпадение времени)."""
+    uni = b.cache.get("universe") or {}
+    if len(uni) < 3:
+        return None
+    cols = []
+    for s, x in sorted(uni.items()):
+        i = np.searchsorted(x.t, b.t, side="right") - 1
+        ok = (i >= 0) & (x.t[np.clip(i, 0, None)] == b.t)
+        rr = np.full(len(b), np.nan)
+        rx = F.roc(x, lb)
+        rr[ok] = rx[i[ok]]
+        cols.append(rr)
+    return np.vstack(cols), np.array(sorted(uni))
+
+
+def xsmom(b, p):
+    """Cross-sectional momentum (Jegadeesh, Titman 1993; Asness, Moskowitz, Pedersen 2013 — валюты и сырьё):
+    раз в месяц инструмент из верхней доли `q` вселенной по доходности за `lb` баров — лонг, из нижней — шорт.
+    Нужна вселенная ≥ 6 инструментов с котировкой на этом баре."""
+    ur = _universe_returns(b, p["lb"])
+    n = len(b)
+    if ur is None:
+        z = np.zeros(n, bool)
+        return _mask(b, z, z)
+    mat, names = ur
+    me = int(np.flatnonzero(names == b.symbol)[0]) if b.symbol in names else None
+    ms = _month_start(b)
+    long = np.zeros(n, bool)
+    short = np.zeros(n, bool)
+    if me is None:
+        return _mask(b, long, short)
+    for t in np.flatnonzero(ms):
+        col = mat[:, t]
+        ok = np.isfinite(col)
+        if ok.sum() < 6 or not ok[me]:
+            continue
+        rank = (col[ok] < col[me]).sum() / (ok.sum() - 1)          # доля инструментов ниже этого
+        long[t] = rank >= 1 - p["q"]
+        short[t] = rank <= p["q"]
+    return _mask(b, long, short)
+
+
 FAMILIES: dict[str, tuple[Family, object]] = {}
+#: семейства, которым для условия нужна вся вселенная инструментов (отдел загружает её целиком)
+NEEDS_UNIVERSE = {"xsmom"}
 
 
 def _reg(fam: Family, fn):
@@ -309,6 +372,11 @@ _reg(Family("scalping_m5", "Scalping", "откат RSI(3) по EMA(100) в ли�
             {"level": (10, 20), "hours": ("london", "overlap")}, tfs=("5m",)), scalping_m5)
 _reg(Family("correlation_divergence", "Correlation", "отставание от коррелированного соседа, сделка по отставшему",
             {"n": (5, 20), "z_in": (1.5, 2.0), "corr": (0.6,)}, tfs=("1h", "4h", "1d")), correlation_divergence)
+
+_reg(Family("tsmom", "Multi-Asset Time-Series Momentum", "раз в месяц по знаку доходности за lb баров",
+            {"lb": (63, 126, 252)}, tfs=("1d",)), tsmom)
+_reg(Family("xsmom", "Cross-Sectional Momentum", "раз в месяц: верхняя/нижняя доля вселенной по доходности",
+            {"lb": (63, 126, 252), "q": (0.3,)}, tfs=("1d",)), xsmom)
 
 #: статистический арбитраж / корреляции — пары с исполнимостью обеих ног (см. simulator.simulate_pair)
 PAIRS = {"pair_audnzd": ("AUDUSD", "NZDUSD"), "pair_xauxag": ("XAUUSD", "XAGUSD"), "pair_eurgbp": ("EURUSD", "GBPUSD")}

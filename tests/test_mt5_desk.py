@@ -294,6 +294,19 @@ class Execute(Base):
         self.assertEqual([r["code"] for r in rep["refused"]], ["SPREAD_ANOMALY"])
         self.assertEqual(self.f.sent, [])
 
+    def test_spread_anomaly_is_deferred_not_final(self):
+        """Ролловер: широкий спред откладывает вход; когда спред нормализовался в окне входа — исполнение."""
+        self.f.syms["USDJPY"]["ask"] = 150.010
+        self.side["USDJPY"] = "buy"
+        d = self.desk()
+        rep = d.step()
+        self.assertEqual(rep["refused"][0]["final"], False)
+        rep = d.step()                                                   # повтор: та же отсрочка, без новой записи
+        self.assertEqual(sum(1 for r in self.store.decisions(200) if r["outcome"] == "deferred"), 1)
+        self.f.syms["USDJPY"]["ask"] = self.f.syms["USDJPY"]["bid"] + 0.002   # спред вернулся к 2 п.
+        d.step()
+        self.assertEqual(len(self.f.sent), 1)
+
     def test_min_lot_above_owner_cap_refused(self):
         self.reg = Reg([hyp("h2", "s2")], {"s2": study(["EURUSD"])})     # 0.01 лота EURUSD ≈ 1080 USD > 1000
         self.store.revoke("h1", actor="owner")
