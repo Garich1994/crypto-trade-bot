@@ -73,7 +73,9 @@ EXPERIMENTAL = ("hy_c9a53c9f2f9d4e0e", "hy_6c6338eaa6374b86")   # volatility_bre
 
 def recheck(hist, hyp_ids=EXPERIMENTAL, record: bool = True) -> dict:
     """Те же параметры и тот же OOS-отрезок (без переоптимизации): исходная модель против входа по часовым
-    барам через 0/1/2 ч после открытия дня (ролловер). Запись в реестр — сегмент `recheck_rollover_h1`."""
+    барам через 0/1/2 ч после открытия дня (ролловер). Запись в реестр — сегмент `recheck_rollover_h1_deskwin`
+    (окно входа = окно отдела: 2 ч от закрытия бара с условием; прежний сегмент `recheck_rollover_h1` считался с
+    допуском 6 ч и входом после выходных и остаётся в реестре без изменений как история)."""
     from brokers.mt5.research import families as FAM
     from brokers.mt5.research import tca as T
     from brokers.mt5.research.costs import STRESS
@@ -92,7 +94,7 @@ def recheck(hist, hyp_ids=EXPERIMENTAL, record: bool = True) -> dict:
         sig_p = {k: v for k, v in p.items() if k not in ("stop_atr", "rr")}
         base = PR.run(d1, h["strategy"], p, t0=oos0, t1=oos1)
         row = {"strategy": h["strategy"], "params": p, "oos": [PR._iso(oos0), PR._iso(oos1)],
-               "original_model": PR._brief(PR._summ(base))}
+               "original_model": PR._brief(PR._summ(base)), "entry_window_s": T.ENTRY_WINDOW_D1_S}
         for delay in (0, 3600, 7200):
             for scen_name, scen in (("base", None), ("stress", STRESS)):
                 tr = []
@@ -110,8 +112,8 @@ def recheck(hist, hyp_ids=EXPERIMENTAL, record: bool = True) -> dict:
         out["hypotheses"][hid] = row
         if record:
             try:
-                reg.record_run(hid, "recheck_rollover_h1", 19, h1.dataset_meta(),
-                               {k: v for k, v in row.items() if k.startswith(("h1_", "original"))},
+                reg.record_run(hid, "recheck_rollover_h1_deskwin", 19, h1.dataset_meta(),
+                               {k: v for k, v in row.items() if k.startswith(("h1_", "original", "entry_window"))},
                                PR._sha(row))
             except Exception as e:                         # повтор — прогон уже записан (неизменяем)
                 row["registry_note"] = str(e)[:120]
