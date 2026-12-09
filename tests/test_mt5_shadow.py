@@ -331,5 +331,17 @@ class DataQuality(unittest.TestCase):
         self.assertEqual(bad, 0)
 
 
+class Watchdog(unittest.TestCase):
+    def test_stalled_pass_exits(self):
+        import threading
+        from unittest import mock
+        hit = threading.Event()
+        with mock.patch.object(CYCLE.os, "_exit", side_effect=lambda code: hit.set()):
+            CYCLE.watchdog(0.05)
+            self.assertTrue(hit.wait(2.0))
+        t = CYCLE.watchdog(0.05)
+        t.cancel()
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -13,7 +13,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -26,6 +28,18 @@ from brokers.mt5.shadow.store import ShadowStore  # noqa: E402
 
 PRIVATE = Path.home() / "cp-private" / "mt5"
 MAX_SPAN_DAYS = 180
+
+
+def watchdog(seconds: float):
+    """Проход дольше `seconds` (терминал занят чужой загрузкой истории и т. п.) — аварийный выход процесса, чтобы
+    запланированные проходы не копились. Незавершённая транзакция SQLite откатывается при следующем открытии."""
+    def bail():
+        print(f"shadow: проход дольше {seconds:.0f} с — аварийный выход (терминал занят?)", flush=True)
+        os._exit(3)
+    t = threading.Timer(seconds, bail)
+    t.daemon = True
+    t.start()
+    return t
 
 
 def connect(module=None, **kw):
@@ -118,6 +132,7 @@ def main(argv=None, *, module=None, store_path=None, clock=time.time, sleep=time
     ap.add_argument("--registry", default=str(PRIVATE / "strategy_lab_mt5.db"))
     ap.add_argument("--history", default=str(PRIVATE / "history.db"))
     ap.add_argument("--pause", type=float, default=0.25, help="пауза между обращениями к терминалу, с")
+    ap.add_argument("--max-seconds", type=float, default=600, help="предел одного прохода, с (0 — без предела)")
     a = ap.parse_args(argv)
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
@@ -140,16 +155,23 @@ def main(argv=None, *, module=None, store_path=None, clock=time.time, sleep=time
     feed = ReadOnlyFeed(client, pause_s=a.pause, sleep=sleep)
     if sym_specs is None:                      # тестовый терминал: спецификации из него же
         sym_specs = {s: client.spec(client._select(s)) for s in E.SYMBOLS if module.symbol_info(s) is not None}
+    guard = module is None and a.max_seconds > 0          # тестовый терминал — без аварийного выхода
     try:
         if a.replay:
+            wd = watchdog(a.max_seconds) if guard else None
             print(json.dumps(cycle(store, feed, specs, sym_specs, contour="replay", now_s=int(clock()), days=a.days),
                              ensure_ascii=False))
+            if wd:
+                wd.cancel()
             return 0
         n = 1 if a.once else a.loop
         k = 0
         while True:
+            wd = watchdog(a.max_seconds) if guard else None
             print(json.dumps(cycle(store, feed, specs, sym_specs, contour="shadow", now_s=int(clock())),
                              ensure_ascii=False), flush=True)
+            if wd:
+                wd.cancel()
             k += 1
             if n and k >= n:
                 return 0
