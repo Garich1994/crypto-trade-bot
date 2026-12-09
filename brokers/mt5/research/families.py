@@ -544,3 +544,11 @@ for _fn, _base in ((htf_w1_volatility_breakout, "volatility_breakout"), (htf_w1_
                    (htf_w1_donchian_breakout, "donchian_breakout"), (htf_w1_market_structure, "market_structure"),
                    (htf_w1_liquidity_sweep, "liquidity_sweep")):
     _reg_htf(_fn, _base, "1w", ("4h",))
+
+
+# ============================================================================================== intraday cost
+# Пакет 2026-12-09 (ветка trading/research-intraday): новые семейства с структурным стопом / стопом H4 на недорогих
+# инструментах и варианты сопровождения — `brokers/mt5/research/intraday.py` (прежние функции не меняются).
+from brokers.mt5.research import intraday as _intraday  # noqa: E402
+
+_intraday.register()
