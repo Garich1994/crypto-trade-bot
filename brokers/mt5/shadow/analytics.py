@@ -1,10 +1,12 @@
-"""Аналитика виртуальных результатов — строго по одному контуру за раз (replay и shadow не смешиваются).
+"""Аналитика виртуальных результатов — строго по одному контуру и одной версии модели за раз (replay и shadow,
+p2-shadow-1 и p2-shadow-2 не смешиваются).
 
 * срезы: таймфрейм × вариант; семейство × вариант; инструмент (для опорного варианта fixed_rr2);
 * деньги: net R и net USD при риске $25 на сделку (потолок эксперимента Risk Engine v2);
 * варианты одной сделки (R:R, сопровождение) НЕ независимы: эффективное число наблюдений — число кластеров
-  «семейство, условие, инструмент, бар условия», интервал ожидания по средним кластеров; сравнение вариантов —
-  парное по кластерам, где оба варианта открыли сделку.
+  «семейство, условие, инструмент, бар условия» (`effective_n`) и, строже, число пар «инструмент, сутки входа»
+  (`effective_n_symbol_day`: условия разных семейств по одному инструменту в один день тоже зависимы); интервал
+  ожидания — по средним кластеров; сравнение вариантов — парное по кластерам, где оба варианта открыли сделку.
 """
 from __future__ import annotations
 
@@ -18,7 +20,10 @@ from strategy_lab import stats as st
 RISK_USD = 25.0
 REF_VARIANT = "fixed_rr2"
 PAIRS = (("fixed_rr2", "fixed_rr3"), ("fixed_rr2", "be1r_rr2"), ("fixed_rr3", "be1r_rr3"),
-         ("fixed_rr3", "ladder_rr3"), ("fixed_rr3", "atr_trail"))
+         ("fixed_rr3", "ladder_rr3"), ("fixed_rr3", "atr_trail"), ("fixed_rr2", "fixed_rr1"),
+         ("fixed_rr2", "time_exit"), ("atr_trail", "reversal"), ("fixed_rr3", "reversal"),
+         ("atr_trail", "vol_regime"))
+TF_ORDER = ("15m", "30m", "1h", "4h", "1d")
 
 
 def _nboot(n: int) -> int:
@@ -37,7 +42,9 @@ def block(trades: list[dict], *, ci: bool = True, seed: int = 19) -> dict:
     mae = [t["mae_r"] for t in trades if t.get("mae_r") is not None]
     cost = [t["cost_r"] for t in trades if t.get("cost_r") is not None]
     pf = s["profit_factor"]
-    return {"trades": len(rs), "wins": int((rs > 0).sum()), "losses": int((rs <= 0).sum()),
+    n_cl = len({t.get("cluster") for t in trades})
+    return {"trades": len(rs), "effective_n": n_cl, "sample_effective": st.sample_flag(n_cl),
+            "wins": int((rs > 0).sum()), "losses": int((rs <= 0).sum()),
             "win_rate": _round(s["win_rate"]), "net_r": round(float(rs.sum()), 3),
             "net_usd_at_25": round(float(rs.sum()) * RISK_USD, 2), "profit_factor": _round(pf, 3),
             "expectancy_r": _round(s["expectancy_r"]),
@@ -54,7 +61,9 @@ def effective(trades: list[dict]) -> dict:
         cl[t["cluster"]].append(t["r"])
     means = np.array([np.mean(v) for v in cl.values()], float)
     s = st.summarize(means, n_boot=_nboot(len(means)) if len(means) >= 2 else 0)
-    return {"trades": len(trades), "effective_n": len(cl), "sample": st.sample_flag(len(cl)),
+    sym_day = {(t["symbol"], int(t["entry_t"]) // 86400) for t in trades}
+    return {"trades": len(trades), "effective_n": len(cl), "effective_n_symbol_day": len(sym_day),
+            "sample": st.sample_flag(len(cl)),
             "variants_per_cluster": round(len(trades) / len(cl), 2) if cl else None,
             "cluster_expectancy_r": _round(s["expectancy_r"]),
             "cluster_ci": [round(x, 4) for x in s["ci_expectancy"]] if s.get("ci_expectancy") else None}
@@ -77,21 +86,29 @@ def paired(trades: list[dict], a: str, b: str) -> dict:
             "ci_diff": [round(x, 4) for x in s["ci_expectancy"]] if s.get("ci_expectancy") else None}
 
 
-def report(trades: list[dict], contour: str) -> dict:
+def report(trades: list[dict], contour: str, *, version: str | None = None) -> dict:
+    """Отчёт по одному контуру и одной версии модели. version=None — в сделках должна быть ровно одна версия
+    (или ни одной пометки версии — старые вызовы без журнала)."""
     if contour not in CONTOURS:
         raise ValueError(contour)
     bad = {t["contour"] for t in trades} - {contour}
     if bad:
         raise ValueError(f"смешение контуров запрещено: {sorted(bad)}")
+    if version is not None:
+        trades = [t for t in trades if t.get("version") == version]
+    vers = {t.get("version") for t in trades if t.get("version") is not None}
+    if len(vers) > 1:
+        raise ValueError(f"смешение версий модели запрещено: {sorted(vers)} — укажите version")
+    version = version or (next(iter(vers)) if vers else None)
     trades = sorted([t for t in trades if t.get("status") == "closed" and t.get("r") is not None],
                     key=lambda t: (t["entry_t"], t["symbol"]))
-    out = {"contour": contour, "closed_trades": len(trades), "effective": effective(trades), "by_tf": {},
+    out = {"contour": contour, "version": version, "closed_trades": len(trades), "effective": effective(trades),
+           "by_tf": {},
            "note": "строки вариантов одной сделки коррелированы; независимость — по effective_n и парным сравнениям"}
     by_tf = defaultdict(list)
     for t in trades:
         by_tf[t["tf"]].append(t)
-    for tf in sorted(by_tf, key=lambda x: ("15m", "30m", "1h", "4h", "1d").index(x) if x in
-                     ("15m", "30m", "1h", "4h", "1d") else 9):
+    for tf in sorted(by_tf, key=lambda x: TF_ORDER.index(x) if x in TF_ORDER else 9):
         ts = by_tf[tf]
         var, fam, sym = defaultdict(list), defaultdict(lambda: defaultdict(list)), defaultdict(list)
         for t in ts:

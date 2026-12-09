@@ -81,7 +81,8 @@ class SourceSafety(unittest.TestCase):
 
     def test_forbidden_words_absent(self):
         words = ("поку" + "пай", "прода" + "вай", "вхо" + "ди", "сиг" + "нал")   # собраны из частей: файл чист
-        files = SHADOW_FILES + [ROOT / "tests" / "test_mt5_shadow.py", ROOT / "docs" / "SHADOW_TRADING_P2.md"]
+        files = SHADOW_FILES + [ROOT / "tests" / "test_mt5_shadow.py", ROOT / "tests" / "test_mt5_shadow_v2.py",
+                                ROOT / "docs" / "SHADOW_TRADING_P2.md"]
         for p in files:
             if p.exists():
                 low = p.read_text(encoding="utf-8").lower()
@@ -155,7 +156,7 @@ class CostModel(unittest.TestCase):
                              stop_slip_spreads=E.STOP_SLIP_SPREADS)
         t = tr[0]
         sp = 10 * 1e-5
-        self.assertAlmostEqual(t["entry_px"], 1.10 + sp + c.slip)           # лонг по ask + проскальзывание
+        self.assertAlmostEqual(t["entry_px"], 1.10 + sp + c.slip_arr[301])  # лонг по ask + проскальзывание бара
         self.assertEqual(t["reason"], "stop")
         self.assertAlmostEqual(t["exit_px"], t["stop"] - sp)                 # стоп хуже на 1 спред бара
         self.assertEqual(t["commission_usd"], 7.0)
@@ -238,7 +239,8 @@ class CycleOnFakeTerminal(unittest.TestCase):
         n1 = len(st.trades("replay", status=None))
         self.assertGreater(n1, 0)
         self.assertEqual(_run(term, self.db, "--replay", "--days", "20", "--tf", "1h", "4h"), 0)
-        self.assertEqual(len(st.trades("replay", status=None)), n1)          # пересчёт, не дубли
+        self.assertEqual(len(st.trades("replay", status=None)), n1)          # продолжение, не дубли и не стирание
+        self.assertEqual(st.corrections(), [])
         # shadow: первый проход регистрирует варианты — условий после регистрации ещё нет
         self.assertEqual(_run(term, self.db, "--once", "--tf", "1h", "4h"), 0)
         self.assertEqual(st.trades("shadow", status=None), [])
@@ -259,7 +261,11 @@ class CycleOnFakeTerminal(unittest.TestCase):
         self.assertGreaterEqual(len(st.trades("shadow")), len([t for t in sh if t["status"] == "closed"]))
         self.assertEqual(term.sent, [])
         self.assertEqual(term.checks, 0)
+        self.assertEqual(st.corrections(), [])                 # сверка с пересчётом с начала: расхождений нет
+        for t in st.trades("shadow", status=None):
+            self.assertIsNotNone(t["created_at"])
         self.assertEqual(_run(term, self.db, "--report"), 0)
+        self.assertEqual(_run(term, self.db, "--report", "--version", "all"), 0)
 
     def test_not_demo_refused(self):
         term = Terminal(mode=2)
@@ -301,11 +307,14 @@ class Analytics(unittest.TestCase):
         sp = E.specs()
         self.assertEqual({s["tf"] for s in sp}, set(E.TFS))
         self.assertEqual({s["policy"] for s in sp},
-                         {"fixed_rr2", "fixed_rr3", "be1r_rr2", "be1r_rr3", "ladder_rr3", "atr_trail"})
+                         {"fixed_rr2", "fixed_rr3", "be1r_rr2", "be1r_rr3", "ladder_rr3", "atr_trail", "fixed_rr1",
+                          "time_exit", "reversal", "vol_regime"})
         fams = {s["family"] for s in sp}
         self.assertTrue({"trend_ema", "tsmom", "xsmom", "session_orb", "correlation_divergence"} <= fams)
         self.assertNotIn("1w", {s["tf"] for s in sp})
-        self.assertTrue(all(s["params"]["rr"] in (2.0, 3.0) and not math.isnan(s["params"]["stop_atr"]) for s in sp))
+        self.assertTrue(all(s["params"]["rr"] in (0.0, 1.0, 2.0, 3.0) and not math.isnan(s["params"]["stop_atr"])
+                            for s in sp))
+        self.assertTrue(all(s["version"] == E.VERSION == "p2-shadow-2" for s in sp))
 
 
 
