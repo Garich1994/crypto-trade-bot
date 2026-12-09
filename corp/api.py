@@ -304,6 +304,11 @@ async def api_research(request: web.Request) -> web.Response:
         raise ApiError(400, "Подтверждение владельца поддерживается только для: " + ", ".join(APPROVAL_KINDS) + ".",
                        "bad_request")
     idem = (request.headers.get("X-Idempotency-Key") or "")[:64] or None
+    # кнопка владельца: то же задание уже выполняется — второе не создаём (двойной клик, повторный запуск)
+    busy = await asyncio.to_thread(rt.orch.running_of, kind, uid)
+    if busy:
+        audit("corp.research", actor_id=uid, channel="web", target=busy, result="duplicate", ip=client_ip(request))
+        return json_resp({"ok": True, "workflow_id": busy, "duplicate": True, "reason": "already_running"})
     try:
         sub = await asyncio.to_thread(lambda: rt.start(kind, owner_user_id=uid, idempotency_key=idem,
                                                        require_owner_approval=want_gate))

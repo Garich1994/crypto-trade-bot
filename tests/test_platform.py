@@ -79,6 +79,9 @@ class PlatformStatic(unittest.TestCase):
             self.assertIn(f'"{label}"', st)
         for sec in ("command", "desk"):
             self.assertIn("contourState", (PLATFORM / "js" / "sections" / f"{sec}.js").read_text(encoding="utf-8"))
+        # MT5 «работает» только при живом цикле (свежий статус / выгрузка из работающего цикла), не по последнему режиму
+        self.assertIn("live && d.mode", st)
+        self.assertIn("цикл не запущен", st)
 
     def test_job_buttons_come_from_server_and_mt5_stop_is_not_faked(self):
         ctl = (PLATFORM / "js" / "sections" / "control.js").read_text(encoding="utf-8")
@@ -91,6 +94,16 @@ class PlatformStatic(unittest.TestCase):
         self.assertEqual([x for x in posts if re.search(r"kill|stop", x)], ["/api/owner/killswitch"])
         self.assertFalse(any("mt5" in x for x in posts))
         self.assertIn("Торговый отдел MT5 этой кнопкой не останавливается", risk)
+
+    def test_windows_paths_keep_backslashes(self):
+        # «C:\Users» в обычной строке JS превращается в «C:Users» — команды для PowerShell должны быть в String.raw
+        bs = chr(92)
+        for f in (PLATFORM / "js").rglob("*.js"):
+            for line in f.read_text(encoding="utf-8").splitlines():
+                for q in ('"', "'"):
+                    self.assertNotIn(q + "C:" + bs, line, f"{f.name}: путь Windows в обычной строке")
+        risk = (PLATFORM / "js" / "sections" / "risk.js").read_text(encoding="utf-8")
+        self.assertIn("String.raw`C:" + bs + "Users", risk)
 
     def test_telegram_inside_goes_to_compat_mode(self):
         boot = (PLATFORM / "js" / "boot.js").read_text(encoding="utf-8")

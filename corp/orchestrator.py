@@ -188,6 +188,13 @@ class Orchestrator:
         return int(self.clock() * 1000)
 
     # ------------------------------------------------------------------ подача workflow
+    def running_of(self, kind: str, owner_user_id: int | None) -> str | None:
+        """Выполняющийся workflow этого вида у этого владельца (для защиты кнопки запуска от повтора)."""
+        with self._tx() as con:
+            r = con.execute("SELECT workflow_id FROM workflows WHERE kind=? AND status='running' AND "
+                            "owner_user_id IS ? ORDER BY created_ms LIMIT 1", (kind, owner_user_id)).fetchone()
+        return r[0] if r else None
+
     def submit(self, kind: str, tasks: list[TaskSpec], *, owner_user_id: int | None, params: dict | None = None,
                idempotency_key: str | None = None, deadline_s: float | None = None,
                correlation_id: str | None = None) -> dict:

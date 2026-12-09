@@ -37,14 +37,17 @@ export function contourState(c, ctx = {}) {
     const stale = m.age_s != null && m.age_s > MT5_STALE_S;
     const d = m.desk || {};
     const age = m.age_s != null ? " · сводка " + ageSec(m.age_s) + " назад" : "";
+    const live = ["connected", "connected_demo"].includes(m.connection);
     const conn = stale ? mk("stale", "данные устарели" + age)
-      : ["connected", "connected_demo"].includes(m.connection) ? mk("connected", "подключён" + age)
+      : live ? mk("connected", "подключён" + age)
         : m.connection && m.connection !== "unknown" ? chip(m.connection) : vac("нет сведений о подключении");
     let work;
     if (d.kill_switch_engaged || d.stopped) work = mk("stopped");
     else if (stale) work = mk("stale");
-    else if (d.mode && d.mode !== "not_running") work = mk("working");
-    else work = vac("не запущен");
+    // «работает» — только если цикл на ПК сейчас жив (сводку выгрузил работающий цикл или его статус свежий);
+    // последний записанный режим сам по себе не значит, что отдел работает
+    else if (live && d.mode && d.mode !== "not_running") work = mk("working");
+    else work = vac("цикл не запущен", d.mode ? `торговый цикл на ПК сейчас не работает; последний шаг — режим ${d.mode}` : "торговый цикл на ПК не запускался");
     const exec = d.execution_setting === "on" ? mk("exec_on") : vac("исполнение не разрешено");
     return { conn, work, exec };
   }
