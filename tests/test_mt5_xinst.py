@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import calendar
+import hashlib
+import inspect
 import json
 import tempfile
 import unittest
@@ -48,12 +50,24 @@ def cad_fx(rate=1.40):
     return FX({"USDCAD": (np.array([ts(1999, 1, 1)]), np.array([rate]))})
 
 
+def rule_hash_eol(fam: str, eol: bytes) -> str:
+    """desk.rule_hash с заданными концами строк файлов (он побайтовый: рабочая копия Windows — CRLF, CI на Linux —
+    LF; inspect.getsource от концов строк не зависит)."""
+    h = hashlib.sha256(inspect.getsource(FAM.FAMILIES[fam][1]).encode())
+    for f in ("features.py", "simulator.py", "costs.py"):
+        b = (Path(F.__file__).parent / f).read_bytes().replace(b"\r\n", b"\n")
+        h.update(b.replace(b"\n", eol))
+    return h.hexdigest()[:16]
+
+
 class Pinned(unittest.TestCase):
     def test_admitted_params_and_rule_hash_are_pinned(self):
         self.assertEqual(X.ADMITTED["volatility_breakout"]["params"], {"k": 2.0, "rr": 2.5, "stop_atr": 1.5})
         self.assertEqual(X.ADMITTED["supply_demand"]["params"], {"k": 2.0, "life": 60, "rr": 2.5, "stop_atr": 2.5})
         for fam, a in X.ADMITTED.items():
-            self.assertEqual(DESK.rule_hash(fam)[:16], a["rule_hash"], fam)
+            # зафиксированы значения рабочей копии отдела (Windows, CRLF); на LF-копии тот же код даёт другой хеш
+            self.assertEqual(rule_hash_eol(fam, b"\r\n"), a["rule_hash"], fam)
+            self.assertIn(DESK.rule_hash(fam)[:16], (rule_hash_eol(fam, b"\r\n"), rule_hash_eol(fam, b"\n")), fam)
             grid = FAM.combos(FAM.FAMILIES[fam][0])
             self.assertIn(a["params"], grid)                     # одна точка исходной сетки, новых значений нет
 
