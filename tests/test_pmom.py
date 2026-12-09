@@ -293,3 +293,38 @@ class DecideTest(unittest.TestCase):
         d = PM.decide(self._sel(ew_dev={"sharpe": 0.0}))
         self.assertTrue(d["c3_beats_ew"])
         self.assertEqual(PM.decide(self._sel(dev={"sharpe": 0.0, "bootstrap": {}}))["verdict"], "rejected")
+
+
+class DownloadResumeTest(unittest.TestCase):
+    """Продолжение прерванной загрузки: те же пары из selection.json, уже загруженные пропускаются,
+    тикер не ASCII кодируется в URL (раньше загрузка падала с UnicodeEncodeError)."""
+
+    def test_resume_skips_done_and_encodes_symbol(self):
+        import json
+        import tempfile
+        from unittest import mock
+        spec = importlib.util.spec_from_file_location(
+            "research_portfolio_dl", Path(__file__).resolve().parent.parent / "scripts" / "research_portfolio.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        calls = []
+
+        def fake_get(url):
+            calls.append(url)
+            url.encode("ascii")                                  # как http.client: URL только ASCII
+            return 200, json.dumps([[0, "1", "1", "1", "2", "0", 86_399_999, "10", 1, "0", "0", "0"]]).encode()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            (out / "selection.json").write_text(json.dumps({"keep": ["AUSDT", "币安人生USDT"]}, ensure_ascii=False),
+                                                encoding="utf-8")
+            (out / "manifest.json").write_text(json.dumps([{"file": "crypto/AUSDT-p0.json", "symbol": "AUSDT",
+                                                            "status": 200}]), encoding="utf-8")
+            with mock.patch.object(mod, "_get", fake_get), mock.patch.object(mod, "PAUSE_S", 0):
+                self.assertEqual(mod.download_crypto(out, resume=True), 0)
+            self.assertEqual(len(calls), 1)
+            self.assertIn("symbol=%E5%B8%81", calls[0])
+            man = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual([m["symbol"] for m in man], ["AUSDT", "币安人生USDT"])
+            self.assertTrue((out / man[1]["file"]).exists())
+            self.assertEqual(mod.download_crypto(out), 2)       # без resume непустой каталог не принимается

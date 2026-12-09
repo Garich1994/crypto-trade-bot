@@ -27,6 +27,7 @@ import json
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -79,12 +80,20 @@ def select_symbols(exinfo: dict) -> tuple[list[str], dict[str, str]]:
     return sorted(keep), excluded
 
 
-def download_crypto(out: Path) -> int:
-    if out.exists() and any(out.iterdir()):
-        print(f"[x] каталог {out} не пуст — нужен новый пустой каталог")
-        return 2
-    out.mkdir(parents=True, exist_ok=True)
-    manifest: list[dict] = []
+def download_crypto(out: Path, *, resume: bool = False) -> int:
+    """resume: продолжить прерванную загрузку в том же каталоге — тот же снимок exchangeInfo и тот же отбор
+    (selection.json), пары из manifest.json не загружаются повторно."""
+    if resume:
+        if not (out / "manifest.json").exists() or not (out / "selection.json").exists():
+            print(f"[x] в {out} нет manifest.json/selection.json — продолжать нечего")
+            return 2
+        manifest: list[dict] = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+    else:
+        if out.exists() and any(out.iterdir()):
+            print(f"[x] каталог {out} не пуст — нужен новый пустой каталог")
+            return 2
+        out.mkdir(parents=True, exist_ok=True)
+        manifest = []
 
     def save(rel: str, url: str, status: int, body: bytes, symbol: str | None = None):
         p = out / rel
@@ -102,22 +111,31 @@ def download_crypto(out: Path) -> int:
             return st, body
         return st, body
 
-    url = f"{BASE_URL}/exchangeInfo?permissions=SPOT"
-    st, body = get_retry(url)
-    save("exchangeInfo.json", url, st, body)
-    if st != 200:
-        print(f"[x] exchangeInfo: HTTP {st}")
-        return 3
-    keep, excluded = select_symbols(json.loads(body.decode("utf-8")))
-    (out / "selection.json").write_text(json.dumps({"keep": keep, "excluded": excluded,
-                                                    "definition_sha": D.definition_sha()}, ensure_ascii=False,
-                                                   indent=1), encoding="utf-8")
-    print(f"пар к USDT: {len(keep)} к загрузке, исключено {len(excluded)}", flush=True)
-    time.sleep(PAUSE_S)
+    if resume:
+        keep = json.loads((out / "selection.json").read_text(encoding="utf-8"))["keep"]
+        done = {m["symbol"] for m in manifest if m.get("symbol")}
+        print(f"продолжение: {len(done)} пар уже в manifest.json, осталось {len(keep) - len(done)}", flush=True)
+    else:
+        url = f"{BASE_URL}/exchangeInfo?permissions=SPOT"
+        st, body = get_retry(url)
+        save("exchangeInfo.json", url, st, body)
+        if st != 200:
+            print(f"[x] exchangeInfo: HTTP {st}")
+            return 3
+        keep, excluded = select_symbols(json.loads(body.decode("utf-8")))
+        (out / "selection.json").write_text(json.dumps({"keep": keep, "excluded": excluded,
+                                                        "definition_sha": D.definition_sha()}, ensure_ascii=False,
+                                                       indent=1), encoding="utf-8")
+        print(f"пар к USDT: {len(keep)} к загрузке, исключено {len(excluded)}", flush=True)
+        done = set()
+        time.sleep(PAUSE_S)
     for n, s in enumerate(keep):
+        if s in done:
+            continue
         start, page = 0, 0
-        while True:
-            url = f"{BASE_URL}/klines?symbol={s}&interval=1d&startTime={int(start)}&limit=1000"
+        while True:                     # тикер может быть не ASCII (например, иероглифы) — кодируется в URL
+            q = urllib.parse.urlencode({"symbol": s, "interval": "1d", "startTime": int(start), "limit": 1000})
+            url = f"{BASE_URL}/klines?{q}"
             st, body = get_retry(url)
             save(f"crypto/{_safe(s)}-p{page}.json", url, st, body, symbol=s)
             time.sleep(PAUSE_S)
@@ -580,6 +598,7 @@ def main() -> int:
     g.add_argument("--dev", action="store_true")
     g.add_argument("--final", action="store_true")
     g.add_argument("--alpaca-check", action="store_true")
+    ap.add_argument("--resume", action="store_true", help="с --download-crypto: продолжить прерванную загрузку")
     ap.add_argument("--out", default="")
     ap.add_argument("--root", default="")
     a = ap.parse_args()
@@ -587,7 +606,7 @@ def main() -> int:
         if not a.out:
             print("[x] нужен --out (новый пустой каталог)")
             return 2
-        return download_crypto(Path(a.out))
+        return download_crypto(Path(a.out), resume=a.resume)
     if not a.root:
         print("[x] нужен --root")
         return 2
