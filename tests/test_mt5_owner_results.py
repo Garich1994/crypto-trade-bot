@@ -334,5 +334,77 @@ class Export(unittest.TestCase):
         self.assertEqual(SY._latest_report(self.f.priv)["generated_at"], "new")
 
 
+class ShadowVersions(unittest.TestCase):
+    """Shadow по версиям модели: текущая — по умолчанию, прежняя — «устаревшая модель, ограниченная достоверность».
+    Оба состояния журнала: с таблицей model_versions и без неё."""
+
+    def fill(self, path: Path) -> None:
+        old = ShadowStore(path, clock=lambda: DAY + 100)
+        new = ShadowStore(path, clock=lambda: DAY + 5000)
+        for store, ver, rs in ((old, "p2-shadow-1", (2.0, 2.0, -1.0)), (new, "p2-shadow-2", (-1.0, 1.5))):
+            v = store.register({"family": "trend_ema", "tf": "1h", "policy": "fixed_rr2", "params": {"rr": 2},
+                                "version": ver}, "shadow", DAY)
+            store.upsert(v, [{"symbol": "EURUSD", "signal_t": DAY + i * 3600, "entry_t": DAY + i * 3600,
+                              "exit_t": DAY + i * 3600 + 60, "status": "closed", "r": r, "cluster": f"{ver}{i}",
+                              "side": 1, "entry_px": 1.0812} for i, r in enumerate(rs)])
+        rid = new.start_run("shadow")
+        new.finish_run(rid, json.dumps({"closed_trades_this_pass": 2}))
+
+    def test_without_model_versions_table_newest_registration_is_current(self):
+        with tempfile.TemporaryDirectory() as t:
+            p = Path(t) / "shadow.db"
+            self.fill(p)
+            out = R.shadow_view(p, now=DAY + 6000)
+        self.assertEqual(out["current_version"], "p2-shadow-2")
+        self.assertFalse(out["model_versions_table"])
+        cur, old = out["versions"]
+        self.assertEqual((cur["version"], cur["current"], cur["label"]), ("p2-shadow-2", True, R.CURRENT_MODEL_LABEL))
+        self.assertEqual((old["version"], old["current"], old["label"], old["reliability"]),
+                         ("p2-shadow-1", False, "устаревшая модель, ограниченная достоверность", "limited"))
+        self.assertIn("заглядывание вперёд", old["limitations"])
+        self.assertEqual(out["totals"]["closed_trades"], 2, "прежние поля — текущая версия, версии не смешиваются")
+        self.assertEqual((old["totals"]["closed_trades"], old["totals"]["net_r"]), (3, 3.0))
+        self.assertEqual((cur["max_drawdown_r"], cur["net_usd_at_25"]), (1.0, 12.5))
+        self.assertEqual(cur["by_family"][0]["family"], "trend_ema")
+        self.assertNotIn("top", old, "у прежней версии — только итоги (размер сводки)")
+        self.assertEqual(len(cur["top"]), 1)
+        self.assertFalse(out["stale"])
+        self.assertNotIn("1.0812", json.dumps(out))
+
+    def test_model_versions_table_sets_current_and_limitations(self):
+        with tempfile.TemporaryDirectory() as t:
+            p = Path(t) / "shadow.db"
+            self.fill(p)
+            con = sqlite3.connect(p)
+            con.execute("CREATE TABLE model_versions (version TEXT PRIMARY KEY, is_current INTEGER, limitations TEXT)")
+            con.execute("INSERT INTO model_versions VALUES ('p2-shadow-1', 1, 'текст ограничений из журнала')")
+            con.execute("INSERT INTO model_versions VALUES ('p2-shadow-2', 0, NULL)")
+            con.commit()
+            con.close()
+            out = R.shadow_view(p, now=DAY + 6000)
+        self.assertTrue(out["model_versions_table"])
+        self.assertEqual(out["current_version"], "p2-shadow-1", "флаг таблицы важнее времени регистрации")
+        self.assertEqual(out["versions"][0]["limitations"], "текст ограничений из журнала")
+        self.assertEqual(out["versions"][1]["label"], "устаревшая модель, ограниченная достоверность")
+
+    def test_stale_and_risk_constant(self):
+        with tempfile.TemporaryDirectory() as t:
+            p = Path(t) / "shadow.db"
+            self.fill(p)
+            self.assertTrue(R.shadow_view(p, now=DAY + 6000 + 2 * 3600)["stale"])
+        from brokers.mt5.shadow import analytics
+        self.assertEqual(R.SHADOW_RISK_USD, analytics.RISK_USD)
+
+
+class DemoDrawdown(unittest.TestCase):
+    def test_drawdown_from_closed_sequence(self):
+        seq = [{"closed_at": "2026-12-01", "result_usd": 50.0}, {"closed_at": "2026-12-02", "result_usd": -30.0},
+               {"closed_at": "2026-12-03", "result_usd": -40.0}, {"closed_at": "2026-12-04", "result_usd": 100.0}]
+        d = R._drawdown(seq, 10_000.0)
+        self.assertEqual(d["max_drawdown_usd"], 70.0)
+        self.assertEqual(d["max_drawdown_pct"], round(70 / 10_050 * 100, 4))
+        self.assertEqual(R._drawdown([], 10_000.0), {"max_drawdown_usd": None, "max_drawdown_pct": None})
+
+
 if __name__ == "__main__":
     unittest.main()

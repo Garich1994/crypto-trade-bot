@@ -29,9 +29,10 @@ def _scrub(x):
 
 def build(report: dict | None, cycle: dict | None = None, forward: list[dict] | None = None,
           connection: dict | None = None, desk: dict | None = None, shadow: dict | None = None,
-          agents_activity: dict | None = None) -> dict:
-    """Контуры не смешиваются: исследование (results, trials …), внешняя демо-торговля (desk, desk.trades) и
-    Shadow Trading (shadow — виртуальные позиции). Новые разделы только добавлены: прежний сервер их не читает."""
+          agents_activity: dict | None = None, alpaca: dict | None = None) -> dict:
+    """Контуры не смешиваются: исследование (results, trials … — исторические тесты), внешняя демо-торговля MT5
+    (desk, desk.trades), MT5 Shadow (shadow — виртуальные позиции), Alpaca Paper и Alpaca Shadow (alpaca.paper,
+    alpaca.shadow). Новые разделы только добавлены: прежний сервер их не читает."""
     res = (report or {}).get("results") or []
     rows = []
     for r in res:
@@ -74,6 +75,7 @@ def build(report: dict | None, cycle: dict | None = None, forward: list[dict] | 
         "desk": desk or {"status": "not_running"},
         "shadow": shadow or {"status": "not_connected"},
         "agents_activity": agents_activity or {"status": "not_connected"},
+        "alpaca": alpaca or {"status": "not_connected"},
         "agents_note": (report or {}).get("agents_note"),
         "note": "Исследование на исторических котировках демо-сервера MetaQuotes; не прогноз и не рекомендация. "
                 "Внешних демо-ордеров нет; реальная торговля заблокирована.",
