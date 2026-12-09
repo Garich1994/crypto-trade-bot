@@ -254,6 +254,31 @@ class Orchestration(unittest.TestCase):
         self.assertEqual(o.result(sub["workflow_id"], "a"), {"ok": 2})
         self.assertEqual(o.execute(claimed), "stale")                  # поздний результат первой попытки не принят
 
+    def test_expired_lease_reclaimed_without_restart_recover(self):
+        # исполнитель прерван (перезапуск/зависание) после захвата; recover() при старте аренду ещё не видел —
+        # обычный шаг оркестратора подбирает задачу после истечения аренды и запаса, workflow не висит вечно
+        o = self.make({"a": lambda c: {"ok": c.attempt}})
+        sub = o.submit("t", [TaskSpec("a", "operations.a", timeout_s=60)], owner_user_id=1)
+        claimed = o.claim()
+        self.assertIsNotNone(claimed)
+        self.clock.advance(60 + 10)                                    # аренда истекла, запас ещё нет
+        self.assertEqual(o.run_until_idle(), 0)
+        self.clock.advance(30)
+        self.assertEqual(o.run_until_idle(), 1)
+        self.assertEqual(o.result(sub["workflow_id"], "a"), {"ok": 2})
+        self.assertEqual(o.workflow(sub["workflow_id"])["status"], "succeeded")
+        self.assertEqual(o.execute(claimed), "stale")
+
+    def test_orphans_of_previous_process_reclaimed_at_start(self):
+        o = self.make({"a": lambda c: {"ok": c.attempt}})
+        sub = o.submit("t", [TaskSpec("a", "operations.a", timeout_s=600)], owner_user_id=1)
+        self.assertIsNotNone(o.claim())                                # прежний процесс захватил и был остановлен
+        self.clock.advance(5)                                          # быстрый перезапуск: аренда ещё действует
+        self.assertEqual(o.recover()["requeued"], 0)                   # без признака старта — не трогаем
+        self.assertEqual(o.recover(orphaned_before_ms=o._ms())["requeued"], 1)
+        o.run_until_idle()
+        self.assertEqual(o.workflow(sub["workflow_id"])["status"], "succeeded")
+
     def test_cancel_and_approval_gate(self):
         o = self.make({"a": lambda c: {}, "b": lambda c: {"approved": True}})
         wf = o.submit("t", [TaskSpec("a", "operations.a"), TaskSpec("b", "operations.b", deps=("a",),
