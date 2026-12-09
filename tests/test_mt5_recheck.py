@@ -115,6 +115,20 @@ class Causality(unittest.TestCase):
             np.testing.assert_array_equal(sh[:k], sh2)
 
 
+class Cleaning(unittest.TestCase):
+    def test_broken_spread_and_price_removed_causally(self):
+        def row(i, lo=1500.0, sp=300):
+            return {"open_time_ms": 1000 * (T0 + 3600 * i), "open": 1530.0, "high": 1540.0, "low": lo,
+                    "close": 1535.0, "spread_points": sp}
+        rows = [row(0), row(1, lo=0.001), row(2), row(3, sp=1791602332), row(4)]
+        keep, drop = RC.clean(rows, 0.01)
+        self.assertEqual([r["open_time_ms"] for r in drop], [rows[1]["open_time_ms"], rows[3]["open_time_ms"]])
+        self.assertEqual(len(keep), 3)
+        # будущие бары не влияют на решение по прошлым
+        keep2, _ = RC.clean(rows[:3], 0.01)
+        self.assertEqual(keep[:2], keep2)
+
+
 class Entry(unittest.TestCase):
     def _sym(self, h1: RC.H1, sig_t0: int = T0 - 86400) -> RC.Sym:
         b = F.Bars("EURUSD", "1d", np.array([sig_t0], np.int64), *(np.ones(1),) * 4, np.zeros(1))

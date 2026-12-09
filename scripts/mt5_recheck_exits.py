@@ -154,6 +154,56 @@ def signal_quality(syms: dict, cond: dict, branch: str | None, ents: dict) -> di
     return out
 
 
+def decompose(syms: dict, hist) -> dict:
+    """Описательное разложение (к критериям не относится): чистое R = «без издержек» − издержки, в модели допуска (mt5-1)
+    и в исправленной; опора спреда по инструментам (модель допуска: медиана всего ряда D1, исправленная: медиана
+    причинной опоры H1 на входах); доля комиссии и свопа в R."""
+    from brokers.mt5.research.costs import CostScenario, SymbolCosts
+    zero = CostScenario("zero", spread_mult=0.0, slip_frac=0.0, commission_per_lot=0.0, swap_mult=0.0)
+    data = PR.Data(hist, "1d", PR.UNIVERSE)
+    out = {}
+    for name, cond in RC.CONDITIONS.items():
+        if not cond["admitted"]:
+            continue
+        p = {**cond["params"], "stop_atr": cond["stop_atr"], "rr": cond["rr"]}
+        res = {}
+        for seg in ("is", "oos"):
+            a, z = RC.SPLITS["1d"][seg]
+            orig_net = PR._r(PR.run_single(data, cond["family"], p, t0=a, t1=z))
+            orig_zero = PR._r(PR.run_single(data, cond["family"], p, t0=a, t1=z, scenario=zero))
+            net, gross0, comm, swap, spr = [], [], [], [], []
+            for sname, sym in syms.items():
+                ents = RC.entries(sym, cond)[0]
+                for t0_, t1_ in ((RC.run(sym, cond, "rr2.5", cm=1.0, ents=ents), RC.run(sym, cond, "rr2.5", cm=0.0,
+                                                                                           ents=ents)),):
+                    for x in t0_:
+                        if RC.in_seg(x["entry_t"], (a, z)):
+                            net.append(x["r"])
+                            comm.append(x["comm_usd"] / x["risk_usd"])
+                            swap.append(x["swap_usd"] / x["risk_usd"])
+                            spr.append(float(x["entry_spread_pts"]) * sym.pt * sym.cs
+                                       * float(sym.costs.usd(1.0, x["entry_t"])) / x["risk_usd"])
+                    gross0 += [x["r"] for x in t1_ if RC.in_seg(x["entry_t"], (a, z))]
+            res[seg] = {"registered_model": {"net": round(float(np.mean(orig_net)), 4),
+                                             "no_costs": round(float(np.mean(orig_zero)), 4), "trades": len(orig_net)},
+                        "corrected_model": {"net": round(float(np.mean(net)), 4),
+                                            "no_costs": round(float(np.mean(gross0)), 4), "trades": len(net),
+                                            "entry_spread_r": round(float(np.mean(spr)), 4),
+                                            "commission_r": round(float(np.mean(comm)), 4),
+                                            "swap_r": round(float(np.mean(swap)), 4)}}
+        out[name] = res
+    floors = {}
+    for sname, sym in syms.items():
+        d1 = np.array([r.get("spread_points") or 0 for r in hist.bars(sname, "1d")], float)
+        orig = SymbolCosts(sym.spec, d1).med_spread
+        a, z = RC.SPLITS["1d"]["oos"]
+        m = (sym.h1.t >= a) & (sym.h1.t < z)
+        floors[sname] = {"registered_floor_pts_all_history_d1": orig,
+                         "causal_ref_pts_oos_median_h1": round(float(np.nanmedian(sym.h1.ref[m])), 1)}
+    out["spread_floors"] = floors
+    return out
+
+
 def task2(syms_by_tf: dict) -> dict:
     out = {}
     for name, cond, branch, cls in sets():
@@ -228,6 +278,7 @@ def main() -> int:
                                         if sym.dropped.get("4h")}}
     if a.only in (None, "task1"):
         report["task1"] = task1(syms_by_tf["1d"], hist)
+        report["task1_decomposition"] = decompose(syms_by_tf["1d"], hist)
     if a.only in (None, "task2"):
         report["task2"] = task2(syms_by_tf)
     report["runtime_s"] = round(time.time() - t_start, 1)

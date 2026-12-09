@@ -65,6 +65,8 @@ VOL_CALM = 0.5
 DAY = 86400
 #: длиннее выходных с праздниками — значит, баров H1 за этот период в хранилище нет
 MAX_GAP_S = 4 * DAY
+#: спред бара больше этой доли предыдущего закрытия физически невозможен (битое значение брокера)
+BROKEN_SPREAD_FRAC = 0.5
 
 #: разбиение — как в исследованиях реестра (study.split); `pre` — до разработки, реестром НЕ использовался
 SPLITS = {
@@ -181,8 +183,23 @@ class Sym:
         return float(self.spec["trade_contract_size"])
 
 
+def clean(rows: list[dict], point: float) -> tuple[list[dict], list[dict]]:
+    """Физически невозможные бары удаляются причинно: цена (`htf2_families.clean_rows`) и спред больше половины
+    предыдущего закрытия (пример — XPTUSD H1 2026-10-27 01:00Z: спред 1 791 602 332 пункта у «замёрзшего» бара)."""
+    rows, drop = H2.clean_rows(rows)
+    keep, prev_c = [], None
+    for r in rows:
+        if prev_c is not None and float(r.get("spread_points") or 0) * point > BROKEN_SPREAD_FRAC * prev_c:
+            drop.append(r)
+            continue
+        keep.append(r)
+        prev_c = float(r["close"])
+    return keep, sorted(drop, key=lambda r: r["open_time_ms"])
+
+
 def load_h1(hist, symbol: str) -> tuple[H1 | None, list[int]]:
-    rows, drop = H2.clean_rows(hist.bars(symbol, "1h"))
+    spec = hist.spec(symbol) or {}
+    rows, drop = clean(hist.bars(symbol, "1h"), float(spec.get("point") or 0.0))
     if len(rows) < REF_WINDOW:
         return None, [int(r["open_time_ms"]) for r in drop]
     return H1.from_rows(rows), [int(r["open_time_ms"]) for r in drop]
@@ -193,7 +210,7 @@ def load_symbol(hist, symbol: str, tf: str, fx: FX, h1: tuple | None = None) -> 
     spec = hist.spec(symbol)
     if spec is None:
         return None
-    sig_rows, d1 = H2.clean_rows(hist.bars(symbol, tf))
+    sig_rows, d1 = clean(hist.bars(symbol, tf), float(spec["point"]))
     hb, dh = h1 if h1 is not None else load_h1(hist, symbol)
     if len(sig_rows) < F.WARMUP + 50 or hb is None:
         return None
@@ -488,7 +505,8 @@ def summary(trades: list[dict], seg: tuple | None = None) -> dict:
     t0, t1 = (seg or (None, None))
     return {"trades": n, "clusters": len({t["cluster"] for t in trades}), "mean_r": round(float(r.mean()), 4),
             "ci95": [round(x, 4) for x in (block_ci(ts, r, t0=t0, t1=t1) or [])] or None,
-            "median_r": round(float(np.median(r)), 4), "sum_r": round(float(r.sum()), 2), "pf": pf(r),
+            "median_r": round(float(np.median(r)), 4), "min_r": round(float(r.min()), 3),
+            "max_r": round(float(r.max()), 3), "sum_r": round(float(r.sum()), 2), "pf": pf(r),
             "max_dd_r": round(max_dd(trades), 2), "gross_mean_r": round(float(np.mean([t["gross_r"] for t in trades])), 4),
             "open_at_end": sum(1 for t in trades if t["reason"] == "end"),
             "executable_25": {"trades": len(ex), "mean_r": round(float(np.mean([t["r"] for t in ex])), 4) if ex else None},
