@@ -26,8 +26,13 @@ function deskBlock(m) {
   if (!d || d.status === "not_running" || !d.contract)
     return [card("Торговый отдел MT5", empty("Торговый отдел ещё не запускался на ПК с терминалом MT5 (или сводка не выгружена на сервер)."))];
   const perf = d.performance || {};
+  const pct = (v) => (v == null ? "—" : (v >= 0 ? "+" : "") + Number(v).toFixed(3) + " %");
   const pm = (k) => { const p = perf[k] || {}; return kpi("Сделки · " + MODE_RU[k], p.trades != null ? String(p.trades) : "нет данных",
-    `результат ${usd(p.net_usd)} · ожидание ${r3(p.expectancy_r)} R` + (k === "experimental" ? " · не доказанная прибыльность" : "")); };
+    `результат ${usd(p.net_usd)}` + (p.wins != null ? ` · прибыльных ${p.wins} / убыточных ${p.losses}` : "")
+    + (p.win_rate != null ? ` · Win Rate ${(100 * p.win_rate).toFixed(0)} %` : "")
+    + (p.profit_factor != null ? ` · PF ${Number(p.profit_factor).toFixed(2)}` : "")
+    + ` · ожидание ${r3(p.expectancy_r)} R` + (p.return_pct !== undefined ? ` · доходность ${pct(p.return_pct)}` : "")
+    + (k === "experimental" ? " · не доказанная прибыльность" : "")); };
   return [
     kpis(kpi("Режим отдела", d.mode ? MODE_RU[d.mode] || d.mode : "—", d.mode_reason || ""),
       kpi("Исполнение (решение владельца)", d.execution_setting === "on" ? "разрешено" : d.execution_setting ? "не разрешено" : "нет данных", "включается только командой владельца на ПК", d.execution_setting === "on" ? "ok" : ""),

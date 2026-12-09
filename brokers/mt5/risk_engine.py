@@ -23,6 +23,7 @@ from __future__ import annotations
 import math
 import sqlite3
 import time
+from contextlib import closing
 from dataclasses import asdict, dataclass, field
 from decimal import ROUND_FLOOR, Decimal
 from pathlib import Path
@@ -36,6 +37,8 @@ EXEC_MODES = ("experimental", "validated")
 ACTIVE = ("reserved", "partial", "committed")     # занимают бюджет
 PENDING = ("reserved", "partial")                 # маржа/номинал ещё не (полностью) видны в снимке счёта
 FINAL = ("released", "closed")
+#: временные отказы: решение откладывается в пределах окна входа (не окончательный отказ по бару)
+TRANSIENT = frozenset({"RATE", "STALE_QUOTE", "RISK_BOOK_UNAVAILABLE", "MARGIN_UNKNOWN"})
 
 # группы совместного риска (корреляция/концентрация): одинаковое направление в группе суммируется
 CORR_GROUPS = {
@@ -325,7 +328,7 @@ class RiskBook:
 
     def __init__(self, path: str | Path, cfg: RiskConfig, clock=time.time):
         self.path, self.cfg, self.clock = str(path), cfg, clock
-        with self._con() as c:
+        with closing(self._con()) as c:
             c.executescript(_SCHEMA)
 
     def _con(self) -> sqlite3.Connection:
@@ -378,19 +381,19 @@ class RiskBook:
                 "by_currency": cur, "by_group": grp, "orders_last_minute": recent}
 
     def state(self, floating: dict | None = None) -> dict:
-        with self._con() as c:
+        with closing(self._con()) as c:
             s = self._state(c, floating)
         s["by_currency"] = {f"{k[0]}{'+' if k[1] > 0 else '-'}": round(v, 2) for k, v in s["by_currency"].items()}
         s["by_group"] = {f"{k[0]}:{k[1]}": round(v, 2) for k, v in s["by_group"].items()}
         return s
 
     def reservation(self, decision_id: str) -> dict | None:
-        with self._con() as c:
+        with closing(self._con()) as c:
             r = c.execute("SELECT * FROM reservations WHERE decision_id=?", (decision_id,)).fetchone()
         return dict(r) if r else None
 
     def active(self) -> list[dict]:
-        with self._con() as c:
+        with closing(self._con()) as c:
             return [dict(r) for r in c.execute(
                 f"SELECT * FROM reservations WHERE status IN ({','.join('?' * len(ACTIVE))})", ACTIVE)]
 
