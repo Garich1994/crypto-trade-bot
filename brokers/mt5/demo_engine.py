@@ -136,6 +136,11 @@ class Ledger:
         self._con.row_factory = sqlite3.Row
         with self._lock:
             self._con.executescript(SCHEMA)
+            # причина сделки у брокера (DEAL_REASON_*: SL, TP, stop-out, вручную) — колонка добавлена позже;
+            # у прежних строк NULL (причина закрытия тогда определяется по журналу событий и цене)
+            if "reason" not in {r[1] for r in self._con.execute("PRAGMA table_info(deals)")}:
+                self._con.execute("ALTER TABLE deals ADD COLUMN reason INTEGER")
+                self._con.commit()
 
     def ms(self) -> int:
         return int(self.clock() * 1000)
@@ -173,10 +178,10 @@ class Ledger:
 
     def add_deal(self, row: dict) -> bool:
         with self._lock:
-            cur = self._con.execute("INSERT OR IGNORE INTO deals VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                                    tuple(row[k] for k in ("deal_ticket", "position_ticket", "tag", "symbol", "entry",
-                                                           "side", "volume", "price", "profit", "commission", "swap",
-                                                           "fee", "time_ms")))
+            cols = ("deal_ticket", "position_ticket", "tag", "symbol", "entry", "side", "volume", "price", "profit",
+                    "commission", "swap", "fee", "time_ms", "reason")
+            cur = self._con.execute(f"INSERT OR IGNORE INTO deals ({','.join(cols)}) VALUES ({','.join('?' * len(cols))})",
+                                    tuple(row.get(k) for k in cols))
             self._con.commit()
             return cur.rowcount == 1
 
@@ -503,7 +508,7 @@ class MT5DemoEngine:
                                   "side": "buy" if _g(x, "type") == m.DEAL_TYPE_BUY else "sell",
                                   "volume": _g(x, "volume"), "price": _g(x, "price"), "profit": _g(x, "profit"),
                                   "commission": _g(x, "commission"), "swap": _g(x, "swap"), "fee": _g(x, "fee", 0.0),
-                                  "time_ms": _g(x, "time_msc")})
+                                  "time_ms": _g(x, "time_msc"), "reason": _g(x, "reason")})
         open_tags = {_g(p, "comment"): p for p in self._our_positions()}
         changed = []
         for it in self.ledger.intents(("pending", "unknown", "open")):
