@@ -32,6 +32,7 @@ class FakeAlpaca:
         self.orders: dict[str, dict] = {}
         self.positions: dict[str, dict] = {}
         self.drop_reply = False
+        self.market_open = True
         self.reject_status: int | None = None
         self._ids = itertools.count(1)
 
@@ -81,6 +82,13 @@ class FakeAlpaca:
         assert u.hostname == "paper-api.alpaca.markets", f"запрос не на paper: {url}"
         if p == "/v2/account":
             return 200, dict(self.acc)
+        if p == "/v2/clock":
+            return 200, {"is_open": self.market_open, "timestamp": T0}
+        if p == "/v2/orders" and method == "GET":
+            sym = params.get("symbols")
+            open_st = ("new", "accepted", "held", "partially_filled", "pending_new")
+            rows = [o for o in self.orders.values() if o["status"] in open_st and (not sym or o["symbol"] == sym)]
+            return 200, rows
         if p.startswith("/v2/assets/"):
             a = self.assets.get(p.rsplit("/", 1)[1])
             return (200, a) if a else (404, {"message": "asset not found"})

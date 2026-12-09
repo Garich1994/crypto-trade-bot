@@ -25,6 +25,7 @@ from pathlib import Path
 from brokers.alpaca.http import AlpacaHTTP, AlpacaHTTPError, AlpacaNetworkError
 from brokers.alpaca.data import PAPER_BASE, ts_ms
 from brokers.guards import GuardDenied, alpaca_trading_base
+from brokers.mt5.demo_engine import _CAP_ENV, OWNER_CAPS      # одни и те же утверждённые потолки владельца для всех контуров
 from execution.killswitch import KillSwitch
 
 CONTOUR = "alpaca_paper"
@@ -60,11 +61,33 @@ class PaperBlocked(Exception):
 
 @dataclass(frozen=True)
 class PaperLimits:
+    """Процентные лимиты И абсолютные лимиты владельца действуют одновременно — срабатывает более строгий.
+    Абсолютные значения по умолчанию — утверждённые потолки владельца (`OWNER_CAPS`), как у контура MT5."""
     max_risk_pct: float = 0.5           # убыток до стопа, % от средств
     max_position_pct: float = 10.0      # номинал позиции, % от средств
-    max_open_positions: int = 3
+    max_open_positions: int = int(OWNER_CAPS["max_open_positions"])
     daily_loss_pct: float = 2.0         # при достижении — аварийная остановка
     allow_short: bool = False
+    max_daily_loss_usd: float | None = OWNER_CAPS["max_daily_loss_usd"]
+    max_position_usd: float | None = OWNER_CAPS["max_position_usd"]
+    max_data_age_s: float = OWNER_CAPS["max_data_age_s"]            # котировка старше — заявка не отправляется
+    min_rr: float = 1.5                 # утверждённый проектом минимальный R:R
+
+    @classmethod
+    def owner(cls, env=None, **kw) -> "PaperLimits":
+        """Лимиты владельца из окружения (SAFETY_*). Значение из окружения может только УЖЕСТОЧИТЬ потолок."""
+        import math
+        import os
+        e = env if env is not None else os.environ
+        vals = dict(OWNER_CAPS)
+        for k, name in _CAP_ENV.items():
+            try:
+                v = float((e.get(name) or "").strip())
+            except ValueError:
+                continue
+            if math.isfinite(v) and v > 0:
+                vals[k] = min(vals[k], v)
+        return cls(**{**vals, "max_open_positions": int(vals["max_open_positions"]), **kw})
 
 
 @dataclass(frozen=True)
@@ -162,7 +185,7 @@ class AlpacaPaperEngine:
     def __init__(self, http: AlpacaHTTP, ledger: PaperLedger, killswitch: KillSwitch, *, data=None, env=None,
                  base_url: str = PAPER_BASE, limits: PaperLimits | None = None):
         self.http, self.ledger, self.ks, self.data = http, ledger, killswitch, data
-        self.env, self.base_url, self.limits = env, base_url, limits or PaperLimits()
+        self.env, self.base_url, self.limits = env, base_url, limits or PaperLimits.owner(env)
 
     # ------------------------------------------------------------------ базовые операции
     def _base(self, *, require_enabled: bool = True) -> str:
@@ -199,6 +222,10 @@ class AlpacaPaperEngine:
         p = (q.ask if d.side == "buy" else q.bid) if q else None
         if not p:
             raise PaperBlocked("NO_QUOTE", "нет котировки IEX — риск не проверить, заявка не отправляется")
+        age = q.age_s(int(self.ledger.clock() * 1000))
+        if age > self.limits.max_data_age_s:
+            raise PaperBlocked("STALE_QUOTE", f"котировка IEX устарела: {age:.0f} с > {self.limits.max_data_age_s:.0f} с "
+                                              "(рынок закрыт или поток отстаёт) — заявка не отправляется")
         return p
 
     # ------------------------------------------------------------------ проверки
@@ -214,14 +241,19 @@ class AlpacaPaperEngine:
             raise PaperBlocked("SL_TP_SIDE", "стоп и тейк должны быть по разные стороны от цены")
         if abs(price - d.sl) < 0.01 or abs(d.tp - price) < 0.01:
             raise PaperBlocked("STOP_TOO_CLOSE", "стоп/тейк ближе $0.01 от цены")
+        rr = abs(d.tp - price) / abs(price - d.sl)
+        if rr < self.limits.min_rr:
+            raise PaperBlocked("RR_TOO_LOW", f"R:R {rr:.2f} < {self.limits.min_rr} (утверждённый минимум)")
 
     def _risk(self, d: PaperDecision, price: float, acc: dict) -> dict:
         eq = acc["equity"]
         last = acc.get("last_equity") or eq
-        day_loss_pct = max(0.0, (last - eq) / last * 100) if last else 0.0
-        if day_loss_pct >= self.limits.daily_loss_pct:
-            self.ks.engage(f"дневной убыток paper {day_loss_pct:.2f}% ≥ {self.limits.daily_loss_pct}%",
-                           by="alpaca_paper_engine")
+        day_loss = max(0.0, last - eq)
+        day_loss_pct = day_loss / last * 100 if last else 0.0
+        cap_usd = self.limits.max_daily_loss_usd
+        if day_loss_pct >= self.limits.daily_loss_pct or (cap_usd is not None and day_loss >= cap_usd):
+            self.ks.engage(f"дневной убыток paper {day_loss:.2f} USD ({day_loss_pct:.2f}%) достиг лимита "
+                           f"({self.limits.daily_loss_pct}% / {cap_usd} USD)", by="alpaca_paper_engine")
             raise PaperBlocked("DAILY_LOSS", "дневной лимит убытка достигнут — аварийная остановка")
         risk = d.qty * abs(price - d.sl)
         notional = d.qty * price
@@ -229,8 +261,13 @@ class AlpacaPaperEngine:
              "notional": round(notional, 2), "position_pct": round(notional / eq * 100, 3), "equity": eq}
         if r["risk_pct"] > self.limits.max_risk_pct:
             raise PaperBlocked("RISK_PER_TRADE", f"риск {r['risk_pct']}% > {self.limits.max_risk_pct}%")
+        if cap_usd is not None and risk > cap_usd - day_loss:
+            raise PaperBlocked("RISK_PER_TRADE", f"риск {risk:.2f} USD превышает остаток дневного лимита "
+                                                 f"{max(0.0, cap_usd - day_loss):.2f} USD")
         if r["position_pct"] > self.limits.max_position_pct:
             raise PaperBlocked("POSITION_SIZE", f"позиция {r['position_pct']}% > {self.limits.max_position_pct}%")
+        if self.limits.max_position_usd is not None and notional > self.limits.max_position_usd:
+            raise PaperBlocked("POSITION_SIZE", f"номинал {notional:.2f} USD > лимита {self.limits.max_position_usd:.0f} USD")
         if notional > acc.get("buying_power", 0):
             raise PaperBlocked("BUYING_POWER", "недостаточно покупательной способности")
         if len(self.ledger.intents(ACTIVE)) >= self.limits.max_open_positions:
