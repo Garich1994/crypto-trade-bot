@@ -218,6 +218,31 @@ class Performance(V2Base):
         self.assertAlmostEqual(p["return_pct"], 12.0 / (1_000_000 - 12.0) * 100, places=4)
 
 
+class DataAnomaly(V2Base):
+    def test_broken_broker_bar_in_atr_window_refused(self):
+        orig = self._candles
+
+        def broken(sym, tf, a, b):
+            rows = orig(sym, tf, a, b)
+            rows[-10] = dict(rows[-10], high=rows[-10]["high"] * 300, low=0.001)   # как XPDUSD D1 2026-10-26
+            return rows
+        self.c.candles = broken
+        self.side["USDJPY"] = "buy"
+        rep = self.desk().step()
+        self.assertEqual([r["code"] for r in rep["refused"]], ["DATA_ANOMALY"])
+        self.assertEqual(self.f.sent, [])
+
+    def test_clean_bars_not_flagged(self):
+        import numpy as np
+        from types import SimpleNamespace as NS
+        b = NS(h=np.full(400, 1.02), l=np.full(400, 1.0), t=np.arange(400))
+        self.assertIsNone(D.bar_anomaly(b, 330))
+        b.h[300] = 1.02 + 0.02 * 25                                              # 25 медиан диапазона
+        self.assertEqual(D.bar_anomaly(b, 330)["bar_ms"], 300 * 1000)
+        self.assertIsNone(D.bar_anomaly(b, 299))                                 # причинно: будущее не видно
+        self.assertIsNone(D.bar_anomaly(b, 300 + D.BAR_ANOMALY_LOOKBACK))        # вышла из окна ATR
+
+
 class Limits(unittest.TestCase):
     def test_v2_executor_limits_match_owner_config(self):
         L, O = DemoLimits.v2(), RE.OWNER_V2

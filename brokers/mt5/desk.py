@@ -50,6 +50,27 @@ FORWARD_MIN_TRADES = 30
 #: (так проверено в исследовании); опоздавший вход — уже другая сделка, поэтому пропускается
 ENTRY_WINDOW_S = {"5m": 120, "15m": 300, "30m": 600, "1h": 900, "4h": 1800, "1d": 7200}
 SPREAD_ANOMALY_X = 3.0
+#: битая свеча брокера (пример: XPDUSD D1 2026-10-26 — максимум 48 307 при цене ≈ 1 000, минимум 0,001) искажает ATR,
+#: а значит стоп и размер: диапазон свечи в окне ATR больше BAR_ANOMALY_X медиан диапазона — отказ по инструменту
+BAR_ANOMALY_X = 20.0
+BAR_ANOMALY_LOOKBACK = 42           # ≈ 3 периода ATR(14): после этого влияние свечи на ATR < 5 %
+
+
+def bar_anomaly(b, t: int) -> dict | None:
+    """Аномальная свеча в окне, влияющем на ATR (причинно: только бары ≤ t)."""
+    lo = max(0, t - 200)
+    rng = np.asarray(b.h[lo:t + 1], float) - np.asarray(b.l[lo:t + 1], float)
+    if len(rng) < 30:
+        return None
+    med = float(np.median(rng))
+    tail = rng[-BAR_ANOMALY_LOOKBACK:]
+    if med <= 0:
+        return None
+    k = int(np.argmax(tail))
+    if tail[k] > BAR_ANOMALY_X * med or float(np.min(np.asarray(b.l[lo:t + 1], float)[-BAR_ANOMALY_LOOKBACK:])) <= 0:
+        i = t + 1 - len(tail) + k
+        return {"bar_ms": int(b.t[i]) * 1000, "range": round(float(tail[k]), 6), "median_range": round(med, 6)}
+    return None
 PROPOSAL_MIN_TRADES = 20
 
 CHAIN = ("market_research.market_scanner", "intelligence.regime_analyst", "intelligence.volatility_analyst",
@@ -633,6 +654,13 @@ class TradingDesk:
                               f"(окно {ENTRY_WINDOW_S.get(h['tf'], 900)} с после закрытия бара)",
                               code="SPREAD_ANOMALY", **{**base, "decision_id": None})
                     rep["refused"].append({**base, "code": "SPREAD_ANOMALY", "final": False})
+                    continue
+                anom = bar_anomaly(b, t)
+                if anom is not None:
+                    S.log(cid, "risk", "risk.risk_manager", "refused", "в окне ATR есть аномальная свеча брокера "
+                          f"(диапазон {anom['range']} при медиане {anom['median_range']}) — стоп и размер были бы "
+                          "искажены", code="DATA_ANOMALY", detail=anom, **base)
+                    rep["refused"].append({**base, "code": "DATA_ANOMALY"})
                     continue
                 atr = float(F.atr(b)[t])
                 price = float(_g(tick, "ask")) if side == "buy" else float(_g(tick, "bid"))
