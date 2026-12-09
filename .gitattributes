@@ -2,3 +2,6 @@
 Caddyfile* text eol=lf
 docs/3d/** text eol=lf
 corp/static/vendor/** -text
+# Дизайн-система Phase 12 (копия 3D-команды): байт-в-байт, без преобразования концов строк (хеши в PROVENANCE.json)
+miniapp/platform/ds/*.css -text
+miniapp/platform/ds/*.js -text
