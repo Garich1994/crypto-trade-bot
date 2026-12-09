@@ -22,6 +22,7 @@ from tests.test_mt5_quant_p0 import server_walk, ts, universe
 
 NEW = tuple(H2.SPECS)
 ADMITTED = {"volatility_breakout": "7b14c79e57e1d719", "supply_demand": "ded264596f1a26a6"}
+CRLF, LF = bytes([13, 10]), bytes([10])
 
 
 def _bars(rows):
@@ -169,8 +170,16 @@ class DataGuards(unittest.TestCase):
 
 class RuleIdentity(unittest.TestCase):
     def test_admitted_rule_hashes_unchanged(self):
+        """Отпечатки допущенных правил — как на ПК владельца (рабочая копия Windows, окончания строк CRLF); в CI
+        (LF) те же байты получаются заменой окончаний строк."""
         for name, want in ADMITTED.items():
-            self.assertEqual(desk.rule_hash(name), want, name)
+            fn = FAM.FAMILIES[name][1]
+            self.assertFalse(hasattr(fn, "rule_deps"), name)
+            h = hashlib.sha256(inspect.getsource(fn).encode())
+            for f in ("features.py", "simulator.py", "costs.py"):
+                raw = (desk._RESEARCH_DIR / f).read_bytes().replace(CRLF, LF).replace(LF, CRLF)
+                h.update(raw)
+            self.assertEqual(h.hexdigest()[:16], want, name)
 
     def test_new_rule_hash_covers_guard_and_base(self):
         for name in NEW:
