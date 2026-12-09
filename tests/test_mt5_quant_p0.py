@@ -212,5 +212,49 @@ class DataQuality(unittest.TestCase):
         self.assertEqual(res["delay_min_median"], 30.0)
 
 
+class DelayedEntryWindowMatchesDesk(unittest.TestCase):
+    """Замечание аудита: окно входа модели — как у отдела (2 ч от закрытия бара с условием), не 6 ч."""
+
+    def setUp(self):
+        from brokers.mt5.research import tca as T
+        self.T = T
+        self.d1 = F.from_rows("EURUSD", "1d", server_walk(40, tf_s=86400, seed=3))
+        self.h1_rows = server_walk(40 * 24, tf_s=3600, seed=4)
+        self.dow = [((TZ.to_server(int(t)) // 86400) + 4) % 7 for t in self.d1.t]   # 0 = воскресенье
+
+    def run_one(self, i, delay, drop_hours=0):
+        rows = [r for r in self.h1_rows
+                if not (0 <= r["open_time_ms"] // 1000 - int(self.d1.t[i + 1]) < drop_hours * 3600)]
+        h1 = F.from_rows("EURUSD", "1h", rows)
+        c = SymbolCosts(SPEC, h1.spread.astype(float), tz=TZ)
+        lo = np.zeros(len(self.d1), bool)
+        lo[i] = True
+        return self.T.delayed_entry_d1(self.d1, h1, lo, np.zeros_like(lo), c, stop_atr=1.5, rr=2.0, max_bars=3,
+                                       delay_s=delay, start_i=0)
+
+    def test_window_equals_desk(self):
+        from brokers.mt5 import desk
+        self.assertEqual(self.T.ENTRY_WINDOW_D1_S, desk.ENTRY_WINDOW_S["1d"])
+        with self.assertRaises(ValueError):
+            self.run_one(self.dow.index(2, 15), 3 * 3600)
+
+    def test_weekday_entry_at_day_open_plus_delay(self):
+        i = self.dow.index(2, 15)                                       # вторник → вход в среду
+        for delay in (0, 3600, 7200):
+            tr = self.run_one(i, delay)
+            self.assertEqual(len(tr), 1)
+            self.assertEqual(tr[0]["entry_t"], int(self.d1.t[i + 1]) + delay)
+
+    def test_hour_gap_inside_window_enters_late_gap_beyond_window_skips(self):
+        i = self.dow.index(2, 15)
+        self.assertEqual(self.run_one(i, 0, drop_hours=2)[0]["entry_t"], int(self.d1.t[i + 1]) + 7200)
+        self.assertEqual(self.run_one(i, 0, drop_hours=3), [], "прежняя модель входила через 3 ч — отдел отказал бы")
+
+    def test_friday_condition_bar_has_no_monday_entry(self):
+        i = self.dow.index(5, 15)                                       # пятница: окно отдела кончается в субботу
+        self.assertEqual(self.dow[i + 1], 1)
+        self.assertEqual(self.run_one(i, 0), [])
+
+
 if __name__ == "__main__":
     unittest.main()
