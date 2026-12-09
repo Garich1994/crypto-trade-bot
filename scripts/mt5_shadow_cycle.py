@@ -1,13 +1,15 @@
 """Shadow Trading MT5 — виртуальные позиции без единой заявки брокеру.
 
-    python scripts/mt5_shadow_cycle.py --replay [--days 90]   # replay: последние N дней закрытых баров (пересчёт)
+    python scripts/mt5_shadow_cycle.py --replay [--days 90]   # replay: последние N дней закрытых баров
     python scripts/mt5_shadow_cycle.py --once                 # shadow: один проспективный проход
     python scripts/mt5_shadow_cycle.py --loop N               # shadow: N проходов (0 — без конца) после закрытия M15
-    python scripts/mt5_shadow_cycle.py --report               # отчёт по контурам replay и shadow
+    python scripts/mt5_shadow_cycle.py --report [--version all|<версия>]   # отчёт; по умолчанию текущая версия
 
 Запуск — интерпретатором с пакетом MetaTrader5 (C:/Users/apkar/cp-mt5-venv/Scripts/python.exe). Терминал — только
 чтение (свечи) с паузами между обращениями; журнал — отдельный файл ~/cp-private/mt5/shadow.db.
 Контур shadow учитывает только условия на барах, открывшихся ПОСЛЕ регистрации варианта (первый --once).
+Журнал не стирается: replay новой версии модели пишется под её собственными вариантами; повторный --replay той же
+версии продолжает её с последнего решённого бара. Расхождения повторного расчёта — в trade_corrections.
 """
 from __future__ import annotations
 
@@ -27,7 +29,6 @@ from brokers.mt5.shadow.feed import ReadOnlyFeed  # noqa: E402
 from brokers.mt5.shadow.store import ShadowStore  # noqa: E402
 
 PRIVATE = Path.home() / "cp-private" / "mt5"
-MAX_SPAN_DAYS = 180
 
 
 def watchdog(seconds: float):
@@ -56,34 +57,39 @@ def connect(module=None, **kw):
 def cycle(store: ShadowStore, feed, specs: list[dict], sym_specs: dict, *, contour: str, now_s: int,
           days: int = 90) -> dict:
     t0 = time.time()
+    store.ensure_versions(E.VERSION)
     run = store.start_run(contour)
     if contour == "replay":
-        store.reset("replay")
-        start = now_s - days * 86400
-        variants = [store.register(sp, "replay", start) for sp in specs]
-        resume = {}
+        if days > E.MAX_SPAN_DAYS:
+            raise SystemExit(f"shadow: --days не больше {E.MAX_SPAN_DAYS}")
+        variants = [store.register(sp, "replay", now_s - days * 86400) for sp in specs]
     else:
         variants = [store.register(sp, "shadow", now_s) for sp in specs]
-        resume = {v["variant_id"]: store.last_exit(v["variant_id"]) for v in variants}
-    since: dict[str, int] = {}
+    first: dict[str, int] = {}
     for v in variants:
-        since[v["tf"]] = max(min(since.get(v["tf"], v["start_t"]), v["start_t"]), now_s - MAX_SPAN_DAYS * 86400)
+        first[v["tf"]] = min(first.get(v["tf"], v["start_t"]), v["start_t"])
+    since = {tf: E.anchor(t, now_s) for tf, t in first.items()}
     rows = E.fetch(feed, E.SYMBOLS, E.TFS + (E.CONTEXT_TF,), now_s, since_s=since)
     m = E.market_from_rows(rows, sym_specs)
-    n_closed = n_open = 0
+    tot = {"inserted": 0, "updated": 0, "unchanged": 0, "corrections": 0}
+    n_open = n_audit = 0
     skipped: dict[str, str] = {}
+    audit = contour == "shadow"
     for sp, v in zip(specs, variants):
-        tr, sk = E.run_variant(m, sp, contour, start_s=v["start_t"], resume=resume.get(v["variant_id"]))
-        store.upsert(v, tr)
-        n_closed += sum(t["status"] == "closed" for t in tr)
-        n_open += sum(t["status"] == "open" for t in tr)
-        for s, why in sk.items():
+        r = E.run_variant(m, sp, contour, start_s=v["start_t"], state=store.state(v["variant_id"]), audit=audit)
+        for k, x in store.record(v, r.trades, marks=r.marks, model_version=E.VERSION).items():
+            tot[k] += x
+        if audit:
+            n_audit += store.audit(v, r.fresh, r.audited, model_version=E.VERSION)
+        n_open += sum(t["status"] == "open" for t in r.trades)
+        for s, why in r.skipped.items():
             skipped[f"{sp['family']}/{sp['tf']}/{s}"] = why
-    res = {"contour": contour, "variants": len(variants),
+    res = {"contour": contour, "version": E.VERSION, "variants": len(variants),
            "families": len({sp["family"] for sp in specs}), "tfs": sorted({sp["tf"] for sp in specs}),
            "symbols_with_bars": len({s for (s, _tf) in rows}), "series_fetched": len(rows),
-           "terminal_calls": getattr(feed, "calls", None), "closed_trades_this_pass": n_closed,
-           "open_positions": n_open, "skipped_pairs": len(skipped), "dropped_bad_bars": m.dropped_bars, "seconds": round(time.time() - t0, 1)}
+           "terminal_calls": getattr(feed, "calls", None), **tot, "audit_corrections": n_audit,
+           "open_positions": n_open, "skipped_pairs": len(skipped), "dropped_bad_bars": m.dropped_bars,
+           "seconds": round(time.time() - t0, 1)}
     store.finish_run(run, json.dumps(res, ensure_ascii=False))
     return res
 
@@ -99,7 +105,7 @@ def print_report(rep: dict) -> None:
     def line(name, b):
         ci = "" if not b["ci_expectancy"] else f"[{b['ci_expectancy'][0]:+.3f},{b['ci_expectancy'][1]:+.3f}]"
         wr = "" if b["win_rate"] is None else f"{100 * b['win_rate']:.0f}"
-        print(f"{name[:26]:26}{b['trades']:>7}{b['wins']:>6}{b['losses']:>6}{wr:>6}{b['net_r']:>9.1f}"
+        print(f"{name[:26]:26}{b['trades']:>7}{b['effective_n']:>6}{b['wins']:>6}{b['losses']:>6}{wr:>6}{b['net_r']:>9.1f}"
               f"{b['net_usd_at_25']:>10.0f}{str(b['profit_factor'])[:5]:>6}{str(b['expectancy_r'])[:7]:>8}{ci:>18}"
               f"{str(b['max_drawdown_r'])[:6]:>7}{str(b['mean_mfe_r'])[:5]:>6}{str(b['mean_mae_r'])[:5]:>6}"
               f"{str(b['mean_cost_r'])[:6]:>7}  {b['sample']}")
@@ -133,17 +139,26 @@ def main(argv=None, *, module=None, store_path=None, clock=time.time, sleep=time
     ap.add_argument("--history", default=str(PRIVATE / "history.db"))
     ap.add_argument("--pause", type=float, default=0.25, help="пауза между обращениями к терминалу, с")
     ap.add_argument("--max-seconds", type=float, default=600, help="предел одного прохода, с (0 — без предела)")
+    ap.add_argument("--version", default=None, help="отчёт: версия модели (по умолчанию текущая; all — все по отдельности)")
     a = ap.parse_args(argv)
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     store = ShadowStore(store_path, clock=clock)
     if a.report:
+        store.ensure_versions(E.VERSION)
+        vers = {v["version"]: v for v in store.versions()}
+        pick = list(vers) if a.version == "all" else [a.version or E.VERSION]
         out = {}
-        for contour in ("replay", "shadow"):
-            rep = A.report(store.trades(contour), contour)
-            out[contour] = rep
-            print_report(rep)
-        print("\nоткрытых виртуальных позиций:", {k: v for k, v in store.counts().items() if k.endswith(":open")})
+        for ver in pick:
+            info = vers.get(ver) or {"status": "нет в журнале", "limitations": ""}
+            print(f"\n##### модель {ver} ({info['status']}): {info['limitations']}")
+            for contour in ("replay", "shadow"):
+                rep = A.report(store.trades(contour, version=ver), contour, version=ver)
+                out[f"{ver}/{contour}"] = rep
+                print_report(rep)
+            print("\nоткрытых виртуальных позиций:", {k: v for k, v in store.counts(ver).items() if k.endswith(":open")})
+        n_corr = len(store.corrections())
+        print(f"поправок в trade_corrections: {n_corr}")
         p = PRIVATE / f"shadow-report-{time.strftime('%Y%m%d-%H%M%S')}.json"
         if store_path is None:
             p.write_text(json.dumps(out, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
