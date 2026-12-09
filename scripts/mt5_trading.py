@@ -70,6 +70,9 @@ def connect():
 
 
 def main() -> int:
+    for st in (sys.stdout, sys.stderr):                  # вывод в файл/конвейер на Windows (cp1252) — без падения
+        if st is not None and hasattr(st, "reconfigure"):
+            st.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser()
     ap.add_argument("cmd", choices=("status", "activate-experimental", "deactivate", "stop", "release-stop",
                                     "install-autostart", "remove-autostart", "techtest-cleanup", "reset-account"))
