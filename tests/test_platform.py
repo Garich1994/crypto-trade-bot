@@ -79,6 +79,9 @@ class PlatformStatic(unittest.TestCase):
             self.assertIn(f'"{label}"', st)
         for sec in ("command", "desk"):
             self.assertIn("contourState", (PLATFORM / "js" / "sections" / f"{sec}.js").read_text(encoding="utf-8"))
+        # MT5 «работает» только при живом цикле (свежий статус / выгрузка из работающего цикла), не по последнему режиму
+        self.assertIn("live && d.mode", st)
+        self.assertIn("цикл не запущен", st)
 
     def test_job_buttons_come_from_server_and_mt5_stop_is_not_faked(self):
         ctl = (PLATFORM / "js" / "sections" / "control.js").read_text(encoding="utf-8")

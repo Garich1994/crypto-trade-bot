@@ -139,6 +139,25 @@ class AgentsAndEvents(CorpApiBase):
         r = await self.client.post("/api/corp/research", headers=bearer(to, write=True), json={"kind": "trade"})
         self.assertEqual(r.status, 400)
 
+    async def test_owner_button_does_not_start_same_job_twice(self):
+        # двойной клик: у каждого клика свой ключ идемпотентности, но второе такое же задание не создаётся,
+        # пока первое выполняется (раньше два trading_research работали параллельно)
+        to = await self.login(OWNER)
+        rt = self.client.server.app["corp"]
+        from unittest import mock
+        with mock.patch.object(rt, "drain", lambda *a, **k: None):        # первое задание остаётся «running»
+            r1 = await (await self.client.post("/api/corp/research", json={"kind": "macro_brief"},
+                                               headers={**bearer(to, write=True), "X-Idempotency-Key": "c-1"})).json()
+            r2 = await (await self.client.post("/api/corp/research", json={"kind": "macro_brief"},
+                                               headers={**bearer(to, write=True), "X-Idempotency-Key": "c-2"})).json()
+            r3 = await (await self.client.post("/api/corp/research", json={"kind": "news_scan"},
+                                               headers={**bearer(to, write=True), "X-Idempotency-Key": "c-3"})).json()
+        self.assertFalse(r1["duplicate"])
+        self.assertEqual((r2["duplicate"], r2["workflow_id"], r2["reason"]), (True, r1["workflow_id"], "already_running"))
+        self.assertFalse(r3["duplicate"], "другой вид задания не блокируется")
+        running = [w for w in rt.orch.workflows(is_owner=True) if w["kind"] == "macro_brief" and w["status"] == "running"]
+        self.assertEqual(len(running), 1)
+
     async def test_agent_enabled_requires_json_boolean(self):
         # раньше bool("false") == True: строка "false" ВКЛЮЧАЛА агента. Теперь только true/false JSON.
         to = await self.login(OWNER)
