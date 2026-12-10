@@ -3,6 +3,7 @@
     C:/Users/apkar/cp-mt5-venv/Scripts/python.exe scripts/mt5_trading.py status
     C:/Users/apkar/cp-mt5-venv/Scripts/python.exe scripts/mt5_trading.py activate-experimental
     C:/Users/apkar/cp-mt5-venv/Scripts/python.exe scripts/mt5_trading.py deactivate
+    C:/Users/apkar/cp-mt5-venv/Scripts/python.exe scripts/mt5_trading.py revoke-strategy <hypothesis_id>
     C:/Users/apkar/cp-mt5-venv/Scripts/python.exe scripts/mt5_trading.py stop
     C:/Users/apkar/cp-mt5-venv/Scripts/python.exe scripts/mt5_trading.py release-stop
 
@@ -13,6 +14,10 @@ activate-experimental  — ЕДИНСТВЕННЫЙ способ включит�
                          закрытие и сверка, аварийная остановка; потерянный ответ брокера, частичное исполнение и
                          незакрытая позиция — не пройдено), затем допуски, включение и автозапуск. Лимиты не меняются.
 deactivate             — вернуть режим наблюдения (заявки больше не отправляются; открытые позиции остаются со SL/TP).
+revoke-strategy <id>   — отозвать допуск ОДНОЙ гипотезы, не останавливая отдел: новых позиций по ней нет со следующего
+                         шага; её открытые позиции остаются под SL/TP и закрываются как обычно; остальные стратегии
+                         продолжают. Терминал не нужен; показ того, что изменится, и ввод ДА. Повторный отзыв ничего
+                         не меняет. Вернуть допуск — только activate-experimental.
 stop                   — аварийная остановка: новые заявки запрещены, позиции отдела закрываются.
 release-stop           — снять аварийную остановку (только владелец, с подтверждением).
 install-autostart / remove-autostart — задание Планировщика Windows: цикл после входа в Windows и при сбое.
@@ -41,6 +46,7 @@ from brokers.mt5 import autostart as AU  # noqa: E402
 from brokers.mt5 import sync as SY  # noqa: E402
 from brokers.mt5 import techtest  # noqa: E402
 from brokers.mt5 import desk as D  # noqa: E402
+from brokers.mt5 import revocation as RV  # noqa: E402
 from brokers.mt5 import risk_activation as RA  # noqa: E402
 from execution.killswitch import KillSwitch  # noqa: E402
 from strategy_lab.registry import Registry  # noqa: E402
@@ -82,7 +88,8 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("cmd", choices=("status", "activate-experimental", "deactivate", "stop", "release-stop",
                                     "install-autostart", "remove-autostart", "techtest-cleanup", "reset-account",
-                                    "activate-risk-v2", "deactivate-risk-v2", "restart-desk"))
+                                    "activate-risk-v2", "deactivate-risk-v2", "restart-desk", "revoke-strategy"))
+    ap.add_argument("hypothesis_id", nargs="?", help="для revoke-strategy: id гипотезы допуска (см. status)")
     ap.add_argument("--symbol", default="AUDUSD", choices=("AUDUSD", "NZDUSD", "USDJPY", "USDCHF", "USDCAD"),
                     help="символ технической проверки (номинал минимального лота ≤ $1000)")
     ap.add_argument("--no-autostart", action="store_true", help="не создавать задание автозапуска при включении")
@@ -105,7 +112,11 @@ def main() -> int:
         print(f"Синхронизация с платформой: {'настроена' if SY.load_cfg(PRIVATE / 'mt5' / 'sync.env') else 'нет'}")
         print("Допуски владельца:")
         for x in store.admissions():
-            print(f"  {x['mode']}: {x['strategy']} {x['tf']} {', '.join(x['symbols'])} (с {x['granted_at']})")
+            print(f"  {x['mode']}: {x['hypothesis_id']} {x['strategy']} {x['tf']} {', '.join(x['symbols'])} "
+                  f"(с {x['granted_at']})")
+        for x in store.admissions(active_only=False):
+            if x["revoked_at"]:
+                print(f"  отозван: {x['hypothesis_id']} {x['strategy']} {x['tf']} ({x['revoked_at']})")
         print("Гипотезы исследования MT5 по режимам:")
         show_candidates([c for c in D.candidates(reg, forward_stats=fwd) if c["status"] != "insufficient_is"])
         print(f"Risk Engine: настройка {store.setting('risk_engine', 'v1')}")
@@ -131,6 +142,9 @@ def main() -> int:
         r = AU.restart()
         print(f"Перезапуск: {'выполнен' if r['ok'] else 'НЕ выполнен: ' + r['stderr']}. Проверка через 2 минуты: status")
         return 0 if r["ok"] else 6
+
+    if a.cmd == "revoke-strategy":
+        return revoke_cmd(store, a.hypothesis_id, P["ledger"])
 
     if a.cmd == "deactivate":
         A.deactivate(store)
@@ -247,6 +261,39 @@ def main() -> int:
         r = AU.install(sys.executable, repo, log)
         print(f"Автозапуск: {'создан и запущен' if r['ok'] else 'НЕ создан: ' + r['stderr']} — цикл будет "
               f"работать после входа в Windows и перезапускаться при сбое. Журнал: {log}")
+    return 0
+
+
+def revoke_cmd(store, hypothesis_id: str | None, ledger_path, ask=input) -> int:
+    """Отзыв допуска одной гипотезы: показ, ввод ДА, запись в журнал отдела. Терминал не нужен."""
+    if not hypothesis_id:
+        print("[x] Укажите id гипотезы: revoke-strategy <hypothesis_id> (список — команда status)")
+        return 2
+    intents = RV.ledger_intents_ro(ledger_path)
+    try:
+        pv = RV.preview(store, hypothesis_id, intents)
+    except RV.RevocationRefused as e:
+        print(f"[x] Не отозвано: {e}")
+        return 4
+    print(f"Допуск: {pv['hypothesis_id']} — {pv['strategy']} {pv['tf']} ({pv['mode']}), инструменты: "
+          f"{', '.join(pv['symbols'])}; выдан {pv['granted_at']}")
+    if pv["revoked"]:
+        print(f"Уже отозван {pv['revoked_at']} ({pv['revoked_by']}) — ничего не изменено.")
+        return 0
+    print(f"Открытые позиции этой стратегии: {len(pv['open_positions'])}"
+          + "".join(f"\n  {p['symbol']} {p['side']} {p['volume']} ({p['state']})" for p in pv["open_positions"]))
+    print("  — остаются под SL/TP брокера и закрываются как обычно (стоп, цель или выход по времени).")
+    print("Продолжают работу: " + (", ".join(f"{x['strategy']} {x['tf']} ({x['hypothesis_id']})"
+                                              for x in pv["others_active"]) or "других допусков нет"))
+    word = ask("Отозвать допуск этой стратегии? Введите ДА: ")
+    try:
+        r = RV.revoke_strategy(store, hypothesis_id, typed_word=word, intents=intents)
+    except RV.RevocationRefused as e:
+        print(f"[x] Не отозвано: {e}")
+        return 1
+    print(f"Отозвано ({r['revoked_at']}): новых позиций по этой стратегии не будет со следующего шага (≤ 1 мин); "
+          "открытые позиции остаются под SL/TP и закрываются как обычно; остальные стратегии продолжают. "
+          "Запись ADMISSION_REVOKED — в журнале решений отдела.")
     return 0
 
 
