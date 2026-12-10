@@ -15,7 +15,7 @@ from urllib.error import HTTPError
 
 import numpy as np
 
-from strategy_lab import factors as F
+from strategy_lab import fundamental_factors as F
 from strategy_lab import sec_edgar as S
 from strategy_lab import validation as V
 
@@ -394,7 +394,7 @@ class Definition(unittest.TestCase):
         for w in FORBIDDEN:
             self.assertNotIn(w, doc.lower())
         self.assertIn(m.definition_sha(), doc)                                # предрегистрация ссылается на хеш
-        for src in ("strategy_lab/sec_edgar.py", "strategy_lab/factors.py", "scripts/factor_study.py"):
+        for src in ("strategy_lab/sec_edgar.py", "strategy_lab/fundamental_factors.py", "scripts/factor_study.py"):
             t = (Path(__file__).resolve().parent.parent / src).read_text(encoding="utf-8").lower()
             for w in FORBIDDEN:
                 self.assertNotIn(w, t, src)

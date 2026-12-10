@@ -4,7 +4,7 @@
 исследование простых факторов «как было известно на момент решения» (point-in-time). Ордеров, ключей брокеров,
 реальных денег и изменений допусков нет.
 
-Код: `strategy_lab/sec_edgar.py` (клиент SEC и выборка «как было известно»), `strategy_lab/factors.py` (ценовые
+Код: `strategy_lab/sec_edgar.py` (клиент SEC и выборка «как было известно»), `strategy_lab/fundamental_factors.py` (ценовые
 факторы, ранговый IC, Newey–West, квинтили с издержками), `scripts/factor_study.py` (пакет), тесты —
 `tests/test_factors_sec.py` (без сети: транспорт подменён).
 

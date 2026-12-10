@@ -26,7 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import numpy as np  # noqa: E402
 
-from strategy_lab import factors as F  # noqa: E402
+from strategy_lab import fundamental_factors as F  # noqa: E402
 from strategy_lab import sec_edgar as S  # noqa: E402
 from strategy_lab import stats as ST  # noqa: E402
 from strategy_lab import validation as V  # noqa: E402
