@@ -5,6 +5,7 @@
     $PY scripts/research_macro.py --alpaca  --root ROOT # дневные бары Alpaca (GET, iex, adjustment=all)
     $PY scripts/research_macro.py --dry-run --root ROOT # панели, проверки заглядывания вперёд; без доходностей
     $PY scripts/research_macro.py --run     --root ROOT # 6 вариантов + 2 базы, бутстреп, DSR, реестр, ряды CSV
+    $PY scripts/research_macro.py --robustness --root ROOT  # после прогона, описательно: блоки 6/12, DSR баз
 
 `--download` — только официальные источники в статусе approved (corp/sources.py): Treasury Daily Par Yield Curve
 (CSV) и ставки CP Совета ФРС (DDP, пакет Rates); пауза ≥ 3 с между запросами; 403/451 — окончательно (без обходов);
@@ -371,6 +372,44 @@ def run(root: Path) -> int:
     return 0
 
 
+def robustness(root: Path) -> int:
+    """ДОБАВЛЕНО ПОСЛЕ прогона, описательно, решение не меняет: (1) парный бутстреп с фиксированными блоками 6 и 12
+    месяцев (Politis–White дал блок 1 — для путевых статистик вроде MaxDD это слишком коротко); (2) DSR самих
+    базовых портфелей при том же N, что в report.json (чтобы отделить вклад фильтра от вклада владения активами)."""
+    why = preflight()
+    if why:
+        print("остановлено:\n  " + "\n  ".join(why))
+        return 2
+    from strategy_lab import validation as V
+    rep = json.loads((root / "report.json").read_text(encoding="utf-8"))
+    n_total = rep["registry"]["after"]["total_trials_lower_bound"]
+    mi, _ = load_macro(root)
+    etf = load_etf()
+    panel, extra = M.build(etf, mi)
+    start = M.eval_start(panel)
+    res = evaluate(panel, mi, extra, start, boot=False)
+    for v in D.VARIANTS:                                               # детерминированность: те же метрики
+        if abs(res[v]["base"]["metrics"]["sharpe_excess"] - rep["results"][v]["base"]["sharpe_excess"]) > 1e-9:
+            raise SystemExit(f"{v}: расчёт не совпал с report.json")
+    out = {"stage": "robustness (post hoc, descriptive)", "git_commit": _git("rev-parse", "HEAD"),
+           "n_trials": n_total, "boot_fixed_blocks": {}, "baseline_dsr": {}}
+    for v in D.VARIANTS:
+        b = v.split("__")[0]
+        fb, bb = res[v]["base"], res[f"{b}__base"]["base"]
+        out["boot_fixed_blocks"][v] = {str(bl): {k: x for k, x in M.paired_bootstrap(
+            fb["monthly"], bb["monthly"], fb["tbill_monthly"], block=float(bl)).items()
+            if k in ("sharpe_excess", "sharpe", "cagr", "max_dd")} for bl in (6, 12)}
+    for b in D.BASELINES:
+        x = res[f"{b}__base"]["base"]["monthly"]
+        d = V.dsr_report(x, n_trials=n_total, var_sr=rep["registry"]["var_sr_variants"], n_grid=D.N_TRIALS,
+                         t_eff=V.neff_series(x)["n_eff"])
+        out["baseline_dsr"][b] = {"dsr_total": d["total"]["dsr"], "dsr_grid": d["grid"]["dsr"],
+                                  "sharpe_excess": res[f"{b}__base"]["base"]["metrics"]["sharpe_excess"]}
+    (root / "robustness.json").write_text(_json(out), encoding="utf-8")
+    print(_json(out))
+    return 0
+
+
 def compact(rep: dict) -> dict:
     out = {}
     for k, r in rep["results"].items():
@@ -449,7 +488,7 @@ def main() -> int:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser()
     g = ap.add_mutually_exclusive_group(required=True)
-    for a in ("--download", "--alpaca", "--dry-run", "--run"):
+    for a in ("--download", "--alpaca", "--dry-run", "--run", "--robustness"):
         g.add_argument(a, action="store_true")
     ap.add_argument("--root")
     a = ap.parse_args()
@@ -464,6 +503,8 @@ def main() -> int:
         return alpaca(root)
     if a.dry_run:
         return dry_run(root)
+    if a.robustness:
+        return robustness(root)
     return run(root)
 
 
