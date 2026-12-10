@@ -8,8 +8,9 @@
   датам версий, 4 — только первая публикация).
 * Условия FRED: запрет «Store, cache, or archive» без согласия Банка, запрет скрейпинга, коммерческое
   использование — с письменного согласия; ряды третьих лиц (ICE, Moody's, Cboe, S&P …) — разрешение
-  правообладателя. Поэтому политика `alfred` в `market_intel/macro.py` — `requires_consent`, и клиент отказывает ДО
-  сети, пока политика не разрешит `research` (правка кода с записанным основанием).
+  правообладателя. Поэтому политика `alfred` в `market_intel/macro.py` — `requires_consent`, а источник `fred` в
+  `corp/sources.py` — `unavailable`; клиент отказывает ДО сети, пока ОБЕ политики не разрешат `research` (правка
+  кода с записанным основанием).
 
 Правила клиента:
 * ключ — только из `~/cp-private/fred.env` (строка `FRED_API_KEY=…`; файл создаёт владелец, вне git);
@@ -28,6 +29,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+from corp import sources
 from market_intel import macro
 
 BASE = "https://api.stlouisfed.org/fred/series/observations"
@@ -36,6 +38,11 @@ KEY_NAME = "FRED_API_KEY"
 USER_AGENT = "research-client/1.0"
 _KEY_RE = re.compile(r"^[a-z0-9]{32}$")
 NOTICE = "This product uses the FRED® API but is not endorsed or certified by the Federal Reserve Bank of St. Louis."
+
+
+def policy_allows(source: str, use: str) -> bool:
+    """Обе политики: ALFRED в market_intel/macro.py и FRED (хост API) в corp/sources.py."""
+    return bool(macro.allowed(source, use) and sources.allowed("fred", use, BASE))
 
 
 class FredNotConfigured(RuntimeError):
@@ -81,7 +88,7 @@ def urllib_transport(url: str, *, timeout: float = 30.0) -> tuple[int, bytes]:
 
 
 class AlfredClient:
-    def __init__(self, key: str, *, transport=urllib_transport, policy=macro.allowed, min_interval_s: float = 2.0,
+    def __init__(self, key: str, *, transport=urllib_transport, policy=policy_allows, min_interval_s: float = 2.0,
                  clock=time.monotonic, sleep=time.sleep):
         self._key = key
         self.transport, self.policy = transport, policy

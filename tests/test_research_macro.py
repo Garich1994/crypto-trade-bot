@@ -1,4 +1,4 @@
-"""Пакет macro (strategy_lab/macro.py, scripts/research_macro.py) и клиент ALFRED (market_intel/alfred_client.py):
+"""Пакет macro (strategy_lab/macro.py, scripts/research_macro.py) и клиент ALFRED (corp/collectors/alfred.py):
 разбор Treasury и CP, индикаторы «на момент решения» (лаг ≥ 1 рабочий день), веса в стрессе, начисление TBILL,
 отсутствие заглядывания вперёд, парный бутстреп, правило решения, ключ FRED не печатается, политика блокирует
 запрос до сети. Сеть и реальные данные не используются."""
@@ -9,7 +9,7 @@ from pathlib import Path
 
 import numpy as np
 
-from market_intel import alfred_client as A
+from corp.collectors import alfred as A
 from strategy_lab import macro as M
 from strategy_lab import macro_def as D
 from strategy_lab import portfolio as P
@@ -61,7 +61,7 @@ class TestDefinition(unittest.TestCase):
 
     def test_no_forbidden_words(self):
         for f in ("strategy_lab/macro_def.py", "strategy_lab/macro.py", "scripts/research_macro.py",
-                  "market_intel/alfred_client.py", "docs/RESEARCH_MACRO.md", "tests/test_research_macro.py"):
+                  "corp/collectors/alfred.py", "docs/RESEARCH_MACRO.md", "tests/test_research_macro.py"):
             text = (ROOT / f).read_text(encoding="utf-8").lower()
             for w in FORBIDDEN:
                 self.assertNotIn(w, text.replace('"' + w + '"', ""), f"{f}: «{w}»")
