@@ -1,6 +1,6 @@
 """Цикл Crypto Shadow: закрытые D1-свечи Gemini → хранилище → пересчёт журнала виртуальных сделок → отчёт.
 
-Запуск (ПК владельца, раз в сутки после 00:00 UTC):  python scripts/crypto_shadow_cycle.py
+Запуск (ПК владельца, ежечасно в :20 — идемпотентно, не зависит от перехода на летнее время):  python scripts/crypto_shadow_cycle.py
 Никаких заявок и ключей. Источник проверяется Source Policy (личный режим владельца: collect, private_store,
 private_reference). Личные данные: ~/cp-private/crypto-shadow/ (owner.env — id владельца, не печатается).
 """
@@ -66,19 +66,22 @@ async def main() -> int:
                         errors.append(f"{s}: {type(e).__name__}: {str(e)[:120]}")
         finally:
             await ad.t.aclose()
-        rep = cs.journal(con, "gemini")
+        rep = cs.journal(con, "gemini", now_ms=now)
+        cs.record_observed(con, rep["trades"], now)
+        rep["reconcile"] = cs.reconcile(con, rep["trades"])
     con.execute("insert into runs values(?,?,?,?,?)", (now, rep["code_hash"], new, conf, "; ".join(errors)))
     con.commit()
-    last = {s: (cs.load_bars(con, "gemini", s) or [{"t": None}])[-1]["t"] for s in cs.SYMBOLS}
-    rep.update(generated_at=now, new_bars=new, conflicts=conf, errors=errors, last_bar_open=last)
+    rep.update(generated_at=now, new_bars=new, conflicts=conf, errors=errors)
     out = PRIVATE / "crypto-shadow.json"
     tmp = out.with_suffix(".tmp")
     tmp.write_text(json.dumps(rep, ensure_ascii=False, indent=1), encoding="utf-8")
     tmp.replace(out)
-    print(json.dumps({"new_bars": new, "conflicts": conf, "errors": errors,
-                      "rules": {k: {x: v[x] for x in ("closed", "open", "sum_r", "status")}
+    print(json.dumps({"version": rep["version"], "new_bars": new, "conflicts": conf, "errors": errors,
+                      "stale": [s for s, v in rep["stale"].items() if v],
+                      "vanished": len(rep["reconcile"]["vanished"]),
+                      "rules": {k: {x: v[x] for x in ("closed", "open", "pending", "data_gap", "sum_r", "status")}
                                 for k, v in rep["rules"].items()}}, ensure_ascii=True))
-    return 1 if errors and not new else 0
+    return 1 if errors or any(rep["stale"].values()) or rep["reconcile"]["vanished"] else 0
 
 
 if __name__ == "__main__":

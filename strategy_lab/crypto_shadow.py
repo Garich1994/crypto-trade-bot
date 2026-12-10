@@ -1,14 +1,15 @@
 """Crypto Shadow — виртуальная торговля вперёд по двум заранее зарегистрированным D1-правилам (только long, спот).
 
-Предрегистрация: docs/CRYPTO_SHADOW.md (правила, издержки, критерии — до первого прогона). Никаких заявок:
-модуль только читает закрытые дневные свечи, хранит их и пересчитывает журнал виртуальных сделок.
+Предрегистрация: docs/CRYPTO_SHADOW.md. Действующая версия — v2 (§6). v1 заменена ДО первого наблюдения
+вперёд (0 сделок; причины — §6). Никаких заявок: модуль читает закрытые дневные свечи, хранит их и
+пересчитывает журнал виртуальных сделок.
 
 Источник цен — Gemini spot (BTCUSD, ETHUSD, SOLUSD): в Source Policy это единственный крипто-источник
-с правом `private_reference` («эталон личной виртуальной торговли владельца»). Binance разрешён только для
-collect/store/research (исторические проверки), не как эталон виртуальной торговли вперёд.
+с правом `private_reference` («эталон личной виртуальной торговли владельца»).
 
-Журнал — детерминированная функция сохранённых баров: каждый цикл пересчитывает сделки с нуля, поэтому
-состояние не «дрейфует». Бары пишутся «первая версия побеждает», расхождения логируются в bar_conflicts.
+Журнал — детерминированная функция сохранённых баров (пересчёт с нуля каждый цикл). Чтобы пересчёт не мог
+«потерять» уже наблюдавшуюся сделку, каждая сделка при первом появлении фиксируется в `observed_trades`
+(никогда не удаляется); отчёт сравнивает пересчёт с наблюдениями и помечает расхождения.
 """
 from __future__ import annotations
 
@@ -20,12 +21,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 D_MS = 86_400_000
+VERSION = "v2"
 SYMBOLS = ("BTCUSD", "ETHUSD", "SOLUSD")
-#: Момент регистрации: учитываются только сигналы на барах, закрывшихся ПОСЛЕ него.
-FORWARD_START_MS = 1_796_947_200_000          # 2026-12-11T00:00:00Z — закрытие бара 2026-12-10
+#: v2: учитываются сигналы на барах, ЗАКРЫВШИХСЯ НЕ РАНЬШЕ этого момента (включительно).
+#: 2026-12-12T00:00Z — закрытие бара 2026-12-11, первого бара, открывшегося после регистрации v2.
+FORWARD_START_MS = 1_797_033_600_000
 NOTIONAL_USD = 1000.0                         # виртуальный объём позиции (≤ лимита владельца $1 000)
 MAX_OPEN_PER_RULE = 3                         # не больше 3 открытых позиций на правило (≤ лимита владельца)
-COSTS = {"base": 0.0030, "stress": 0.0060}    # доля на сторону: Alpaca taker 0.25 % + 0.05 % проскальзывания; ×2
+COSTS = {"base": 0.0030, "stress": 0.0060}    # доля на сторону: Alpaca taker 0.25 % + 0.05 %; ×2
+STALE_AFTER_MS = 2 * D_MS                     # последний закрытый бар старше — данные устарели
+LIVE_WINDOW_MS = 26 * 3_600_000               # сделка «наблюдалась вовремя», если записана ≤ 26 ч после входа
 
 
 @dataclass(frozen=True)
@@ -42,7 +47,6 @@ RULES = (
          {"sma": 100, "atr": 14, "stop_atr": 3.0}),
 )
 
-# Критерии — те же пороги, что у gate g1 MT5 Shadow (docs/CRYPTO_SHADOW.md §4).
 GATE = {"min_trades": 40, "min_days": 10, "min_exp_r": 0.10, "min_pf": 1.15, "max_dd_r": 12.0,
         "reject_trades": 80}
 
@@ -80,18 +84,20 @@ def sma(x, n: int) -> list[float]:
 
 
 # ── правила и сопровождение ─────────────────────────────────────────────────────────────────────────────────
-def contiguous(bars: list[dict]) -> list[dict]:
-    """Хвост без пропусков дней (правила требуют непрерывного ряда)."""
-    out: list[dict] = []
+def segments(bars: list[dict]) -> list[list[dict]]:
+    """Непрерывные по дням участки (v2: пропуск дня делит ряд, а не отбрасывает всё до него)."""
+    out: list[list[dict]] = []
     for b in sorted(bars, key=lambda r: r["t"]):
-        if out and b["t"] != out[-1]["t"] + D_MS:
-            out = []
-        out.append(b)
+        if out and b["t"] == out[-1][-1]["t"]:
+            continue
+        if not out or b["t"] != out[-1][-1]["t"] + D_MS:
+            out.append([])
+        out[-1].append(b)
     return out
 
 
 def _signals(rule: Rule, b: list[dict]) -> list[tuple[int, float]]:
-    """[(индекс сигнального бара, стоп)] — сигнал известен на закрытии бара i, вход по его закрытию."""
+    """[(индекс сигнального бара i, расстояние до стопа)] — сигнал известен на закрытии бара i."""
     h, l, c = [x["h"] for x in b], [x["l"] for x in b], [x["c"] for x in b]  # noqa: E741
     p = rule.params
     a = atr(h, l, c, p["atr"])
@@ -102,33 +108,34 @@ def _signals(rule: Rule, b: list[dict]) -> list[tuple[int, float]]:
             if rng <= 0 or math.isnan(a[i - 1]) or math.isnan(a[i]):
                 continue
             if rng > p["k"] * a[i - 1] and (c[i] - l[i]) / rng > p["pos"]:
-                out.append((i, c[i] - p["stop_atr"] * a[i]))
+                out.append((i, p["stop_atr"] * a[i]))
     elif rule.name == "trend_sma100_d1":
         s = sma(c, p["sma"])
         for i in range(1, len(b)):
             if math.isnan(s[i - 1]) or math.isnan(a[i]):
                 continue
             if c[i] > s[i] and c[i - 1] <= s[i - 1]:
-                out.append((i, c[i] - p["stop_atr"] * a[i]))
+                out.append((i, p["stop_atr"] * a[i]))
     else:
         raise ValueError(rule.name)
     return out
 
 
-def _walk(rule: Rule, b: list[dict], i: int, entry: float, stop: float) -> dict | None:
-    """Сопровождение с бара i+1. None — позиция открыта. Гэп через стоп/цель — исполнение по открытию."""
+def _walk(rule: Rule, b: list[dict], e: int, entry: float, stop: float) -> dict | None:
+    """Сопровождение с бара входа e (вход по его открытию). None — позиция открыта на конце участка.
+    Стоп проверяется первым; гэп через стоп/цель — исполнение по открытию бара."""
     p = rule.params
     target = entry + p["rr"] * (entry - stop) if "rr" in p else None
     s = sma([x["c"] for x in b], p["sma"]) if "sma" in p else None
-    for j in range(i + 1, len(b)):
+    for j in range(e, len(b)):
         o, hi, lo, cl = b[j]["o"], b[j]["h"], b[j]["l"], b[j]["c"]
-        if lo <= stop:                                   # стоп первым (консервативно)
+        if lo <= stop:
             return {"j": j, "exit": min(o, stop), "reason": "stop"}
         if target is not None and hi >= target:
             return {"j": j, "exit": max(o, target), "reason": "target"}
-        if s is not None and cl < s[j]:
+        if s is not None and not math.isnan(s[j]) and cl < s[j]:
             return {"j": j, "exit": cl, "reason": "trend_exit"}
-        if "max_bars" in p and j - i >= p["max_bars"]:
+        if "max_bars" in p and j - e + 1 >= p["max_bars"]:
             return {"j": j, "exit": cl, "reason": "time"}
     return None
 
@@ -138,41 +145,62 @@ def net_r(entry: float, exit_: float, stop: float, cost: float) -> float:
 
 
 def trades_for(rule: Rule, symbol: str, bars: list[dict], *, start_ms: int = FORWARD_START_MS) -> list[dict]:
-    """Виртуальные сделки одного правила по одной монете (одна позиция за раз)."""
-    b = contiguous(bars)
-    out, busy_until = [], -1
-    for i, stop in _signals(rule, b):
-        tclose = b[i]["t"] + D_MS
-        if tclose <= start_ms or i <= busy_until:
-            continue
-        entry = b[i]["c"]
-        if not (0 < stop < entry):
-            continue
-        ex = _walk(rule, b, i, entry, stop)
-        tr = {"rule": rule.name, "symbol": symbol, "entry_t": tclose, "entry": entry, "stop": stop,
-              "qty": NOTIONAL_USD / entry, "status": "open", "exit_t": None, "exit": None, "reason": None}
-        if ex is None:
-            last = b[-1]["c"]
-            tr["mark"] = last
-            tr["open_r"] = net_r(entry, last, stop, COSTS["base"])
+    """Виртуальные сделки одного правила по одной монете (одна позиция за раз).
+
+    v2: вход — по ОТКРЫТИЮ следующего бара (первая цена, доступная после того, как сигнал стал известен);
+    стоп/цель отсчитываются от цены входа. Если за сигнальным баром следует пропуск данных — сигнал
+    помечается `data_gap`; если позиция дошла до пропуска открытой — тоже `data_gap` (исход неизвестен).
+    """
+    out: list[dict] = []
+    segs = segments(bars)
+    for k, b in enumerate(segs):
+        tail_gap = k < len(segs) - 1                       # после участка есть пропуск
+        busy_until = -1
+        for i, dist in _signals(rule, b):
+            tclose = b[i]["t"] + D_MS
+            if tclose < start_ms or i <= busy_until:
+                continue
+            base = {"version": VERSION, "rule": rule.name, "symbol": symbol, "signal_t": b[i]["t"]}
+            if i + 1 >= len(b):
+                if tail_gap:
+                    out.append({**base, "status": "data_gap", "entry_t": None, "exit_t": None})
+                else:
+                    out.append({**base, "status": "pending", "entry_t": None, "exit_t": None})
+                break
+            e = i + 1
+            entry = b[e]["o"]
+            stop = entry - dist
+            if not (0 < stop < entry):
+                continue
+            tr = {**base, "entry_t": b[e]["t"], "entry": entry, "stop": stop, "qty": NOTIONAL_USD / entry,
+                  "status": "open", "exit_t": None, "exit": None, "reason": None}
+            ex = _walk(rule, b, e, entry, stop)
+            if ex is None:
+                last = b[-1]["c"]
+                tr.update(status="data_gap" if tail_gap else "open", mark=last,
+                          open_r=net_r(entry, last, stop, COSTS["base"]))
+                out.append(tr)
+                break
+            tr.update(status="closed", exit_t=b[ex["j"]]["t"] + D_MS, exit=ex["exit"], reason=ex["reason"],
+                      bars=ex["j"] - e + 1)
+            for name, c in COSTS.items():
+                tr[f"r_{name}"] = net_r(entry, ex["exit"], stop, c)
+                tr[f"usd_{name}"] = tr["qty"] * (ex["exit"] - entry) - c * tr["qty"] * (entry + ex["exit"])
             out.append(tr)
-            break
-        tr.update(status="closed", exit_t=b[ex["j"]]["t"] + D_MS, exit=ex["exit"], reason=ex["reason"],
-                  bars=ex["j"] - i)
-        for k, c in COSTS.items():
-            tr[f"r_{k}"] = net_r(entry, ex["exit"], stop, c)
-            tr[f"usd_{k}"] = tr["qty"] * (ex["exit"] - entry) - c * tr["qty"] * (entry + ex["exit"])
-        out.append(tr)
-        busy_until = ex["j"]
+            busy_until = ex["j"]
     return out
 
 
 def apply_open_limit(trades: list[dict]) -> list[dict]:
-    """Не больше MAX_OPEN_PER_RULE одновременно открытых позиций на правило (лишние — пропуск)."""
+    """Не больше MAX_OPEN_PER_RULE одновременно открытых позиций на правило (лишние — skipped_limit)."""
     kept, by_rule = [], {}
-    for t in sorted(trades, key=lambda x: (x["entry_t"], x["symbol"])):
+    for t in sorted(trades, key=lambda x: (x["entry_t"] or x["signal_t"] + D_MS, x["symbol"])):
+        if t["entry_t"] is None:
+            kept.append(t)
+            continue
         live = [k for k in by_rule.get(t["rule"], []) if k["exit_t"] is None or k["exit_t"] > t["entry_t"]]
         if len(live) >= MAX_OPEN_PER_RULE:
+            kept.append({**t, "status": "skipped_limit"})
             continue
         by_rule.setdefault(t["rule"], []).append(t)
         kept.append(t)
@@ -180,7 +208,8 @@ def apply_open_limit(trades: list[dict]) -> list[dict]:
 
 
 def summary(trades: list[dict]) -> dict:
-    closed = [t for t in trades if t["status"] == "closed"]
+    # v2: просадка — по хронологии ЗАКРЫТИЯ сделок (а не по порядку входов).
+    closed = sorted((t for t in trades if t["status"] == "closed"), key=lambda t: (t["exit_t"], t["entry_t"]))
     r = [t["r_base"] for t in closed]
     rs = [t["r_stress"] for t in closed]
     gains, losses = sum(x for x in r if x > 0), -sum(x for x in r if x < 0)
@@ -200,7 +229,8 @@ def summary(trades: list[dict]) -> dict:
         status = "candidate"
     else:
         status = "observe"
-    return {"closed": n, "open": sum(1 for t in trades if t["status"] == "open"),
+    cnt = {s: sum(1 for t in trades if t["status"] == s) for s in ("open", "pending", "data_gap", "skipped_limit")}
+    return {"closed": n, **cnt,
             "wins": sum(1 for x in r if x > 0), "sum_r": round(sum(r), 4), "exp_r": None if exp_r is None
             else round(exp_r, 4), "exp_r_stress": round(sum(rs) / n, 4) if n else None,
             "pf": round(gains / losses, 3) if losses else None, "max_dd_r": round(dd, 3),
@@ -214,6 +244,9 @@ create table if not exists bars(source text, symbol text, t integer, o real, h r
 create table if not exists bar_conflicts(source text, symbol text, t integer, stored text, incoming text,
   seen_at integer);
 create table if not exists runs(t integer, code_hash text, new_bars integer, conflicts integer, note text);
+create table if not exists observed_trades(version text, rule text, symbol text, signal_t integer,
+  first_seen_at integer, first_snapshot text, last_seen_at integer, last_snapshot text,
+  primary key(version, rule, symbol, signal_t));
 """
 
 
@@ -246,13 +279,48 @@ def load_bars(con: sqlite3.Connection, source: str, symbol: str) -> list[dict]:
     return [dict(zip("tohlcv", r)) for r in con.execute(q, (source, symbol))]
 
 
-def journal(con: sqlite3.Connection, source: str = "gemini", *, start_ms: int = FORWARD_START_MS) -> dict:
-    trades = []
+def record_observed(con: sqlite3.Connection, trades: list[dict], now_ms: int) -> None:
+    """Первое появление сделки фиксируется навсегда; последнее — обновляется."""
+    for t in trades:
+        key = (t["version"], t["rule"], t["symbol"], t["signal_t"])
+        snap = json.dumps(t, sort_keys=True, default=str)
+        if con.execute("select 1 from observed_trades where version=? and rule=? and symbol=? and signal_t=?",
+                       key).fetchone() is None:
+            con.execute("insert into observed_trades values(?,?,?,?,?,?,?,?)", (*key, now_ms, snap, now_ms, snap))
+        else:
+            con.execute("update observed_trades set last_seen_at=?, last_snapshot=? where version=? and rule=? "
+                        "and symbol=? and signal_t=?", (now_ms, snap, *key))
+    con.commit()
+
+
+def reconcile(con: sqlite3.Connection, trades: list[dict]) -> dict:
+    """Сравнение пересчёта с наблюдениями: исчезнувшие сделки и сделки, впервые записанные с опозданием."""
+    now_keys = {(t["rule"], t["symbol"], t["signal_t"]) for t in trades}
+    vanished, late, live = [], 0, 0
+    for rule, sym, sig, first, snap in con.execute(
+            "select rule, symbol, signal_t, first_seen_at, first_snapshot from observed_trades where version=?",
+            (VERSION,)):
+        if (rule, sym, sig) not in now_keys:
+            vanished.append({"rule": rule, "symbol": sym, "signal_t": sig, "first_seen_at": first})
+        if first <= sig + D_MS + LIVE_WINDOW_MS:
+            live += 1
+        else:
+            late += 1
+    return {"vanished": vanished, "observed_live": live, "reconstructed_late": late}
+
+
+def journal(con: sqlite3.Connection, source: str = "gemini", *, start_ms: int = FORWARD_START_MS,
+            now_ms: int | None = None) -> dict:
+    trades, last = [], {}
     for rule in RULES:
         for s in SYMBOLS:
-            trades += trades_for(rule, s, load_bars(con, source, s), start_ms=start_ms)
+            bars = load_bars(con, source, s)
+            last[s] = bars[-1]["t"] if bars else None
+            trades += trades_for(rule, s, bars, start_ms=start_ms)
     trades = apply_open_limit(trades)
-    return {"forward_start": start_ms, "code_hash": code_hash(),
+    stale = {s: (t is None or (now_ms is not None and now_ms - (t + D_MS) > STALE_AFTER_MS)) for s, t in last.items()}
+    return {"version": VERSION, "forward_start": start_ms, "code_hash": code_hash(), "stale": stale,
+            "last_bar_open": last,
             "rules": {r.name: {"title": r.title, "params": r.params,
                                **summary([t for t in trades if t["rule"] == r.name])} for r in RULES},
             "trades": trades}
