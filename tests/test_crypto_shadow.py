@@ -1,7 +1,35 @@
 """Crypto Shadow v2: правила, сопровождение, издержки, лимит позиций, хранилище и регрессии аудита v1 (без сети)."""
+import contextlib
+import inspect
+import math
+import os
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+
 import math
 
 from strategy_lab import crypto_shadow as cs
+
+def approx(x, rel=1e-9, abs_=1e-12):
+    class _A:
+        def __eq__(self, o):
+            return math.isclose(o, x, rel_tol=rel, abs_tol=abs_)
+
+        def __repr__(self):
+            return f"approx({x})"
+    return _A()
+
+
+@contextlib.contextmanager
+def raises(exc):
+    try:
+        yield
+    except exc:
+        return
+    raise AssertionError(f"ожидалось {exc.__name__}")
+
 
 D = cs.D_MS
 T0 = 1_700_006_400_000 - (1_700_006_400_000 % D)
@@ -30,26 +58,26 @@ def vb_series(after):
     return b
 
 
-def test_indicators():
+def case_indicators():
     assert cs.sma([1, 2, 3, 4], 2)[1:] == [1.5, 2.5, 3.5]
     a = cs.atr([2, 2, 2], [1, 1, 1], [1.5, 1.5, 1.5], 2)
     assert math.isnan(a[0]) and a[1] == 1.0 and a[2] == 1.0
 
 
-def test_vb_entry_next_open_and_target():
+def case_vb_entry_next_open_and_target():
     after = [{"o": 110 + 3 * k, "h": 112 + 3 * k, "l": 109 + 3 * k, "c": 111 + 3 * k} for k in range(10)]
     t = cs.trades_for(VB, "BTCUSD", vb_series(after), start_ms=0)[0]
     assert t["entry"] == 110 and t["entry_t"] == T0 + 31 * D          # вход по открытию следующего бара
     assert t["reason"] == "target" and t["r_stress"] < t["r_base"] < 2.5
 
 
-def test_stop_first_and_gap_fill():
+def case_stop_first_and_gap_fill():
     t = cs.trades_for(VB, "BTCUSD", vb_series([{"o": 110, "h": 110, "l": 110, "c": 110},
                                               {"o": 90, "h": 200, "l": 80, "c": 100}]), start_ms=0)[0]
     assert t["reason"] == "stop" and t["exit"] == 90
 
 
-def test_time_exit_counts_entry_bar():
+def case_time_exit_counts_entry_bar():
     b = bars([100.0] * 30, rng=0.001)
     b.append({"t": T0 + 30 * D, "o": 100, "h": 101, "l": 99.9, "c": 100.95, "v": 1})
     b += bars([100.95] * 25, rng=0.0005, start=T0 + 31 * D)
@@ -57,25 +85,25 @@ def test_time_exit_counts_entry_bar():
     assert t["reason"] == "time" and t["bars"] == 20
 
 
-def test_trend_cross_and_exit():
+def case_trend_cross_and_exit():
     closes = [100 - 0.1 * i for i in range(120)] + [101, 103, 105, 107] + [80]
     t = cs.trades_for(TREND, "ETHUSD", bars(closes, rng=0.002), start_ms=0)
     assert t and t[0]["entry"] == 101                                 # открытие бара после пересечения
     assert t[0]["reason"] in ("stop", "trend_exit")
 
 
-def test_signal_on_last_bar_is_pending():
+def case_signal_on_last_bar_is_pending():
     t = cs.trades_for(VB, "BTCUSD", vb_series([]), start_ms=0)
     assert [x["status"] for x in t] == ["pending"]
 
 
-def test_open_limit():
+def case_open_limit():
     mk = lambda s, t: {"rule": "r", "symbol": s, "signal_t": t, "entry_t": t, "exit_t": None}  # noqa: E731
     kept = cs.apply_open_limit([mk("A", 1), mk("B", 2), mk("C", 3), mk("D", 4)])
     assert [k.get("status") for k in kept] == [None, None, None, "skipped_limit"]
 
 
-def test_summary_statuses():
+def case_summary_statuses():
     def tr(r, i):
         return {"status": "closed", "r_base": r, "r_stress": r - 0.1, "usd_base": r, "entry_t": i * D,
                 "exit_t": i * D + D}
@@ -85,7 +113,7 @@ def test_summary_statuses():
     assert good["status"] == "candidate" and good["pf"] == 1.333
 
 
-def test_store_conflicts_first_wins(tmp_path):
+def case_store_conflicts_first_wins(tmp_path):
     con = cs.connect(tmp_path / "s.db")
     b = bars([100.0, 101.0])
     assert cs.store_bars(con, "gemini", "BTCUSD", b, 1) == (2, 0)
@@ -95,7 +123,7 @@ def test_store_conflicts_first_wins(tmp_path):
 
 
 # ── регрессии аудита v1 (docs/CRYPTO_SHADOW.md §6) ─────────────────────────────────────────────────────────
-def test_reg1_forward_start_inclusive():
+def case_reg1_forward_start_inclusive():
     """v1: бар, закрывшийся ровно в FORWARD_START_MS, исключался (tclose <= start)."""
     b = vb_series([{"o": 110, "h": 111, "l": 109, "c": 110}])
     start = T0 + 31 * D                                               # = закрытие сигнального бара
@@ -103,13 +131,13 @@ def test_reg1_forward_start_inclusive():
     assert cs.trades_for(VB, "BTCUSD", b, start_ms=start + 1) == []
 
 
-def test_reg2_entry_not_at_signal_close():
+def case_reg2_entry_not_at_signal_close():
     """v1 входил по закрытию сигнального бара — цене, недоступной в момент, когда сигнал стал известен."""
     t = cs.trades_for(VB, "BTCUSD", vb_series([{"o": 112, "h": 113, "l": 111, "c": 112}]), start_ms=0)[0]
     assert t["entry"] == 112 != 109.5
 
 
-def test_reg3_drawdown_by_exit_chronology():
+def case_reg3_drawdown_by_exit_chronology():
     """v1 считал просадку в порядке входов."""
     long_win = {"status": "closed", "r_base": 3.0, "r_stress": 2.9, "usd_base": 0, "entry_t": 0, "exit_t": 10 * D}
     l1 = {"status": "closed", "r_base": -1.0, "r_stress": -1.1, "usd_base": 0, "entry_t": 1 * D, "exit_t": 2 * D}
@@ -120,7 +148,7 @@ def test_reg3_drawdown_by_exit_chronology():
     assert cs.summary([w2, l1, l2])["max_dd_r"] == 1.0
 
 
-def test_reg4_gap_keeps_earlier_trades():
+def case_reg4_gap_keeps_earlier_trades():
     """v1 (contiguous) отбрасывал всё до пропуска — уже записанные сделки исчезали из журнала."""
     after = [{"o": 110 + 3 * k, "h": 112 + 3 * k, "l": 109 + 3 * k, "c": 111 + 3 * k} for k in range(10)]
     b = vb_series(after)
@@ -129,13 +157,13 @@ def test_reg4_gap_keeps_earlier_trades():
     assert cs.trades_for(VB, "BTCUSD", later, start_ms=0)[:len(before)] == before
 
 
-def test_reg4_open_position_into_gap_is_flagged():
+def case_reg4_open_position_into_gap_is_flagged():
     b = vb_series([{"o": 110, "h": 111, "l": 109, "c": 110}]) + bars([110.0] * 3, start=T0 + 40 * D)
     t = cs.trades_for(VB, "BTCUSD", b, start_ms=0)[0]
     assert t["status"] == "data_gap"
 
 
-def test_reg8_observed_trades_never_vanish(tmp_path):
+def case_reg8_observed_trades_never_vanish(tmp_path):
     con = cs.connect(tmp_path / "s.db")
     tr = {"version": cs.VERSION, "rule": "vb_long_d1", "symbol": "BTCUSD", "signal_t": T0, "status": "open"}
     cs.record_observed(con, [tr], now_ms=T0 + D + 3_600_000)
@@ -145,7 +173,7 @@ def test_reg8_observed_trades_never_vanish(tmp_path):
     assert cs.reconcile(con, [tr])["reconstructed_late"] == 1
 
 
-def test_reg7_stale_flag(tmp_path):
+def case_reg7_stale_flag(tmp_path):
     con = cs.connect(tmp_path / "s.db")
     cs.store_bars(con, "gemini", "BTCUSD", bars([100.0] * 3), 1)
     rep = cs.journal(con, "gemini", start_ms=0, now_ms=T0 + 3 * D + 1)
@@ -153,5 +181,55 @@ def test_reg7_stale_flag(tmp_path):
     assert cs.journal(con, "gemini", start_ms=0, now_ms=T0 + 10 * D)["stale"]["BTCUSD"] is True
 
 
-def test_v2_forward_start():
+def case_v2_forward_start():
     assert cs.VERSION == "v2" and cs.FORWARD_START_MS == 1_797_033_600_000 and cs.FORWARD_START_MS % D == 0
+
+
+# ── запуск через unittest (CI: python -m unittest discover) ──────────────────────────────────────────────────
+class _MonkeyPatch:
+    def __init__(self):
+        self._undo = []
+
+    def setattr(self, obj, name, value):
+        old = getattr(obj, name)
+        self._undo.append(lambda: setattr(obj, name, old))
+        setattr(obj, name, value)
+
+    def setenv(self, key, value):
+        old = os.environ.get(key)
+        self._undo.append(lambda: os.environ.pop(key, None) if old is None else os.environ.__setitem__(key, old))
+        os.environ[key] = value
+
+    def undo(self):
+        while self._undo:
+            self._undo.pop()()
+
+
+class Cases(unittest.TestCase):
+    pass
+
+
+def _make(fn):
+    params = inspect.signature(fn).parameters
+
+    def run(self):
+        mp, tmp = _MonkeyPatch(), tempfile.mkdtemp()
+        kw = {}
+        if "tmp_path" in params:
+            kw["tmp_path"] = Path(tmp)
+        if "monkeypatch" in params:
+            kw["monkeypatch"] = mp
+        if "owner" in params:
+            mp.setenv("OWNER_TELEGRAM_IDS", "1")
+            kw["owner"] = None
+        try:
+            fn(**kw)
+        finally:
+            mp.undo()
+            shutil.rmtree(tmp, ignore_errors=True)
+    return run
+
+
+for _n, _f in list(globals().items()):
+    if _n.startswith("case_") and callable(_f):
+        setattr(Cases, "test_" + _n[5:], _make(_f))
