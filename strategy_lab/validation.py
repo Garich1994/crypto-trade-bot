@@ -614,14 +614,16 @@ _R_COLS = ("r_net", "r", "net_r")
 
 
 def read_csv(path) -> dict:
-    """CSV ряда доходностей (date, gross_ret, net_ret[, turnover]) или списка сделок
-    (entry_t|entry_time, r|r_net[, exit_t, symbol, r_gross]). Тип определяется по заголовку."""
+    """CSV ряда доходностей (date, gross_ret, net_ret[, turnover]; краткая форма `date,ret` — ret = net_ret) или
+    списка сделок (entry_t|entry_time, r|r_net[, exit_t, symbol, r_gross]). Тип определяется по заголовку."""
     with open(path, newline="", encoding="utf-8-sig") as f:
         rows = list(csv.DictReader(f))
     if not rows:
         return {"kind": "empty", "rows": 0}
     cols = {c.strip().lower(): c for c in rows[0].keys() if c}
     pick = lambda names: next((cols[c] for c in names if c in cols), None)  # noqa: E731
+    if "net_ret" not in cols and "ret" in cols:
+        cols["net_ret"] = cols["ret"]
     if "net_ret" in cols:
         tc = pick(_TIME_COLS)
         if tc is None:
