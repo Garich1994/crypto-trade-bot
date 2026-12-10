@@ -189,6 +189,27 @@ function bookBlock(b) {
       ["заявка", (x) => (SIDE_ALP[x.side] || x.side) + " " + x.qty], ["причина", (x) => x.why]], b.canceled_recent, "", { short: true })) : null);
 }
 
+// профиль CORE: портфельные модели (исследовательские модели и эталоны, не подтверждённые стратегии)
+const ROLE_RU = { control: "контроль CORE", model: "исследовательская модель", comparison: "сравнение (HRP)" };
+const pp = (v) => (v == null ? "—" : signed(v, 2) + " п.п.");
+const alloc = (b) => (b.allocation || []).map((x) => `${x.symbol} ${num(x.weight_pct, 1)} %`).join(" · ") || "деньги";
+
+function coreBlock(c) {
+  if (!c || c.status === "not_started" || !(c.books || []).length) return card(["Профиль CORE · портфельные модели ", contourTag("виртуально")],
+    empty(c && c.status === "error" ? "Профиль CORE: нет данных (" + (c.detail || c.status) + ")." : "Книги CORE появятся после первого прохода с профилем CORE."));
+  const books = c.books;
+  return card(["Профиль CORE · портфельные модели ", contourTag("виртуально · benchmark / managed beta experiment")],
+    table([["книга", (b) => b.strategy_id + " v" + b.version], ["роль", (b) => ROLE_RU[b.role] || b.role], ["средства", (b) => usd(b.equity_usd), 1],
+      ["доходность", (b) => pctS(b.return_pct), 1], ["просадка", (b) => pct2(b.max_drawdown_pct), 1], ["в бумагах", (b) => pct2(b.exposure_pct), 1],
+      ["дивиденды", (b) => usd(b.dividends_usd), 1], ["издержки", (b) => usd(b.costs_usd), 1],
+      ["к EW6", (b) => pp(b.vs_ew6_pp), 1], ["к 60/40", (b) => pp(b.vs_6040_pp), 1], ["оценка", (b) => b.last_mark_session || "—"]], books, "книг нет"),
+    card("Распределение книг CORE (доля средств; деньги модели — в BIL)", table([["книга", (b) => b.strategy_id], ["распределение", alloc],
+      ["пересмотр", (b) => (b.last_rebalance ? `${b.last_rebalance.decision_session} → ${b.last_rebalance.fill_session || "—"} · ${REB_RU[b.last_rebalance.state] || b.last_rebalance.state}` : "—")]],
+      books, "", { short: true })),
+    note((c.note || "") + " " + (c.comparison_note || ""), "mt"),
+    note("Исторический прогон: все модели — эталоны (benchmark-worthy), активная добавка к контролю не подтверждена. Подробности — docs/CORE_PORTFOLIO.md.", "mt"));
+}
+
 function alpacaShadowBlock(s) {
   if (!s) return [card(null, empty("Alpaca Shadow появится после обновления выгрузки на ПК владельца."))];
   if (s.status === "no_journal") return [card(null, empty("Теневой отдел Alpaca ещё не запускался (задание владельца: scripts/alpaca_shadow_cycle.py --once)."))];
@@ -204,8 +225,9 @@ function alpacaShadowBlock(s) {
         row("Лимиты владельца (без изменений)", `позиций ≤ ${L.max_open_positions ?? "—"} · номинал ≤ ${usd(L.max_position_usd, 0)} и ≤ ${L.max_position_pct ?? "—"} % средств · дневной убыток ≤ ${usd(L.max_daily_loss_usd, 0)}`)),
       note(s.note || "", "mt")),
     ...books.map(bookBlock),
+    coreBlock(s.core),
     card("Перенос в Alpaca Paper — структурные ограничения исполнителя", rows(...(s.paper_transfer_blockers || []).map((x) => row(TRANSFER_RU[x.code] || x.code, x.detail))),
-      note((s.costs_note || "") + ". " + (s.data_note || "") + ". Дивиденды не начисляются, сплиты не обрабатываются.", "mt")),
+      note((s.costs_note || "") + ". " + (s.data_note || "") + ". В книгах с лимитами владельца дивиденды не начисляются, сплиты не обрабатываются; в профиле CORE — учитываются по корпоративным действиям Alpaca.", "mt")),
   ];
 }
 

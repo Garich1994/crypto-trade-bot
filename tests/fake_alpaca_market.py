@@ -13,7 +13,7 @@ from brokers.alpaca.http import AlpacaHTTP, RateLimiter
 
 HOLIDAYS = {"2026-11-26", "2026-12-25", "2027-01-01"}
 BASE_PX = {"SPY": (725.0, 725.0), "TLT": (90.0, 90.0), "GLD": (380.0, 380.0), "QQQ": (610.0, 610.0),
-           "IWM": (240.0, 240.0), "EFA": (95.0, 95.0)}
+           "IWM": (240.0, 240.0), "EFA": (95.0, 95.0), "IEF": (96.0, 96.0), "VNQ": (92.0, 92.0), "BIL": (91.5, 91.5)}
 
 
 def sessions(start: str, end: str) -> list[str]:
@@ -38,6 +38,8 @@ class FakeMarket:
         self.px: dict[str, dict[str, tuple[float, float]]] = {}     # символ → день → (открытие, закрытие)
         self.missing: set[tuple[str, str]] = set()                    # (символ, день) без свечи
         self.equity = equity
+        self.actions: list[dict] = []                                 # корпоративные действия (дивиденды, сплиты)
+        self.adj: dict[str, float] = {}                               # символ → множитель поправленной цены
         self.calls: list[tuple[str, str]] = []
         self.writes: list[tuple[str, str]] = []
 
@@ -72,6 +74,9 @@ class FakeMarket:
                 for d in self.days:
                     if lo <= d <= hi and at(d, 14, 30) <= self.now and (sym, d) not in self.missing:
                         o, c = self.oc(sym, d)
+                        if params.get("adjustment") == "all":
+                            f = self.adj.get(sym, 1.0)
+                            o, c = o * f, c * f
                         out.append({"t": f"{d}T05:00:00Z", "o": o, "h": max(o, c), "l": min(o, c), "c": c,
                                     "v": 1000, "n": 10, "vw": (o + c) / 2})
                 return out
@@ -79,6 +84,13 @@ class FakeMarket:
                 return 200, {"bars": {syms[0]: rows(syms[0])}, "next_page_token": "p2"}
             rest = syms[1:] if params.get("page_token") else syms
             return 200, {"bars": {s: rows(s) for s in rest}, "next_page_token": None}
+        if u.hostname == "data.alpaca.markets" and p == "/v1/corporate-actions":
+            syms = set(params["symbols"].split(","))
+            ca: dict = {}
+            for x in self.actions:
+                if x["symbol"] in syms and params["start"] <= x["ex_date"] <= params["end"]:
+                    ca.setdefault(x["type"], []).append({k: v for k, v in x.items() if k != "type"})
+            return 200, {"corporate_actions": ca, "next_page_token": None}
         assert u.hostname == "paper-api.alpaca.markets", url
         if p == "/v2/calendar":
             return 200, [{"date": d, "open": "09:30", "close": "16:00", "session_open": "0400",

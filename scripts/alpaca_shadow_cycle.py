@@ -5,7 +5,8 @@
 
 --once    календарь биржи и дневные свечи IEX (только чтение) → виртуальные исполнения → оценка → ребалансировка
           по расписанию → сверка. Повтор в тот же день ничего не дублирует. Задание Windows создаёт владелец
-          (docs/ALPACA_SHADOW_DESK.md).
+          (docs/ALPACA_SHADOW_DESK.md). В том же проходе — профиль CORE (портфельные модели, docs/CORE_PORTFOLIO.md):
+          свои книги и таблицы core_*, корпоративные действия Alpaca (только чтение); новых параметров нет.
 --report  результаты из журнала, без сети.
 
 Ключи Paper — из ~/cp-private/alpaca.env(.txt) тем же загрузчиком, что у scripts/alpaca_probe.py; нигде не печатаются.
@@ -54,6 +55,19 @@ class FileLock:
 def brief(summary: dict) -> list[dict]:
     return [{k: b.get(k) for k in ("strategy_id", "kind", "equity_usd", "net_pnl_usd", "return_pct", "max_drawdown_pct",
                                    "open_total", "closed_trades", "last_mark_session")} for b in summary["books"]]
+
+
+def brief_core(rep: dict | None, summary: dict) -> dict | None:
+    """Профиль CORE (портфельные модели, виртуально): итог шага и книги одной строкой журнала прохода."""
+    if not rep and not (summary.get("core") or {}).get("books"):
+        return None
+    rep = rep or {}
+    return {"status": rep.get("status"), "fills": rep.get("fills"), "dividends": rep.get("dividends"),
+            "rebalances": len(rep.get("rebalances") or []), "waiting": len(rep.get("waiting") or []),
+            "reconcile_ok": (rep.get("reconcile") or {}).get("ok"), "error": rep.get("error"),
+            "books": [{k: b.get(k) for k in ("strategy_id", "equity_usd", "return_pct", "max_drawdown_pct",
+                                             "exposure_pct", "last_mark_session")}
+                      for b in (summary.get("core") or {}).get("books") or []]}
 
 
 def main(argv=None) -> int:
@@ -110,7 +124,7 @@ def main(argv=None) -> int:
                "fills": rep.get("fills"), "canceled": rep.get("canceled"), "marks": rep.get("marks"),
                "rebalances": rep.get("rebalances"), "waiting": rep.get("waiting"),
                "reconcile_ok": (rep.get("reconcile") or {}).get("ok"), "error": rep.get("error"),
-               "books": brief(SD.summarize(journal.con))}
+               "books": brief(summ := SD.summarize(journal.con)), "core": brief_core(rep.get("core"), summ)}
     finally:
         journal.close()
         lock.release()

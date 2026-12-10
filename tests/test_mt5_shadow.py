@@ -124,6 +124,16 @@ SPEC = {"name": "EURUSD", "point": 1e-5, "trade_contract_size": 100000.0, "curre
         "swap_mode": 1, "swap_long": 0.0, "swap_short": 0.0, "swap_rollover3days": 3, "volume_min": 0.01}
 
 
+class FrozenFamilies(unittest.TestCase):
+    def test_new_research_families_do_not_enter_model(self):
+        from brokers.mt5.shadow import engine as E
+        self.assertEqual(len(E.SHADOW_FAMILIES), 18)
+        self.assertTrue(set(E.SHADOW_FAMILIES) <= set(FAM.FAMILIES))       # ни одно семейство модели не пропало
+        fams = {s["family"] for s in E.specs()}
+        self.assertTrue(fams <= set(E.SHADOW_FAMILIES))
+        self.assertFalse(any(f.startswith("htf_") for f in fams))          # обёртки пакета MTF — только исследование
+
+
 class CostModel(unittest.TestCase):
     def test_fixed_policy_equals_research_simulator(self):
         for seed in (1, 2, 3):

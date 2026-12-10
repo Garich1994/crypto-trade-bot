@@ -443,6 +443,7 @@ def agents_activity(private: Path, store, status: dict | None, *, lab_path=None,
                        "open_positions": (sh.get("totals") or {}).get("open_positions"),
                        "closed_trades": (sh.get("totals") or {}).get("closed_trades")},
             "alpaca_shadow": {"status": ash.get("status"), **(ash.get("runs") or {}),
-                              "books": len(ash.get("books") or []), "stale": ash.get("stale")},
+                              "books": len(ash.get("books") or []), "stale": ash.get("stale"),
+                              "core_books": len((ash.get("core") or {}).get("books") or [])},
             "research": safe(research_batches, private, lab_path),
             "note": "Все агенты — программные алгоритмы на ПК владельца; LLM в торговых решениях не участвует."}

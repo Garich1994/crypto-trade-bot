@@ -22,6 +22,7 @@ Execution → Performance Analyst → Director. Каждая роль выпол
 from __future__ import annotations
 
 import hashlib
+import importlib
 import inspect
 import json
 import math
@@ -276,7 +277,14 @@ def rule_hash(strategy: str) -> str | None:
     Изменилось после допуска — допуск недействителен до повторной проверки (изменённая стратегия = новая)."""
     if strategy not in FAM.FAMILIES:
         return None
-    h = hashlib.sha256(inspect.getsource(FAM.FAMILIES[strategy][1]).encode())
+    fn = FAM.FAMILIES[strategy][1]
+    h = hashlib.sha256(inspect.getsource(fn).encode())
+    # семейства-обёртки (HTF-фильтр): исходник базового правила и контекста старшего таймфрейма — тоже часть
+    # правила; у прежних семейств `rule_deps` нет, их отпечаток не меняется
+    for ref in getattr(fn, "rule_deps", ()):
+        mod, _, attr = ref.partition(":")
+        obj = importlib.import_module(mod)
+        h.update(inspect.getsource(getattr(obj, attr) if attr else obj).encode())
     for f in ("features.py", "simulator.py", "costs.py"):
         h.update((_RESEARCH_DIR / f).read_bytes())
     return h.hexdigest()[:16]
