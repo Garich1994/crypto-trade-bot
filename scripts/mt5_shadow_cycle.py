@@ -27,6 +27,7 @@ from brokers.mt5.shadow import analytics as A  # noqa: E402
 from brokers.mt5.shadow import engine as E  # noqa: E402
 from brokers.mt5.shadow.feed import ReadOnlyFeed  # noqa: E402
 from brokers.mt5.shadow.store import ShadowStore  # noqa: E402
+from brokers.mt5.shadow.gate import run as run_gate  # noqa: E402
 
 PRIVATE = Path.home() / "cp-private" / "mt5"
 
@@ -133,6 +134,7 @@ def main(argv=None, *, module=None, store_path=None, clock=time.time, sleep=time
     g.add_argument("--loop", type=int)
     g.add_argument("--replay", action="store_true")
     g.add_argument("--report", action="store_true")
+    g.add_argument("--gate", action="store_true", help="только ворота Shadow → кандидаты (чтение журнала)")
     ap.add_argument("--days", type=int, default=90)
     ap.add_argument("--tf", nargs="*", default=list(E.TFS))
     ap.add_argument("--registry", default=str(PRIVATE / "strategy_lab_mt5.db"))
@@ -144,6 +146,12 @@ def main(argv=None, *, module=None, store_path=None, clock=time.time, sleep=time
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     store = ShadowStore(store_path, clock=clock)
+    gate_dir = PRIVATE if store_path is None else Path(store_path).parent
+    if a.gate:
+        rep = run_gate(store.path, gate_dir, now=int(clock()))
+        print(json.dumps({k: rep.get(k) for k in ("gate_version", "model_version", "variants", "by_status")},
+                         ensure_ascii=False))
+        return 0
     if a.report:
         store.ensure_versions(E.VERSION)
         vers = {v["version"]: v for v in store.versions()}
@@ -187,6 +195,11 @@ def main(argv=None, *, module=None, store_path=None, clock=time.time, sleep=time
                              ensure_ascii=False), flush=True)
             if wd:
                 wd.cancel()
+            try:                                  # ворота после прохода; их сбой не влияет на журнал Shadow
+                g = run_gate(store.path, gate_dir, now=int(clock()))
+                print(json.dumps({"gate": g.get("by_status")}, ensure_ascii=False), flush=True)
+            except Exception as e:  # noqa: BLE001
+                print(json.dumps({"gate_error": f"{type(e).__name__}: {str(e)[:200]}"}, ensure_ascii=False), flush=True)
             k += 1
             if n and k >= n:
                 return 0
