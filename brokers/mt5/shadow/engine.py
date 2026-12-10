@@ -44,6 +44,12 @@ STOP_SLIP_SPREADS = 1.0
 REF_SPREAD_TFS = ("4h", "1d")
 #: (политика, R:R) — общие для всех семейств: фиксированные 1:2 и 1:3, безубыток, лестница, трейлинг
 VARIANTS = (("fixed", 2.0), ("fixed", 3.0), ("be1r", 2.0), ("be1r", 3.0), ("ladder", 3.0), ("atr_trail", 3.0))
+#: Семейства модели p2-shadow-2 — список зафиксирован на момент модели. Новые исследовательские семейства
+#: (например, обёртки htf_* пакета MTF) в Shadow сами не попадают: изменение набора = новая версия модели.
+SHADOW_FAMILIES = ("trend_ema", "mean_reversion_rsi", "bollinger_reversion", "donchian_breakout", "momentum",
+                   "volatility_breakout", "market_structure", "support_resistance", "supply_demand", "liquidity_sweep",
+                   "price_action", "session_orb", "mtf_trend", "regime_switch", "scalping_m5",
+                   "correlation_divergence", "tsmom", "xsmom")
 #: выходы, согласованные с механизмом семейства (не перебор всех сочетаний; обоснование — docs/SHADOW_TRADING_P2.md)
 MEAN_REVERSION = ("mean_reversion_rsi", "bollinger_reversion", "support_resistance", "supply_demand",
                   "liquidity_sweep", "correlation_divergence")
@@ -98,7 +104,7 @@ def specs(reg_params: dict | None = None, tfs=TFS) -> list[dict]:
     out = []
     for tf in tfs:
         for name, (fam, _fn) in FAM.FAMILIES.items():
-            if not PR.tf_allowed(fam, tf):
+            if name not in SHADOW_FAMILIES or not PR.tf_allowed(fam, tf):
                 continue
             p = reg_params.get((name, tf))
             src = "registry" if p else "grid_default"
