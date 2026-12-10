@@ -45,8 +45,10 @@ class Book:
                 p, q = float(lv[0]), float(lv[1])
             except (TypeError, ValueError, IndexError):
                 return None
-            if p <= 0 or q < 0:
+            if q < 0 or p < 0 or (p == 0 and q > 0):
                 return None
+            if p == 0:                       # Gemini присылает ["0.00000","0"] — удаление несуществующего уровня
+                continue
             out.append((p, q))
         return out
 

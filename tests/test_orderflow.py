@@ -63,6 +63,14 @@ def case_book_sequence_rules():
     assert bk.apply({"U": "x"}) == "invalid" and bk.apply(du(600, 599)) == "invalid"
 
 
+def case_book_zero_price_removal_is_not_a_gap():
+    """Живой поток 2026-12-10: уровень ["0.00000","0"] отбрасывал всё сообщение → ложный разрыв и ресинхронизация."""
+    bk = Book("BTCUSD")
+    bk.apply(du(1, 1, b=[(99, 1)], a=[(101, 1)]))
+    assert bk.apply(du(1, 2, a=[(0, 0), (101, 3)])) == "applied" and bk.asks == {101: 3}
+    assert bk.apply(du(2, 3, a=[(0, 5)])) == "invalid"
+
+
 def case_book_features():
     bk = Book("BTCUSD")
     bk.apply(du(1, 1, b=[(100, 1), (99.95, 2), (99.5, 50), (90, 9)], a=[(100.1, 1), (100.2, 1)]))
