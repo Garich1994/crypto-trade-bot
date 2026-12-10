@@ -26,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from brokers.mt5 import activation as A  # noqa: E402
 from brokers.mt5 import desk as D  # noqa: E402
+from brokers.mt5 import risk_engine as RE  # noqa: E402
 from brokers.mt5 import sync as SY  # noqa: E402
 from brokers.mt5.client import MT5Client, MT5Unavailable  # noqa: E402
 from brokers.mt5.demo_engine import DemoLimits, Ledger, MT5DemoEngine  # noqa: E402
@@ -92,9 +93,13 @@ def main() -> int:
     sync_cfg = SY.load_cfg(PRIVATE / "mt5" / "sync.env")
     while True:
         env = A.executor_env(store, dict(os.environ))          # решение владельца перечитывается на каждом шаге
-        eng = MT5DemoEngine(c, Ledger(P["ledger"]), KillSwitch(P["ks"]), env=env, limits=DemoLimits.owner(env))
+        # Risk Engine v2 — только если владелец включил его командой activate-risk-v2 (настройка читается каждый шаг)
+        v2 = store.setting("risk_engine", "v1") == "v2"
+        eng = MT5DemoEngine(c, Ledger(P["ledger"]), KillSwitch(P["ks"]), env=env,
+                            limits=DemoLimits.v2() if v2 else DemoLimits.owner(env))
         desk = D.TradingDesk(c, eng, Registry(P["lab"]), store, env=env,
-                             forward_stats=D.forward_stats_from(P["forward"]), status_path=P["status"])
+                             forward_stats=D.forward_stats_from(P["forward"]), status_path=P["status"],
+                             risk_book=RE.RiskBook(P["risk"], RE.RiskConfig()) if v2 else None)
         rep = None
         try:
             rep = desk.step()
@@ -118,9 +123,8 @@ def main() -> int:
         if time.time() - last_sync >= SYNC_EVERY_S or a.once:
             try:
                 st = rep or (json.loads(P["status"].read_text(encoding="utf-8")) if P["status"].exists() else None)
-                res = SY.push(SY.export(PRIVATE / "mt5", store, st,
-                                        connection={"status": "connected", "server": (st or {}).get("account", {})
-                                                    .get("server")}), sync_cfg)
+                res = SY.push(SY.export(PRIVATE / "mt5", store, st, connection={"status": "connected"},
+                                        ledger_path=P["ledger"], lab_path=P["lab"]), sync_cfg)
                 if res["status"] == "error":
                     store.error(None, "sync", json.dumps(res, ensure_ascii=False))
             except Exception as e:  # noqa: BLE001

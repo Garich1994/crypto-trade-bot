@@ -37,7 +37,8 @@ import numpy as np
 
 from brokers.guards import GuardDenied
 from brokers.mt5.client import TF_SECONDS, MT5Unavailable
-from brokers.mt5.demo_engine import Decision, DemoBlocked
+from brokers.mt5 import risk_engine as RE
+from brokers.mt5.demo_engine import MAGIC, Decision, DemoBlocked
 from brokers.mt5.research import families as FAM
 from brokers.mt5.research import features as F
 
@@ -49,6 +50,27 @@ FORWARD_MIN_TRADES = 30
 #: (так проверено в исследовании); опоздавший вход — уже другая сделка, поэтому пропускается
 ENTRY_WINDOW_S = {"5m": 120, "15m": 300, "30m": 600, "1h": 900, "4h": 1800, "1d": 7200}
 SPREAD_ANOMALY_X = 3.0
+#: битая свеча брокера (пример: XPDUSD D1 2026-10-26 — максимум 48 307 при цене ≈ 1 000, минимум 0,001) искажает ATR,
+#: а значит стоп и размер: диапазон свечи в окне ATR больше BAR_ANOMALY_X медиан диапазона — отказ по инструменту
+BAR_ANOMALY_X = 20.0
+BAR_ANOMALY_LOOKBACK = 42           # ≈ 3 периода ATR(14): после этого влияние свечи на ATR < 5 %
+
+
+def bar_anomaly(b, t: int) -> dict | None:
+    """Аномальная свеча в окне, влияющем на ATR (причинно: только бары ≤ t)."""
+    lo = max(0, t - 200)
+    rng = np.asarray(b.h[lo:t + 1], float) - np.asarray(b.l[lo:t + 1], float)
+    if len(rng) < 30:
+        return None
+    med = float(np.median(rng))
+    tail = rng[-BAR_ANOMALY_LOOKBACK:]
+    if med <= 0:
+        return None
+    k = int(np.argmax(tail))
+    if tail[k] > BAR_ANOMALY_X * med or float(np.min(np.asarray(b.l[lo:t + 1], float)[-BAR_ANOMALY_LOOKBACK:])) <= 0:
+        i = t + 1 - len(tail) + k
+        return {"bar_ms": int(b.t[i]) * 1000, "range": round(float(tail[k]), 6), "median_range": round(med, 6)}
+    return None
 PROPOSAL_MIN_TRADES = 20
 
 CHAIN = ("market_research.market_scanner", "intelligence.regime_analyst", "intelligence.volatility_analyst",
@@ -403,8 +425,9 @@ def regime_at(b: F.Bars, i: int) -> str:
 # ============================================================================================ отдел
 class TradingDesk:
     def __init__(self, client, engine, registry, store: DeskStore, *, env=None, forward_stats=None,
-                 status_path: str | Path | None = None, history_bars: int = 700):
+                 status_path: str | Path | None = None, history_bars: int = 700, risk_book: RE.RiskBook | None = None):
         self.c, self.eng, self.reg, self.store = client, engine, registry, store
+        self.rb = risk_book                       # Risk Engine v2 — только после команды владельца activate-risk-v2
         self.env = env if env is not None else os.environ
         self.forward_stats = forward_stats
         self.status_path = Path(status_path) if status_path else None
@@ -535,6 +558,26 @@ class TradingDesk:
             if md == "execute":
                 md = "observe"
                 rep["mode"], rep["mode_reason"] = md, f"не удалось проверить отложенные ордера: {e}"[:300]
+        # Risk Engine v2: включается только командой владельца; настройка и подключённый учёт бюджета должны совпадать
+        want_v2 = S.setting("risk_engine", "v1") == "v2"
+        rep["risk_engine"] = "v2" if self.rb is not None else "v1"
+        floating, acct2 = {}, None
+        if want_v2 != (self.rb is not None) and md == "execute":
+            md = "observe"
+            rep["mode"], rep["mode_reason"] = md, ("настройка Risk Engine владельца и запущенный исполнитель не "
+                                                   "совпадают — заявки не отправляются до перезапуска цикла")
+            S.log(cid, "guard", "risk.risk_manager", "blocked", rep["mode_reason"], code="RISK_ENGINE_MISMATCH")
+        if self.rb is not None:
+            try:
+                rep["risk_v2"], floating = self._risk_sync(cid)
+                acct2 = self._acct_v2()
+            except Exception as e:  # noqa: BLE001 — без сверенного бюджета заявок нет
+                msg = f"учёт бюджета риска v2: {type(e).__name__}: {e}"[:300]
+                rep["errors"].append(msg)
+                S.error(cid, "risk_v2", msg)
+                if md == "execute":
+                    md = "observe"
+                    rep["mode"], rep["mode_reason"] = md, "учёт бюджета риска не сверен — заявки не отправляются"
         # Quant Researcher + Skeptic: допуски владельца перепроверяются по реестру на каждом шаге
         cands = {c["hypothesis_id"]: c for c in candidates(self.reg, forward_stats=self.forward_stats)}
         active = []
@@ -612,6 +655,13 @@ class TradingDesk:
                               code="SPREAD_ANOMALY", **{**base, "decision_id": None})
                     rep["refused"].append({**base, "code": "SPREAD_ANOMALY", "final": False})
                     continue
+                anom = bar_anomaly(b, t)
+                if anom is not None:
+                    S.log(cid, "risk", "risk.risk_manager", "refused", "в окне ATR есть аномальная свеча брокера "
+                          f"(диапазон {anom['range']} при медиане {anom['median_range']}) — стоп и размер были бы "
+                          "искажены", code="DATA_ANOMALY", detail=anom, **base)
+                    rep["refused"].append({**base, "code": "DATA_ANOMALY"})
+                    continue
                 atr = float(F.atr(b)[t])
                 price = float(_g(tick, "ask")) if side == "buy" else float(_g(tick, "bid"))
                 dist = float(h["params"].get("stop_atr", 1.5)) * atr
@@ -619,13 +669,25 @@ class TradingDesk:
                 digits = int(_g(info, "digits", 5))
                 sl = round(price - dist if side == "buy" else price + dist, digits)
                 tp = round(price + rr * dist if side == "buy" else price - rr * dist, digits)
-                vol, calc = self.size(info, price, sl, acc)                    # Risk Manager
                 base.update(sl=sl, tp=tp)
-                if vol is None:
-                    S.log(cid, "risk", "risk.risk_manager", "refused", "минимальный лот превышает риск/номинал по "
-                          "лимитам владельца — сделка не исполнима", code="MIN_LOT_ABOVE_CAP", detail=calc, **base)
-                    rep["refused"].append({**base, "code": "MIN_LOT_ABOVE_CAP"})
-                    continue
+                req2 = None
+                if self.rb is not None:                                        # Risk Manager (v2)
+                    req2 = RE.TradeRequest(did, sym, side, price, sl, tp, h["mode"])
+                    try:
+                        if acct2 is None:
+                            raise RE.RiskRefused("RISK_BOOK_UNAVAILABLE", "учёт бюджета риска не сверен")
+                        calc = RE.assess(self.rb.cfg, req2, self._spec(sym, info, price), self._quote(sym, tick), acct2)
+                        vol = calc["volume"]
+                    except RE.RiskRefused as e:
+                        self._v2_refused(cid, e, base, rep)
+                        continue
+                else:
+                    vol, calc = self.size(info, price, sl, acc)                # Risk Manager (v1)
+                    if vol is None:
+                        S.log(cid, "risk", "risk.risk_manager", "refused", "минимальный лот превышает риск/номинал по "
+                              "лимитам владельца — сделка не исполнима", code="MIN_LOT_ABOVE_CAP", detail=calc, **base)
+                        rep["refused"].append({**base, "code": "MIN_LOT_ABOVE_CAP"})
+                        continue
                 # Portfolio Manager: одна позиция на символ, без однонаправленных позиций по коррелированным соседям
                 peer = FAM.CORR_PEERS.get(sym)
                 busy = open_syms.get(sym)
@@ -637,6 +699,14 @@ class TradingDesk:
                           detail=calc, volume=vol, **base)
                     rep["refused"].append({**base, "code": "PORTFOLIO_OVERLAP"})
                     continue
+                if req2 is not None and md == "execute":                       # атомарный резерв всех лимитов v2
+                    try:
+                        rv = self.rb.reserve(req2, calc, acct2, floating)
+                    except RE.RiskRefused as e:
+                        self._v2_refused(cid, e, base, rep, volume=vol)
+                        continue
+                    if rv["status"] == "duplicate":
+                        continue
                 reason = (f"{fam.label} «{fam.description}» ({h['mode']}): условие на закрытии бара "
                           f"{time.strftime('%Y-%m-%d %H:%M', time.gmtime(bar_ms / 1000))} UTC, режим рынка {regime}, "
                           f"стоп {h['params'].get('stop_atr')}·ATR, цель {rr}R, риск ≈ ${calc['risk_usd']}")
@@ -651,6 +721,8 @@ class TradingDesk:
                              CHAIN)
                 try:
                     r = self.eng.open(d)
+                    if req2 is not None and r["status"] == "rejected":       # окончательный отказ — резерв снимается
+                        self.rb.release(did, "заявка отклонена (окончательный статус)")
                     rep["actions"].append({**base, "status": r["status"]})
                     if r["status"] in ("open", "unknown"):
                         rep["external_orders_sent"] += 1
@@ -658,14 +730,150 @@ class TradingDesk:
                     S.log(cid, "execution", "risk.paper_execution", r["status"], f"исполнение: {r['status']}",
                           volume=vol, detail=(r.get("intent") or {}).get("risk"), **base)
                 except (DemoBlocked, GuardDenied) as e:
+                    if req2 is not None and e.code != "DUPLICATE_AT_BROKER":  # не отправлялась — резерв снимается
+                        self.rb.release(did, f"заявка не отправлена: {e.code}")
                     rep["refused"].append({**base, "code": e.code})
                     S.log(cid, "execution", "risk.risk_manager", "blocked", str(e), code=e.code, volume=vol, **base)
-        perf = self.performance()
+        if self.rb is not None and acct2 is not None:
+            try:
+                rep["risk_v2"], _ = self._risk_sync(cid)                       # исполнения этого шага
+            except Exception as e:  # noqa: BLE001
+                rep["errors"].append(f"учёт бюджета риска v2: {type(e).__name__}: {e}"[:300])
+                S.error(cid, "risk_v2", f"{type(e).__name__}: {e}"[:300])
+        perf = self.performance(float(acc["equity"]) if acc.get("equity") else None)
         rep["performance"] = perf
         proposals = self._propose(perf)
         rep["new_proposals"] = proposals
         rep["director"] = self.director_summary(rep)
         return self._save(rep)
+
+    def _v2_refused(self, cid: str, e: "RE.RiskRefused", base: dict, rep: dict, **kw) -> None:
+        """Временный отказ v2 (лимит заявок в минуту, учёт не сверен, котировка не свежая, маржа не рассчитана)
+        откладывает решение в пределах окна входа; остальные — окончательный отказ по этому бару."""
+        did = base["decision_id"]
+        if e.code in RE.TRANSIENT:
+            if did not in self._deferred:
+                self._deferred.add(did)
+                self.store.log(cid, "risk", "risk.risk_manager", "deferred", f"{e} — решение отложено в пределах окна "
+                               "входа", code=e.code, detail=e.detail, **{**base, "decision_id": None})
+            rep["refused"].append({**base, "code": e.code, "final": False})
+            return
+        self.store.log(cid, "risk", "risk.risk_manager", "refused", str(e), code=e.code, detail=e.detail, **base, **kw)
+        rep["refused"].append({**base, "code": e.code})
+
+    # ---- Risk Engine v2: данные брокера для оценки и учёта бюджета
+    def _spec(self, sym: str, info, price: float) -> RE.SymbolSpec:
+        m = self.c.mt5
+        mpl = m.order_calc_margin(m.ORDER_TYPE_BUY, sym, 1.0, price)
+        if mpl is None:
+            raise RE.RiskRefused("MARGIN_UNKNOWN", f"{sym}: маржа не рассчитана терминалом")
+        return RE.SymbolSpec.from_mt5(info, float(mpl))
+
+    def _quote(self, sym: str, tick) -> RE.Quote:
+        age = (self.c.freshness(sym, tick) or {}).get("age_s")
+        return RE.Quote(float(_g(tick, "bid")), float(_g(tick, "ask")), 1e9 if age is None else float(age))
+
+    def _acct_v2(self) -> RE.Account:
+        """Снимок счёта: время берётся ДО чтения — исполненное после снимка RiskBook считает ожидающим."""
+        m = self.c.mt5
+        ts = int(self.c.clock() * 1000)
+        a = m.account_info()
+        notional = 0.0
+        for p in m.positions_get() or ():
+            info = m.symbol_info(_g(p, "symbol"))
+            if info is None:
+                raise MT5Unavailable(f"{_g(p, 'symbol')}: нет спецификации — номинал счёта не посчитать")
+            px = float(_g(p, "price_current", 0.0) or _g(p, "price_open"))
+            notional += px / float(_g(info, "trade_tick_size")) * float(_g(info, "trade_tick_value")) * float(_g(p, "volume"))
+        return RE.Account(str(_g(a, "currency")), float(_g(a, "equity")), float(_g(a, "margin", 0.0) or 0.0), notional, ts)
+
+    def _pos_numbers(self, p) -> dict:
+        """Фактический риск позиции у брокера: от цены открытия до текущего стопа + запас на проскальзывание стопа.
+        Позиция без стопа занимает весь дневной бюджет (новых заявок не будет)."""
+        m = self.c.mt5
+        sym = _g(p, "symbol")
+        info, tick = m.symbol_info(sym), m.symbol_info_tick(sym)
+        per = float(_g(info, "trade_tick_value")) / float(_g(info, "trade_tick_size"))
+        vol, po, sl = float(_g(p, "volume")), float(_g(p, "price_open")), float(_g(p, "sl") or 0.0)
+        spread = max(0.0, float(_g(tick, "ask")) - float(_g(tick, "bid"))) if tick is not None else 0.0
+        cfg = self.rb.cfg
+        risk = ((abs(po - sl) + cfg.stop_slippage_spreads * spread) * per * vol) if sl else cfg.daily_risk_budget_usd
+        buy = _g(p, "type") == m.POSITION_TYPE_BUY
+        mg = m.order_calc_margin(m.ORDER_TYPE_BUY if buy else m.ORDER_TYPE_SELL, sym, vol, po) or 0.0
+        s = 1 if buy else -1
+        return {"symbol": sym, "side": "buy" if buy else "sell", "volume": vol, "risk": round(risk, 2),
+                "margin": float(mg), "notional": po * per * vol,
+                "legs": {str(_g(info, "currency_base")): s, str(_g(info, "currency_profit")): -s},
+                "floating": float(_g(p, "profit", 0.0) or 0.0) + float(_g(p, "swap", 0.0) or 0.0)}
+
+    def _utc_ms(self, server_ms) -> int:
+        try:
+            return int(self.c.utc_s(int(server_ms) / 1000) * 1000)
+        except MT5Unavailable:
+            return int(server_ms)
+
+    def _risk_sync(self, cid: str) -> tuple[dict, dict]:
+        """Учёт бюджета ↔ журнал исполнения ↔ брокер (после сверки движка): окончательные исполнения, частичные и
+        полные закрытия по сделкам брокера (день убытка — по времени исполнения), изменение стопа, подтверждённые
+        отказы, позиции отдела без резерва (миграция с v1, перезапуск). Неокончательный статус резерв не снимает."""
+        rb, led, m, S = self.rb, self.eng.ledger, self.c.mt5, self.store
+        pos_by_tag = {_g(p, "comment"): p for p in (m.positions_get() or ()) if _g(p, "magic") == MAGIC}
+        pend_tags = {_g(o, "comment") for o in (m.orders_get() or ()) if _g(o, "magic") == MAGIC}
+        deals_by_tag: dict[str, list] = {}
+        for x in led.deals(0):
+            deals_by_tag.setdefault(x["tag"], []).append(x)
+        floating: dict[str, float] = {}
+
+        def net(x):
+            return float(sum((x[k] or 0.0) for k in ("profit", "commission", "swap", "fee")))
+
+        for it in led.intents():
+            did = it["decision_id"]
+            if not did.startswith("desk:") or it["state"] in ("pending", "unknown"):
+                continue                                                # статус не окончателен — резерв держится
+            r = rb.reservation(did)
+            deals = sorted(deals_by_tag.get(it["tag"], []), key=lambda x: x["time_ms"] or 0)
+            if it["state"] in ("rejected", "blocked"):
+                if r is not None and r["status"] == "reserved" and not deals:
+                    rb.release(did, f"окончательный статус: {it['state']}")
+                continue
+            p = pos_by_tag.get(it["tag"])
+            n = self._pos_numbers(p) if p is not None else None
+            if n is not None:
+                floating[did] = n["floating"]
+                if r is None:
+                    row = S.decision_by_id(did) or {}
+                    rb.adopt(did, symbol=n["symbol"], side=n["side"], mode=row.get("mode") or did.split(":")[1],
+                             currencies=n["legs"], risk_usd=n["risk"], margin_usd=n["margin"],
+                             notional_usd=n["notional"], volume=n["volume"])
+                    S.log(cid, "risk", "risk.risk_manager", "adopted", f"позиция отдела учтена в бюджете риска v2 по "
+                          f"данным брокера: риск ${n['risk']:.2f}", code="RISK_ADOPT", decision_id=did, symbol=n["symbol"])
+                elif r["status"] in ("reserved", "partial"):
+                    rb.fill(did, filled_volume=n["volume"], filled_risk_usd=n["risk"], filled_margin_usd=n["margin"],
+                            filled_notional_usd=n["notional"], final=it["tag"] not in pend_tags)
+                elif r["status"] == "committed" and abs(n["risk"] - float(r["risk_usd"])) > 0.01:
+                    try:
+                        rb.amend_stop(did, n["risk"], floating)
+                    except RE.RiskRefused as e:
+                        S.error(cid, "risk_v2", f"{did}: стоп у брокера расширен сверх бюджета: {e}"[:300], n["symbol"])
+            outs = [x for x in deals if x["entry"] == "out"]
+            for x in deals:
+                last_out = it["state"] == "closed" and outs and x is outs[-1]
+                if x["entry"] == "out" and n is not None:               # частичное закрытие открытой позиции
+                    rb.record_deal(did, str(x["deal_ticket"]), net(x), self._utc_ms(x["time_ms"]), closed=False,
+                                   remaining_risk_usd=n["risk"], remaining_margin_usd=n["margin"],
+                                   remaining_notional_usd=n["notional"])
+                else:
+                    rb.record_deal(did, str(x["deal_ticket"]), net(x), self._utc_ms(x["time_ms"]), closed=bool(last_out))
+        # резерв без намерения в журнале (сбой между резервом и отправкой): снимается, только если у брокера нет
+        # ни позиции, ни сделки с меткой этого решения
+        now_ms = int(self.c.clock() * 1000)
+        for r in rb.active():
+            if r["status"] == "reserved" and led.get(r["decision_id"]) is None and now_ms - r["created_ms"] > 120_000:
+                tag = "cp:" + hashlib.sha256(r["decision_id"].encode()).hexdigest()[:12]
+                if not self.eng._find_by_tag(tag):
+                    rb.release(r["decision_id"], "нет намерения в журнале и сделки у брокера")
+        return rb.state(floating), floating
 
     def bars_held(self, symbol: str, tf: str, signal_bar_ms: int) -> int:
         """Сколько баров позиции уже закрылось — как в исследовании: вход на открытии бара, следующего за баром условия,
@@ -729,48 +937,58 @@ class TradingDesk:
         return False
 
     # ---- Performance Analyst: отдельно по режимам, стратегиям и режимам рынка
-    def performance(self) -> dict:
+    def performance(self, equity: float | None = None) -> dict:
+        """Фактические результаты закрытых сделок отдела по режимам (журнал исполнения ↔ сделки брокера).
+        Сделка = позиция: все её сделки брокера (вход, частичные и полное закрытие) с комиссией, свопом и сборами
+        суммируются один раз. Открытые позиции не учитываются. Доходность — от средств счёта до этих результатов."""
         intents = {i["tag"]: i for i in self.eng.ledger.intents()}
-        out = {m: {"trades": 0, "net_usd": 0.0, "r": [], "by_regime": {}, "by_strategy": {}} for m in MODES}
+        by_tag: dict[str, list] = {}
         for x in self.eng.ledger.deals():
-            if x["entry"] != "out":
+            by_tag.setdefault(x["tag"], []).append(x)
+        out = {m: {"trades": 0, "net_usd": 0.0, "r": [], "nets": [], "by_regime": {}, "by_strategy": {}} for m in MODES}
+        for tag, deals in by_tag.items():
+            it = intents.get(tag)
+            if not it or not it["decision_id"].startswith("desk:") or it["state"] != "closed":
                 continue
-            it = intents.get(x["tag"])
-            if not it or not it["decision_id"].startswith("desk:"):
+            if not any(x["entry"] == "out" for x in deals):
                 continue
             row = self.store.decision_by_id(it["decision_id"]) or {}
             m = row.get("mode")
             if m not in out:
                 continue
-            net = (x["profit"] or 0) + (x["commission"] or 0) + (x["swap"] or 0) + (x["fee"] or 0)
-            # комиссия входа — отдельной сделкой IN
-            net += sum((y["commission"] or 0) + (y["fee"] or 0) for y in self.eng.ledger.deals()
-                       if y["tag"] == x["tag"] and y["entry"] == "in")
+            net = float(sum((x["profit"] or 0) + (x["commission"] or 0) + (x["swap"] or 0) + (x["fee"] or 0)
+                            for x in deals))
             risk = (json.loads(it["risk"] or "{}") or {}).get("risk_to_stop") or 0
             r = net / risk if risk else None
-            o = out[m]
-            o["trades"] += 1
-            o["net_usd"] += net
-            if r is not None:
-                o["r"].append(r)
-            for key, k in (("by_regime", row.get("regime") or "?"), ("by_strategy", row.get("hypothesis_id") or "?")):
-                s = o[key].setdefault(k, {"trades": 0, "net_usd": 0.0, "r": []})
-                s["trades"] += 1
-                s["net_usd"] += net
+            for o in (out[m], out[m]["by_regime"].setdefault(row.get("regime") or "?", {"trades": 0, "net_usd": 0.0,
+                                                                                         "r": [], "nets": []}),
+                      out[m]["by_strategy"].setdefault(row.get("hypothesis_id") or "?", {"trades": 0, "net_usd": 0.0,
+                                                                                          "r": [], "nets": []})):
+                o["trades"] += 1
+                o["net_usd"] += net
+                o["nets"].append(net)
                 if r is not None:
-                    s["r"].append(r)
+                    o["r"].append(r)
 
         def fin(s):
-            rs = s.pop("r")
+            rs, nets = s.pop("r"), s.pop("nets")
             s["net_usd"] = round(s["net_usd"], 2)
+            s["wins"] = sum(1 for v in nets if v > 0)
+            s["losses"] = sum(1 for v in nets if v <= 0)
+            s["win_rate"] = round(s["wins"] / len(nets), 3) if nets else None
+            gw, gl = sum(v for v in nets if v > 0), -sum(v for v in nets if v < 0)
+            s["profit_factor"] = round(gw / gl, 3) if gl > 0 else None
             s["expectancy_r"] = round(float(np.mean(rs)), 4) if rs else None
-            s["win_rate"] = round(float(np.mean([v > 0 for v in rs])), 3) if rs else None
+            s["net_r"] = round(float(np.sum(rs)), 3) if rs else None
             return s
+        total = sum(out[m]["net_usd"] for m in MODES)
+        base = (equity - total) if equity else None
         for m in MODES:
             for key in ("by_regime", "by_strategy"):
                 for k in out[m][key]:
                     fin(out[m][key][k])
             fin(out[m])
+            out[m]["return_pct"] = round(out[m]["net_usd"] / base * 100, 4) if base and base > 0 else None
             out[m]["note"] = ("эксперимент: результат не является доказательством прибыльности" if m == "experimental"
                               else "проверенные стратегии")
         return out
