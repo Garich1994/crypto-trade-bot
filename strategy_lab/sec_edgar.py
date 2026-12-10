@@ -238,9 +238,13 @@ class SecClient:
         self.requests += 1
         try:
             resp = self._open(req, self.timeout)
-            code = getattr(resp, "status", 200)
-            raw = resp.read(MAX_BYTES + 1)
-            enc = (resp.headers.get("Content-Encoding") or "").lower() if getattr(resp, "headers", None) else ""
+            try:
+                code = getattr(resp, "status", 200)
+                raw = resp.read(MAX_BYTES + 1)
+                enc = (resp.headers.get("Content-Encoding") or "").lower() if getattr(resp, "headers", None) else ""
+            finally:
+                if hasattr(resp, "close"):
+                    resp.close()
         except HTTPError as e:
             code = e.code
             try:
