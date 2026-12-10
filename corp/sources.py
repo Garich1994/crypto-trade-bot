@@ -61,7 +61,9 @@ SOURCES: dict[str, OfficialSource] = {s.key: s for s in (
         "Source: U.S. SEC", ("https://www.sec.gov/about/privacy-information#security",),
         {"requests_per_second": 10},
         "SEC требует заголовок User-Agent с контактом владельца. Контакт владельца без его согласия не "
-        "передаётся, поэтому лента не запрашивается."),
+        "передаётся, поэтому лента не запрашивается. 2026-12-10: один запрос company_tickers.json с User-Agent "
+        "без контакта («CryptoPilot-Research/0.1») — 403 (Akamai, «Request Rate Threshold Exceeded») с первого "
+        "запроса; повторов и обходов нет (docs/FUNDAMENTAL_FACTORS.md)."),
     OfficialSource("cftc", "Commodity Futures Trading Commission", "unconfirmed", (), ("https://www.cftc.gov",),
                    "Source: CFTC", (), {}, "условия не проверены (сайт не открылся 2026-12-07)."),
     OfficialSource("esma", "European Securities and Markets Authority", "unconfirmed", (), ("https://www.esma.europa.eu",),
