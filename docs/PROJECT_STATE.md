@@ -1,9 +1,9 @@
 ---
 title: CryptoPilot AI — состояние проекта
-updated: 2026-12-09
-production_sha: fe837ba
-mt5_demo: experimental_on (2026-12-09 08:07Z)
-release_candidate: platform/unified
+updated: 2026-12-10
+production_sha: 2eaca85
+mt5_demo: experimental_on, допущенных стратегий 0 (отзыв 2026-12-10 01:08Z)
+release_candidate: release/trading-desk (#31)
 tags: [cryptopilot, state, index]
 aliases: [PROJECT_STATE, Состояние проекта]
 ---
@@ -25,9 +25,9 @@ AI-сотрудников, 3D-штаб. **Реальных денег, торг�
 | Модуль | Где | Состояние |
 |---|---|---|
 | Core Backend (БД, аудит, роли, health) | `core/` | production |
-| Web API + единая платформа | `miniapp/server.py`, `miniapp/platform/` («/»), Mini App «/tg» | кандидат в выпуск (#15) |
+| Web API + единая платформа | `miniapp/server.py`, `miniapp/platform/` («/»), Mini App «/tg» | **production (2eaca85) с 2026-12-10 02:01Z** |
 | Corporate Intelligence, отделы, планировщик | `corp/` | production; один исполнитель расписания на папку данных — в #16 |
-| Agent Orchestration | `corp/orchestrator*` | production (fe837ba) |
+| Agent Orchestration | `corp/orchestrator*` | production (2eaca85) |
 | Trading Desk MT5 | `brokers/mt5/desk.py` (ПК владельца) | **эксперимент на демо-счёте …986 включён владельцем 2026-12-09 08:07 UTC** (раздел 4a) |
 | Alpha Discovery Lab / Strategy Lab | `strategy_lab/`, `brokers/mt5/research/` | работает; подтверждённых стратегий 0 |
 | Market Data Collector | `market_data/` | production (политика источников) |
@@ -36,14 +36,15 @@ AI-сотрудников, 3D-штаб. **Реальных денег, торг�
 | Notification Service | `core/notify.py` (Telegram + копия во «входящие» / только входящие) | #16; карточка «Уведомления» в Command Center |
 | Telegram Adapter | `bot/` | production; станет компаньоном |
 | Runtime | `core/runtime.py` — единая точка запуска образа, режим по `TELEGRAM_ENABLED` | #16 |
-| 3D Headquarters | клиент `/3d/` (сборка Phase 12, команда 3D) | в составе выпуска Phase 11 |
+| 3D Headquarters | клиент `/3d/` (сборка Phase 12, команда 3D) | production: сборка `cp3d-db232a3e6b69` в `/opt/cryptopilot/3d` |
 
 Подробно: [[ARCHITECTURE]], [[MASTER_ROADMAP]], [[PHASE07_CORPORATION]].
 
-## 3. Версии и ветки (2026-12-09)
+## 3. Версии и ветки (2026-12-10)
 | Ветка | SHA | PR | Назначение / CI |
 |---|---|---|---|
-| `main` | fe837ba | — | **production** с 2026-12-09 01:48Z, окно наблюдения до 2026-12-10 01:52:23Z (0 перезапусков) |
+| `main` | **2eaca85** | — | **production с 2026-12-10 02:01Z** (выпуск #13 + #15): deploy PASS 34/0, перезапуск OK, 9 заданий планировщика ok, базы ok, `/3d/` гость → 302, API без входа → 401; окно наблюдения 2026-12-10 02:02:18Z → 2026-12-11 02:02:18Z. Прежнее окно fe837ba закрыто: 289/289 доступность, 0 перезапусков, 0 ошибок 5xx; единственное отклонение — 3 строки «Telegram Bad Gateway» 01:11:37Z (сбой серверов Telegram, бот восстановился) |
+| `release/trading-desk` | bc8b7b6 | #31 (→ platform/unified, draft) | **цепочка выпуска Trading Desk**: #26 (внутри #24, #21, #18, #17) + #19 abc19ed + **#29 Shadow v2** (иначе вернулась бы модель p2-shadow-1); тесты 1316 OK; staging — следующий шаг |
 | `integration/3d-headquarters` | 6fc498a | #13 (→ main) | Phase 11 + 3D |
 | `platform/unified` | **2eaca85** (+ документы) | #15 (→ #13) | кандидат выпуска: CI зелёный, staging 2026-12-09 PASS (55 ok / 0 fail, перезапуск, 30 мин нагрузки — prod без единой ошибки); тег `release-candidate/platform-phase11`; на этом коде работает отдел MT5 на ПК |
 | `auth/owner-passkeys` | 5487fc9 | #16 (→ #15) | автономный режим + passkeys + замечания аудита; CI зелёный; тег `release-candidate/standalone-passkeys` |
@@ -64,11 +65,12 @@ AI-сотрудников, 3D-штаб. **Реальных денег, торг�
 | `standalone/core` | 1c90b8c | — | влита в `auth/owner-passkeys` |
 | `quant-intelligence` | — | #14 merged | методология mt5-2 |
 
-Точка отката production: тег `checkpoint/pre-release-platform` = fe837ba.
+Точка отката production: `deploy.sh rollback` → fe837ba (тег `checkpoint/pre-release-platform`); копия баз перед выпуском `predeploy-20261210T015743Z`. Сводка MT5 с ПК теперь пишется в `data/mt5/research_summary.json` проекта (цель `~/cp-tools/mt5_sync_target`, прежняя — `.bak-inbox`).
 
-Порядок выпуска: (1) конец окна наблюдения → (2) **#13 + #15 → main** через staging, копии, откат → (3) владелец
-проверяет новый интерфейс → (4) отдельный выпуск **#16** → (5) владелец проверяет вход без Telegram →
-(6) замена старого Telegram компаньоном. Первый выпуск не ждёт следующих этапов.
+Порядок выпуска: ~~(1) конец окна наблюдения → (2) #13 + #15 → main~~ — **выполнено 2026-12-10 02:01Z** →
+(3) владелец проверяет новый интерфейс (`docs/OWNER_UI_CHECK.md`) → (3a) **выпуск Trading Desk #31** (staging точного
+SHA, затем production после окна наблюдения 2eaca85; владелец переводит задание «CryptoPilot MT5 Sync» на код выпуска)
+→ (4) отдельный выпуск **#16** → (5) владелец проверяет вход без Telegram → (6) замена старого Telegram компаньоном.
 
 ## 4. Независимый аудит (2026-12-09) — все три замечания закрыты
 | Замечание | Исправление | Проверка |
