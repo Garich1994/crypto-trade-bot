@@ -49,8 +49,9 @@ DESK_VERSION = "alpaca-shadow-1"
 GRACE_MS = 20 * 60 * 1000              # дневная свеча IEX считается окончательной через 20 мин после закрытия
 WAIT_SESSIONS = 3                      # столько закрытых сессий ждать данных, затем — отмена/пропуск с причиной
 DATA_HOST, PAPER_HOST = urlparse(DATA_BASE).hostname, urlparse(PAPER_BASE).hostname
-#: единственное, что читает теневой отдел: часы и календарь биржи, дневные свечи, средства paper-счёта
-DESK_READ_PATHS = frozenset({"/v2/clock", "/v2/calendar", "/v2/stocks/bars", "/v2/account"})
+#: единственное, что читает теневой отдел: часы и календарь биржи, дневные свечи, средства paper-счёта и (профиль
+#: CORE) корпоративные действия — дивиденды и сплиты для учёта полной доходности
+DESK_READ_PATHS = frozenset({"/v2/clock", "/v2/calendar", "/v2/stocks/bars", "/v2/account", "/v1/corporate-actions"})
 
 
 class ShadowOrderForbidden(PermissionError):
@@ -136,9 +137,11 @@ class MarketSource:
         out = [Session(r["date"], _ms_et(r["date"], r["open"]), _ms_et(r["date"], r["close"])) for r in rows]
         return sorted(out, key=lambda s: s.day)
 
-    def daily_bars(self, symbols, start: date, end_s: float) -> dict[str, dict[str, Bar]]:
+    def daily_bars(self, symbols, start: date, end_s: float, *, adjustment: str = "raw") -> dict[str, dict[str, Bar]]:
+        """Дневные свечи IEX. ``raw`` — цены сделок (исполнение и оценка); ``all`` — с поправкой на сплиты и дивиденды
+        (только расчёт весов профиля CORE)."""
         start_s = datetime(start.year, start.month, start.day, tzinfo=timezone.utc).timestamp()
-        raw = self.data.bars(sorted(set(symbols)), "1d", int(start_s), int(end_s), adjustment="raw")
+        raw = self.data.bars(sorted(set(symbols)), "1d", int(start_s), int(end_s), adjustment=adjustment)
         out: dict[str, dict[str, Bar]] = {s: {} for s in symbols}
         for sym, rows in raw["bars"].items():
             for b in rows:
@@ -151,6 +154,27 @@ class MarketSource:
     def paper_equity(self) -> float:
         a = self.http.call("GET", f"{self._base()}/v2/account") or {}
         return float(a["equity"])
+
+    def corporate_actions(self, symbols, start: date, end: date) -> list[dict]:
+        """Официальные корпоративные действия Alpaca (data-api, только чтение): денежные дивиденды и сплиты.
+        Выход: {id, symbol, kind, ex_date, rate} — для сплита rate = new_rate / old_rate (множитель числа акций)."""
+        out, token, pages = [], None, 0
+        while True:
+            d = self.http.call("GET", f"{DATA_BASE}/v1/corporate-actions", params={
+                "symbols": ",".join(sorted(set(symbols))), "types": "cash_dividend,forward_split,reverse_split",
+                "start": start.isoformat(), "end": end.isoformat(), "limit": 1000, "page_token": token}) or {}
+            ca = d.get("corporate_actions") or {}
+            for x in ca.get("cash_dividends") or []:
+                out.append({"id": str(x["id"]), "symbol": x["symbol"], "kind": "cash_dividend", "ex_date": x["ex_date"],
+                            "rate": float(x["rate"])})
+            for key in ("forward_splits", "reverse_splits"):
+                for x in ca.get(key) or []:
+                    out.append({"id": str(x["id"]), "symbol": x["symbol"], "kind": key[:-1], "ex_date": x["ex_date"],
+                                "rate": float(x["new_rate"]) / float(x["old_rate"])})
+            token, pages = d.get("next_page_token"), pages + 1
+            if not token or pages >= 20:
+                break
+        return out
 
 
 # ============================================================================================ стратегии
@@ -388,6 +412,12 @@ class ShadowJournal:
         with self._lock:
             self.con.executescript(SCHEMA)
             self.con.execute("INSERT OR IGNORE INTO meta VALUES ('desk_version', ?)", (DESK_VERSION,))
+            self.core_error = None
+            try:                                            # профиль CORE: только новые таблицы core_* (аддитивно)
+                from brokers.alpaca import core_book
+                core_book.migrate(self.con)
+            except Exception as e:  # noqa: BLE001 — книги с лимитами владельца от профиля CORE не зависят
+                self.core_error = f"{type(e).__name__}: {str(e)[:200]}"
 
     def close(self) -> None:
         self.con.close()
@@ -457,7 +487,8 @@ class ShadowJournal:
 # ============================================================================================ отдел
 class ShadowDesk:
     def __init__(self, source: MarketSource, journal: ShadowJournal, *, strategies=None, limits: PaperLimits | None = None,
-                 costs: CostModel | None = None, capital_usd: float | None = None, env=None, clock=time.time):
+                 costs: CostModel | None = None, capital_usd: float | None = None, env=None, clock=time.time,
+                 core: bool = True, core_models=None):
         self.src, self.j, self.clock = source, journal, clock
         self.strategies = tuple(strategies if strategies is not None else default_strategies())
         for s in self.strategies:
@@ -467,6 +498,14 @@ class ShadowDesk:
         self.limits = limits or PaperLimits.owner(env)          # лимиты владельца — без изменений
         self.costs = costs or CostModel()
         self.capital_usd = capital_usd
+        self.core, self.core_error = None, None
+        if core:                                    # профиль CORE (портфельные модели): свои таблицы, без OWNER_CAPS
+            try:
+                from brokers.alpaca.core_book import CoreDesk
+                self.core = CoreDesk(source, journal, costs=self.costs, capital_usd=capital_usd, models=core_models,
+                                     wait_sessions=WAIT_SESSIONS, grace_ms=GRACE_MS)
+            except Exception as e:  # noqa: BLE001 — ошибка профиля CORE не останавливает книги с лимитами владельца
+                self.core_error = f"{type(e).__name__}: {str(e)[:200]}"
 
     def ms(self) -> int:
         return int(self.clock() * 1000)
@@ -479,9 +518,21 @@ class ShadowDesk:
         except Exception as e:
             self.j.finish_run(rid, "error", {"error": type(e).__name__, "detail": str(e)[:300]})
             raise
+        if (self.core is not None or self.core_error) and rep.get("status") != "no_sessions":
+            rep["core"] = self._core_step()
         self.j.finish_run(rid, rep.get("status", "ok"), rep)
         rep["run_id"] = rid
         return rep
+
+    def _core_step(self) -> dict:
+        """Шаг профиля CORE ПОСЛЕ книг с лимитами владельца: его ошибка записывается и не трогает их результаты."""
+        try:
+            if self.core is None:
+                raise RuntimeError(f"профиль CORE не запущен: {self.core_error}")
+            return self.core.step(self.ms())
+        except Exception as e:  # noqa: BLE001 — причина в журнале; книги control/candidate уже записаны
+            self.j.event("core_error", {"error": type(e).__name__, "detail": str(e)[:300]})
+            return {"status": "error", "error": type(e).__name__, "detail": str(e)[:300]}
 
     def _step(self) -> dict:
         now = self.ms()
@@ -840,7 +891,7 @@ def summarize(con: sqlite3.Connection, *, now: float | None = None, rebalances: 
     def rows(sql, args=()):
         return [dict(r) for r in con.execute(sql, args).fetchall()]
     books = []
-    for b in rows("SELECT * FROM books ORDER BY CASE kind WHEN 'control' THEN 0 ELSE 1 END, strategy_id"):
+    for b in rows("SELECT * FROM books ORDER BY CASE kind WHEN 'control' THEN 0 ELSE 1 END, strategy_id"):  # без CORE
         sid = b["strategy_id"]
         pos = rows("SELECT * FROM positions WHERE strategy_id=? AND qty>0 ORDER BY symbol", (sid,))
         fills = rows("SELECT side, qty, cost_usd, realized_usd, session, symbol FROM fills WHERE strategy_id=? "
@@ -914,7 +965,12 @@ def summarize(con: sqlite3.Connection, *, now: float | None = None, rebalances: 
         except ValueError:
             last_note = {}
     meta = {r["k"]: r["v"] for r in rows("SELECT k, v FROM meta")}
-    return {"desk_version": meta.get("desk_version"), "books": books,
+    try:
+        from brokers.alpaca import core_book
+        core = core_book.summarize_core(con)
+    except Exception as e:  # noqa: BLE001 — сбой профиля CORE не мешает сводке книг с лимитами владельца
+        core = {"status": "error", "detail": type(e).__name__, "books": []}
+    return {"desk_version": meta.get("desk_version"), "books": books, "core": core,
             "runs": {"last_started_at": _iso(runs[0]["started_at"]) if runs else None,
                      "last_status": runs[0]["status"] if runs else None,
                      "last_ok_at": _iso(ok[0]["finished_at"]) if ok else None,
@@ -923,7 +979,8 @@ def summarize(con: sqlite3.Connection, *, now: float | None = None, rebalances: 
                      "last_error": (last_note.get("error") if runs and runs[0]["status"] == "error" else None),
                      "runs_today": sum(1 for r in runs if r["started_at"] >= day0),
                      "errors_24h": sum(1 for r in runs if r["status"] == "error" and r["started_at"] >= now * 1000 - 86_400_000),
-                     "interrupted_total": sum(1 for r in runs if r["status"] == "interrupted")}}
+                     "interrupted_total": sum(1 for r in runs if r["status"] == "interrupted"),
+                     "core_last_status": (last_note.get("core") or {}).get("status")}}
 
 
 def _iso(ms) -> str | None:
