@@ -212,8 +212,8 @@ class Shadow(unittest.TestCase):
                     for i, r in enumerate((2.0, -1.0, -1.0))]
             rows.append({"symbol": "GBPUSD", "signal_t": DAY, "entry_t": DAY + 900, "status": "open", "cluster": "o",
                          "side": -1})
-            s.upsert(v, rows)
-            s.upsert(vr, [{**r, "r": 5.0} for r in rows])
+            s.record(v, rows)
+            s.record(vr, [{**r, "r": 5.0} for r in rows])
             rid = s.start_run("shadow")
             s.finish_run(rid, json.dumps({"closed_trades_this_pass": 3}))
             out = R.shadow_view(Path(t) / "shadow.db", now=now)
@@ -252,7 +252,7 @@ class Export(unittest.TestCase):
              "results": [{"status": "rejected_in_sample"}]}), encoding="utf-8")
         (rep / "report-scratch-20261209-030000.json").write_text("{}", encoding="utf-8")
         sh = ShadowStore(F.priv / "shadow.db")
-        sh.upsert(sh.register({"family": "f", "tf": "1h", "policy": "fixed_rr2", "params": {}, "version": "1"},
+        sh.record(sh.register({"family": "f", "tf": "1h", "policy": "fixed_rr2", "params": {}, "version": "1"},
                               "shadow", DAY),
                   [{"symbol": "EURUSD", "signal_t": DAY, "entry_t": DAY, "status": "closed", "r": 1.5, "cluster": "c",
                     "side": 1, "entry_px": 1.23456}])
@@ -305,7 +305,7 @@ class Export(unittest.TestCase):
                 for pol in ("fixed_rr2", "fixed_rr3", "be1r_rr2", "be1r_rr3", "ladder_rr3", "atr_trail"):
                     v = sh.register({"family": f"fam{fam}", "tf": tf, "policy": pol, "params": {}, "version": "1"},
                                     "shadow", DAY)
-                    sh.upsert(v, [{"symbol": f"S{k}", "signal_t": DAY + k, "entry_t": DAY + k, "status": "closed",
+                    sh.record(v, [{"symbol": f"S{k}", "signal_t": DAY + k, "entry_t": DAY + k, "status": "closed",
                                    "r": (-1.0 if k % 2 else 2.0), "cluster": f"{fam}{tf}{k}", "side": 1}
                                   for k in range(5)])
         out = SY.export_offline(F.priv, F.paths)
@@ -344,7 +344,7 @@ class ShadowVersions(unittest.TestCase):
         for store, ver, rs in ((old, "p2-shadow-1", (2.0, 2.0, -1.0)), (new, "p2-shadow-2", (-1.0, 1.5))):
             v = store.register({"family": "trend_ema", "tf": "1h", "policy": "fixed_rr2", "params": {"rr": 2},
                                 "version": ver}, "shadow", DAY)
-            store.upsert(v, [{"symbol": "EURUSD", "signal_t": DAY + i * 3600, "entry_t": DAY + i * 3600,
+            store.record(v, [{"symbol": "EURUSD", "signal_t": DAY + i * 3600, "entry_t": DAY + i * 3600,
                               "exit_t": DAY + i * 3600 + 60, "status": "closed", "r": r, "cluster": f"{ver}{i}",
                               "side": 1, "entry_px": 1.0812} for i, r in enumerate(rs)])
         rid = new.start_run("shadow")
@@ -375,17 +375,30 @@ class ShadowVersions(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t:
             p = Path(t) / "shadow.db"
             self.fill(p)
-            con = sqlite3.connect(p)
-            con.execute("CREATE TABLE model_versions (version TEXT PRIMARY KEY, is_current INTEGER, limitations TEXT)")
-            con.execute("INSERT INTO model_versions VALUES ('p2-shadow-1', 1, 'текст ограничений из журнала')")
-            con.execute("INSERT INTO model_versions VALUES ('p2-shadow-2', 0, NULL)")
+            con = sqlite3.connect(p)                # схема журнала Shadow v2: version, introduced_at, status, limitations
+            con.execute("INSERT INTO model_versions VALUES ('p2-shadow-1', 1, 'current', 'текст ограничений из журнала')")
+            con.execute("INSERT INTO model_versions VALUES ('p2-shadow-2', 2, 'superseded', '')")
             con.commit()
             con.close()
             out = R.shadow_view(p, now=DAY + 6000)
         self.assertTrue(out["model_versions_table"])
-        self.assertEqual(out["current_version"], "p2-shadow-1", "флаг таблицы важнее времени регистрации")
+        self.assertEqual(out["current_version"], "p2-shadow-1", "статус таблицы важнее времени регистрации")
         self.assertEqual(out["versions"][0]["limitations"], "текст ограничений из журнала")
         self.assertEqual(out["versions"][1]["label"], "устаревшая модель, ограниченная достоверность")
+
+    def test_real_v2_journal_marks_old_model_superseded(self):
+        """Таблицу ведёт сам журнал Shadow v2 (ensure_versions): текущая — p2-shadow-2, прежняя — устаревшая."""
+        with tempfile.TemporaryDirectory() as t:
+            p = Path(t) / "shadow.db"
+            self.fill(p)
+            ShadowStore(p, clock=lambda: DAY + 5500).ensure_versions("p2-shadow-2")
+            out = R.shadow_view(p, now=DAY + 6000)
+        self.assertTrue(out["model_versions_table"])
+        self.assertEqual(out["current_version"], "p2-shadow-2")
+        cur, old = out["versions"]
+        self.assertEqual((cur["version"], cur["label"]), ("p2-shadow-2", R.CURRENT_MODEL_LABEL))
+        self.assertEqual((old["version"], old["label"]), ("p2-shadow-1", "устаревшая модель, ограниченная достоверность"))
+        self.assertEqual(out["totals"]["closed_trades"], 2, "версии не смешиваются")
 
     def test_stale_and_risk_constant(self):
         with tempfile.TemporaryDirectory() as t:
