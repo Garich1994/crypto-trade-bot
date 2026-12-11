@@ -6,6 +6,10 @@
    барам: вход через `delay_s` после открытия дня по цене открытия часового бара с его спредом; стоп и цель —
    те же расстояния (ATR дневного бара с условием); выход по времени — конец того же дневного бара, что и в
    исходной модели. Так проверяется, переживает ли результат реальные условия входа.
+   Окно входа — ровно как у отдела (`desk.ENTRY_WINDOW_S["1d"]` = 2 ч), отсчёт от закрытия бара с условием
+   (время открытия бара + 86400 с, как `closed_at` отдела). Обычно это открытие следующего дневного бара; после
+   выходных и праздников следующий бар открывается позже, отдел отказывает (ENTRY_LATE) — модель тоже пропускает.
+   До исправления допускался вход до 6 ч после момента входа и после выходных (замечание аудита).
 3. `execution_report` — сравнение ожидаемого и фактического исполнения демо-сделок (по журналу ордеров):
    спред, проскальзывание, задержка. Без фактических сделок — честное «нет данных».
 """
@@ -15,6 +19,9 @@ import numpy as np
 
 from brokers.mt5.research import features as F
 from brokers.mt5.research.costs import SymbolCosts
+
+ENTRY_WINDOW_D1_S = 7200            # = brokers.mt5.desk.ENTRY_WINDOW_S["1d"] (сверяется тестом)
+D1_S = 86400
 
 COST_PROVENANCE = {
     "spread": {"kind": "observed", "detail": "спред бара MT5 (минимальный за бар) и медиана ненулевых спредов ряда; "
@@ -33,7 +40,7 @@ COST_PROVENANCE = {
 
 def delayed_entry_d1(d1: F.Bars, h1: F.Bars, long: np.ndarray, short: np.ndarray, costs_h1: SymbolCosts, *,
                      stop_atr: float, rr: float, max_bars: int, delay_s: int, start_i: int = 0,
-                     end_i: int | None = None) -> list[dict]:
+                     end_i: int | None = None, window_s: int = ENTRY_WINDOW_D1_S) -> list[dict]:
     n = len(d1)
     end_i = n if end_i is None else min(end_i, n)
     a = F.atr(d1)
@@ -49,14 +56,17 @@ def delayed_entry_d1(d1: F.Bars, h1: F.Bars, long: np.ndarray, short: np.ndarray
         d = stop_atr * a[t]
         if not np.isfinite(d) or d <= 0:
             continue
+        closed_at = int(d1.t[t]) + D1_S                        # как отдел: закрытие бара с условием
+        if delay_s > ENTRY_WINDOW_D1_S:
+            raise ValueError("задержка входа больше окна входа отдела")
         t_entry = int(d1.t[e]) + delay_s
         if t_entry < free_from_t:
-            continue
+            continue                                           # позиция по инструменту ещё открыта
         j = int(np.searchsorted(h1.t, t_entry))
         last_d1 = min(n - 1, e + max_bars - 1)
-        t_end = int(d1.t[last_d1 + 1]) if last_d1 + 1 < n else int(d1.t[last_d1]) + 86400
-        if j >= len(h1) or h1.t[j] >= t_end or h1.t[j] - t_entry > 6 * 3600:
-            continue                                           # нет часового бара для входа в этот день
+        t_end = int(d1.t[last_d1 + 1]) if last_d1 + 1 < n else int(d1.t[last_d1]) + D1_S
+        if j >= len(h1) or h1.t[j] >= t_end or h1.t[j] - closed_at > window_s:
+            continue                                           # отдел отказал бы: ENTRY_LATE (или нет баров)
         k_end = int(np.searchsorted(h1.t, t_end)) - 1
         entry = h1.o[j] + (sp[j] + slip if side > 0 else -slip)
         stop, target = entry - side * d, entry + side * rr * d

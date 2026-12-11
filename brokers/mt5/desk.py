@@ -526,6 +526,15 @@ class TradingDesk:
                                                    "заявки не отправляются до выяснения")
             S.log(cid, "guard", "risk.risk_manager", "blocked", rep["mode_reason"], code="UNKNOWN_ORDER_STATE",
                   detail={"decisions": pend})
+        # отложенные ордера отдела (их быть не должно) и ручные ордера/позиции владельца
+        try:
+            if self.foreign_and_pending(cid, rep) and md == "execute":
+                md = "observe"
+                rep["mode"], rep["mode_reason"] = md, "отложенный ордер с меткой отдела — новые заявки не отправляются"
+        except MT5Unavailable as e:
+            if md == "execute":
+                md = "observe"
+                rep["mode"], rep["mode_reason"] = md, f"не удалось проверить отложенные ордера: {e}"[:300]
         # Quant Researcher + Skeptic: допуски владельца перепроверяются по реестру на каждом шаге
         cands = {c["hypothesis_id"]: c for c in candidates(self.reg, forward_stats=self.forward_stats)}
         active = []
@@ -658,21 +667,66 @@ class TradingDesk:
         rep["director"] = self.director_summary(rep)
         return self._save(rep)
 
+    def bars_held(self, symbol: str, tf: str, signal_bar_ms: int) -> int:
+        """Сколько баров позиции уже закрылось — как в исследовании: вход на открытии бара, следующего за баром условия,
+        выход по времени на закрытии max_bars-го бара начиная с бара входа (simulator.simulate: last = e+max_bars-1).
+        Считаются закрытые бары сервера, а не календарное время: выходные и праздники баров не добавляют."""
+        now = int(self.c.clock())
+        start = signal_bar_ms // 1000
+        rows = self.c.candles(symbol, tf, start, now)
+        return sum(1 for r in rows if r.get("closed") and int(r["open_time_ms"]) > signal_bar_ms)
+
     def _time_exits(self, cid: str, rep: dict) -> None:
-        now_ms = int(self.c.clock() * 1000)
         for it in self.eng.ledger.intents(("open",)):
             if not it["decision_id"].startswith("desk:"):
                 continue
             row = self.store.decision_by_id(it["decision_id"]) or {}
             tf = row.get("tf") or "1d"
             max_bars = FAM.MAX_BARS.get(tf, 20)
-            if now_ms - it["created_ms"] >= max_bars * TF_SECONDS[tf] * 1000:
+            try:
+                sig_ms = int(row.get("bar_ms") or it["decision_id"].rsplit(":", 1)[1])
+                held = self.bars_held(it["symbol"], tf, sig_ms)
+            except (MT5Unavailable, ValueError, KeyError) as e:
+                # история недоступна — досрочно не закрываем (иначе расхождение с моделью); позиция под SL/TP брокера
+                rep["errors"].append(f"выход по времени {it['symbol']}: {type(e).__name__}: {e}"[:300])
+                self.store.error(cid, "time_exit", f"{type(e).__name__}: {e}"[:300], it["symbol"])
+                continue
+            if held >= max_bars:
                 try:
                     r = self.eng.close(it["decision_id"], reason=f"выход по времени: {max_bars} баров ({tf})")
                     self.store.log(cid, "execution", "risk.paper_execution", r["status"], f"выход по времени: "
-                                   f"{max_bars} баров", decision_id=it["decision_id"], symbol=it["symbol"])
+                                   f"закрыто {held} из {max_bars} баров ({tf}), как в исследовании",
+                                   decision_id=it["decision_id"], symbol=it["symbol"])
                 except (DemoBlocked, GuardDenied) as e:
                     rep["refused"].append({"stage": "time_exit", "code": e.code})
+
+    def foreign_and_pending(self, cid: str, rep: dict) -> bool:
+        """Отложенные ордера и чужие позиции на счёте. Отдел шлёт только рыночные заявки, поэтому отложенный ордер
+        с меткой отдела — неизвестное состояние (новые заявки блокируются). Ручные ордера и позиции владельца
+        не трогаются, но показываются предупреждением. Возвращает True, если новые заявки надо заблокировать."""
+        from brokers.mt5.demo_engine import MAGIC
+        orders = self.c.mt5.orders_get() if hasattr(self.c.mt5, "orders_get") else ()
+        if orders is None:
+            raise MT5Unavailable(f"orders_get: {self.c.mt5.last_error()}")
+        own = [o for o in orders if int(_g(o, "magic") or 0) == MAGIC]
+        foreign = [o for o in orders if int(_g(o, "magic") or 0) != MAGIC]
+        fpos = [x for x in (self.c.mt5.positions_get() or ()) if int(_g(x, "magic") or 0) != MAGIC]
+        warn = []
+        if foreign:
+            warn.append(f"на счёте {len(foreign)} отложенных ордеров не от отдела (ручные) — отдел их не трогает")
+        if fpos:
+            warn.append(f"на счёте {len(fpos)} позиций не от отдела (ручные) — отдел их не трогает; маржа учитывается")
+        if warn:
+            rep.setdefault("warnings", []).extend(warn)
+            self.store.log(cid, "guard", "risk.risk_manager", "warning", "; ".join(warn), code="FOREIGN_ON_ACCOUNT")
+        if own:
+            msg = (f"на счёте {len(own)} отложенных ордеров с меткой отдела, хотя отдел отправляет только рыночные "
+                   "заявки — новые заявки не отправляются до выяснения")
+            rep["errors"].append(msg)
+            self.store.log(cid, "guard", "risk.risk_manager", "blocked", msg, code="UNKNOWN_PENDING_ORDER",
+                           detail={"tickets": [int(_g(o, "ticket") or 0) for o in own]})
+            return True
+        return False
 
     # ---- Performance Analyst: отдельно по режимам, стратегиям и режимам рынка
     def performance(self) -> dict:

@@ -158,6 +158,10 @@ class FakeMT5:
         return NS(retcode=TRADE_RETCODE_DONE, order=tk, deal=tk + 50000, price=req["price"], volume=req["volume"],
                   comment="Request executed")
 
+    def orders_get(self, symbol=None):
+        """Отложенные ордера (отдел их не создаёт; тесты кладут сюда ручные или «чужие» ордера)."""
+        return tuple(o for o in getattr(self, "pending_orders", ()) if symbol is None or o.symbol == symbol)
+
     def positions_get(self, symbol=None):
         return tuple(p for p in self.positions if symbol is None or p.symbol == symbol)
 

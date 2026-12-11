@@ -55,6 +55,10 @@ def build(report: dict | None, cycle: dict | None = None, forward: list[dict] | 
         "contract": CONTRACT, "generated_at": (report or {}).get("generated_at"),
         "source": (report or {}).get("source"), "code_hash": (report or {}).get("code_hash"),
         "scratch": (report or {}).get("scratch"),
+        # учёт всех испытаний (поправка на множественные проверки) и уже исследованные «семейство×ТФ» — без цен
+        "methodology": (report or {}).get("methodology"),
+        "trials": (report or {}).get("trials"),
+        "skipped_known": [{k: x.get(k) for k in ("key", "prior", "last")} for x in (report or {}).get("skipped_known") or []],
         "connection": connection or {"status": "unknown"},
         "studies": len(rows), "by_status": by, "confirmed": [r for r in rows if r["status"] == "confirmed_oos"],
         "results": rows, "journal": (report or {}).get("journal") or [],
@@ -70,22 +74,36 @@ def build(report: dict | None, cycle: dict | None = None, forward: list[dict] | 
 
 
 def counts_3d(s: dict | None) -> dict:
-    """Только счётчики для 3D (контракт cp-3d-finance): без названий инструментов и метрик."""
+    """Только счётчики и состояния для 3D (контракт cp-3d-finance): без названий инструментов и метрик.
+    Поля, которых нет в сводке, остаются None (клиент показывает «нет данных»), а не превращаются в ноль."""
     if not s:
         return {"status": "not_connected"}
     desk = s.get("desk") or {}
     perf = desk.get("performance") or {}
-    adm = desk.get("admissions") or []
-    return {"status": "ok", "studies": s.get("studies", 0), "by_status": s.get("by_status", {}),
-            "confirmed": len(s.get("confirmed") or []), "forward_observing": len(s.get("forward") or []),
-            "external_orders": int(desk.get("orders_sent_total") or 0),
+    adm = desk.get("admissions")
+    emp = desk.get("employees")
+    props = desk.get("proposals")
+    ks = desk.get("kill_switch") or {}
+    sent = desk.get("orders_sent_total")
+    return {"status": "ok", "studies": s.get("studies"), "by_status": s.get("by_status") or {},
+            "confirmed": len(s["confirmed"]) if isinstance(s.get("confirmed"), list) else None,
+            "forward_observing": len(s["forward"]) if isinstance(s.get("forward"), list) else None,
+            "external_orders": int(sent) if isinstance(sent, (int, float)) else None,
+            # свежесть сводки и подключение терминала на ПК — чтобы «данные устарели» не выглядели как «работает»
+            "age_s": s.get("file_age_s"), "exported_at": s.get("exported_at"),
+            "connection": (s.get("connection") or {}).get("status") or "unknown",
             "desk": {"mode": desk.get("mode") or "not_running",
-                     "admitted": {m: sum(1 for a in adm if a.get("mode") == m) for m in ("experimental", "validated")},
-                     "trades": {m: (perf.get(m) or {}).get("trades", 0) for m in ("experimental", "validated")},
+                     "execution_setting": desk.get("execution_setting"),
+                     "kill_switch_engaged": bool(ks.get("engaged")) if desk.get("kill_switch") is not None else None,
+                     "stopped": desk.get("stopped"),
+                     "admitted": {m: sum(1 for a in adm if a.get("mode") == m) for m in ("experimental", "validated")}
+                     if isinstance(adm, list) else None,
+                     "trades": {m: (perf.get(m) or {}).get("trades") for m in ("experimental", "validated")},
                      "expectancy_r": {m: (perf.get(m) or {}).get("expectancy_r") for m in ("experimental",
                                                                                            "validated")},
-                     "employees_active": sum(1 for e in desk.get("employees") or [] if e.get("decisions")),
-                     "open_proposals": sum(1 for p in desk.get("proposals") or [] if p.get("status") == "proposed")}}
+                     "employees_active": sum(1 for e in emp if e.get("decisions")) if isinstance(emp, list) else None,
+                     "open_proposals": sum(1 for p in props if p.get("status") == "proposed")
+                     if isinstance(props, list) else None}}
 
 
 def path(env=None) -> Path:

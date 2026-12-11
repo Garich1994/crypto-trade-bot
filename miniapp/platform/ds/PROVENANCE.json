@@ -1,0 +1,13 @@
+{
+  "what": "CryptoPilot Design System (Phase 12) - shared tokens, components and icon set of the CryptoPilot 3D team",
+  "owner": "CryptoPilot 3D team",
+  "source_build": "cp3d-db232a3e6b69",
+  "source_release_zip_sha256": "a20611e2d1b131e47cbf2749ba19819e5564ae89e9c4352a5000a2959f823595",
+  "source_snapshot": "checkpoints/phase12_frozen/viewer_src_phase12.tar (src/app)",
+  "rule": "Copied byte-for-byte, never edited here. Platform layout lives in ../platform.css and uses only these tokens. To update: take the new files from the 3D team release and update the hashes below (tests/test_platform.py checks them).",
+  "files": {
+    "tokens.css": "8db9a52bd3db7de6fb25c4664920e9b870d9f45d56a9029afbb285122b088870",
+    "ds.css": "3963acbc162864a6023b25cf04767cf00883a25a6af33a6a260daae00813fdd4",
+    "icons.js": "9685b0c9890447d8e43c7353fbb424ed327aa90da11b2be97cf7d8b80c79dabd"
+  }
+}

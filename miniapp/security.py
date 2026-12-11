@@ -87,7 +87,7 @@ def apply_security_headers(request: web.Request, resp: web.StreamResponse) -> No
         resp.headers.setdefault("Strict-Transport-Security", "max-age=15552000")
     mode = csp_mode()
     # FileResponse узнаёт content-type лишь при отправке, поэтому смотрим на путь страницы.
-    if mode != "off" and request.path in ("/", "/index.html", "/lab"):
+    if mode != "off" and request.path in ("/", "/index.html", "/tg", "/lab"):
         widget_fn = request.app.get("csp_widget")
         policy = build_csp(bool(widget_fn() if callable(widget_fn) else False))
         name = "Content-Security-Policy" + ("-Report-Only" if mode == "report-only" else "")

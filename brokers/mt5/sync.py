@@ -4,13 +4,21 @@
 без цен, котировок, SL/TP и номера счёта (`summary._scrub`). Сервер читает файл только на чтение
 (MT5_RESEARCH_SUMMARY → панель владельца, `/api/3d/finance` → счётчики для 3D).
 
-Передача — scp по ключу деплоя в домашний конфиг `~/cp-private/mt5/sync.env` (вне git):
-    SYNC_SSH_HOST=deploy@<сервер>
-    SYNC_SSH_KEY=<путь к ключу>
-    SYNC_KNOWN_HOSTS=<путь к known_hosts>
-    SYNC_REMOTE_PATH=/opt/cryptopilot/data/mt5/research_summary.json
+Конфиг — `~/cp-private/mt5/sync.env` (вне git). Два способа передачи:
+
+  SYNC_MODE=receiver (рекомендуется): отдельный ключ, который на сервере может только принять сводку —
+  в authorized_keys стоит `restrict,command="~/cp-tools/mt5_sync_receive.sh"`; файл передаётся через stdin,
+  сервер сам проверяет контракт и отсутствие цен/номера счёта и атомарно кладёт его на место.
+      SYNC_MODE=receiver
+      SYNC_SSH_HOST=deploy@<сервер>
+      SYNC_SSH_KEY=<путь к ключу выгрузки>
+      SYNC_KNOWN_HOSTS=<путь к known_hosts>
+
+  SYNC_MODE=scp (прежний): scp по ключу деплоя во временный файл и mv (нужен SYNC_REMOTE_PATH).
+
 Нет файла — синхронизации нет (честное «not_configured»), торговый цикл от этого не зависит.
-Запись на сервере атомарная: во временный файл, затем mv.
+Отдельная выгрузка без терминала MT5 и без заявок: `python -m brokers.mt5.sync export --push`
+(её запускает задание Windows «CryptoPilot MT5 Sync» раз в 15 минут — `python -m brokers.mt5.sync install-task`).
 """
 from __future__ import annotations
 
@@ -27,18 +35,22 @@ from brokers.mt5 import desk as D
 from brokers.mt5.research import summary
 
 KEYS = ("SYNC_SSH_HOST", "SYNC_SSH_KEY", "SYNC_KNOWN_HOSTS", "SYNC_REMOTE_PATH")
+RECEIVER_KEYS = ("SYNC_SSH_HOST", "SYNC_SSH_KEY", "SYNC_KNOWN_HOSTS")
+#: на ПК задание выгрузки запускается раз в 15 минут; сервер считает сводку устаревшей через час
+EXPORT_EVERY_MIN = 15
 
 
 def load_cfg(path: Path) -> dict | None:
     if not path.exists():
         return None
     cfg = {}
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in path.read_text(encoding="utf-8-sig").splitlines():
         line = line.strip()
         if line and not line.startswith("#") and "=" in line:
             k, v = line.split("=", 1)
             cfg[k.strip()] = v.strip()
-    return cfg if all(cfg.get(k) for k in KEYS) else None
+    need = RECEIVER_KEYS if cfg.get("SYNC_MODE") == "receiver" else KEYS
+    return cfg if all(cfg.get(k) for k in need) else None
 
 
 def _latest_report(private: Path) -> dict | None:
@@ -81,6 +93,15 @@ def push(path: Path, cfg: dict | None, *, run=subprocess.run) -> dict:
     scp, ssh = shutil.which("scp") or "scp", shutil.which("ssh") or "ssh"
     opts = ["-i", cfg["SYNC_SSH_KEY"], "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes",
             "-o", f"UserKnownHostsFile={cfg['SYNC_KNOWN_HOSTS']}", "-o", "ConnectTimeout=15"]
+    if cfg.get("SYNC_MODE") == "receiver":
+        # ключ выгрузки ограничен на сервере принудительной командой: передаём файл в stdin и имя операции
+        r = run([ssh, *opts, "-T", cfg["SYNC_SSH_HOST"], "put-summary"], input=Path(path).read_bytes(),
+                capture_output=True, timeout=60)
+        out = (r.stdout or b"").decode("utf-8", "replace").strip()
+        if r.returncode != 0 or out.splitlines()[-1:] != ["ok"]:
+            return {"status": "error", "stage": "receiver",
+                    "detail": ((r.stderr or b"").decode("utf-8", "replace") + " " + out)[-300:]}
+        return {"status": "ok", "remote": "receiver"}
     remote = cfg["SYNC_REMOTE_PATH"]
     tmp = remote + ".tmp"
     r = run([scp, *opts, str(path), f"{cfg['SYNC_SSH_HOST']}:{tmp}"], capture_output=True, text=True, timeout=60)
@@ -92,3 +113,59 @@ def push(path: Path, cfg: dict | None, *, run=subprocess.run) -> dict:
     if r.returncode != 0:
         return {"status": "error", "stage": "mv", "detail": (r.stderr or "")[-300:]}
     return {"status": "ok", "remote": remote}
+
+
+def export_offline(private: Path, paths: dict) -> Path:
+    """Сводка из локальных файлов отдела, БЕЗ подключения к терминалу MT5 и без заявок: последний отчёт
+    исследования, проспективный журнал, журнал решений отдела и последний статус цикла (mt5_desk.json).
+    Подключение терминала берётся из статуса цикла: свежий (≤ 10 мин) — «connected», иначе «unknown»."""
+    status = None
+    if paths["status"].exists():
+        status = json.loads(paths["status"].read_text(encoding="utf-8"))
+    conn = {"status": "unknown", "detail": "торговый цикл не запущен или давно не обновлял статус"}
+    if status:
+        age = time.time() - paths["status"].stat().st_mtime
+        if age <= 600 and (status.get("account") or {}).get("mode") == "demo":
+            conn = {"status": "connected", "server": (status.get("account") or {}).get("server")}
+        conn["status_age_s"] = round(age)
+    store = D.DeskStore(paths["desk"])
+    try:
+        return export(private, store, status, connection=conn)
+    finally:
+        store.close()
+
+
+def main(argv=None) -> int:
+    import argparse
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from brokers.mt5 import autostart
+    from scripts.mt5_trading import PRIVATE, paths
+    ap = argparse.ArgumentParser(prog="python -m brokers.mt5.sync",
+                                 description="Сводка торгового отдела MT5 для платформы (без цен и номера счёта)")
+    ap.add_argument("cmd", choices=("export", "install-task", "remove-task", "task-status"))
+    ap.add_argument("--push", action="store_true", help="после выгрузки передать сводку на сервер (sync.env)")
+    a = ap.parse_args(argv)
+    for st in (sys.stdout, sys.stderr):                  # консоль Windows (cp1252) и pythonw (вывода нет)
+        if st is not None and hasattr(st, "reconfigure"):
+            st.reconfigure(encoding="utf-8", errors="replace")
+    if a.cmd == "export":
+        out = export_offline(PRIVATE / "mt5", paths(os.environ))
+        print(f"[ok] сводка: {out}")
+        if a.push:
+            res = push(out, load_cfg(PRIVATE / "mt5" / "sync.env"))
+            print(json.dumps(res, ensure_ascii=False))
+            return 0 if res["status"] == "ok" else 3
+        return 0
+    if a.cmd == "install-task":
+        r = autostart.install_sync(sys.executable, Path(__file__).resolve().parents[2], every_min=EXPORT_EVERY_MIN)
+    elif a.cmd == "remove-task":
+        r = autostart.remove(task=autostart.SYNC_TASK)
+    else:
+        r = autostart.status(task=autostart.SYNC_TASK)
+    print(json.dumps(r, ensure_ascii=False))
+    return 0 if r.get("ok", True) else 4
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

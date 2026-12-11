@@ -21,7 +21,7 @@
    ```
 5. Проверка только чтением, без заявок:
    ```powershell
-   cd C:\Users\apkar\cp-mb
+   cd C:\Users\apkar\cp-platform
    C:\Users\apkar\crypto-trade-bot\.venv\Scripts\python.exe scripts\alpaca_probe.py
    ```
    Скрипт покажет:
@@ -47,7 +47,7 @@
    `MetaQuotes-Demo`. Пароль вводится только в терминале.
 3. Проверка только чтением, торговых операций нет (терминал должен быть запущен и подключён):
    ```powershell
-   cd C:\Users\apkar\cp-mb
+   cd C:\Users\apkar\cp-platform
    C:\Users\apkar\cp-mt5-venv\Scripts\python.exe scripts\mt5_probe.py
    ```
    Скрипт сохранит каталог символов и проверку XAUUSD, XAGUSD, US500, NVDA и других в
