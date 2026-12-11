@@ -79,8 +79,9 @@ class StagingScriptTests(unittest.TestCase):
             self.assertNotIn(forbidden, SH)
         chk = (ROOT / "scripts" / "staging_check.py").read_text(encoding="utf-8")
         for job in ("market_review", "trading_research", "paper_exits", "news_scan", "director_review",
-                    "global_markets", "onchain_review"):
+                    "global_markets", "onchain_review", "signal_desk"):
             self.assertIn(f'"{job}"', chk)
+        self.assertIn("check_chart_analysis(own, other)", chk)
 
     def test_browser_mode_is_loopback_only_and_3d_read_only(self):
         # проверка в браузере: порт только на 127.0.0.1 сервера, сборка 3D только для чтения, дополнение удаляется в down

@@ -111,7 +111,47 @@ def numbers_under_price_keys(obj, path="") -> list[str]:
 
 
 AUTOPILOT_JOBS = {"market_review", "trading_research", "paper_exits", "news_scan", "director_review",
-                  "global_markets", "onchain_review"}
+                  "global_markets", "onchain_review", "signal_desk"}
+CHART_STATUSES = {"LONG SETUP", "SHORT SETUP", "WAIT", "NO DATA", "BLOCKED BY RISK", "BLOCKED BY COSTS"}
+
+
+def check_chart_analysis(own: dict, other_uid: int) -> None:
+    """Chart Analysis: только владелец; анализ 5 монет по ТФ, журнал, историческая проверка, выключатель."""
+    q = "/api/owner/analysis?symbol=BTC&tf=15m"
+    st, _ = http("GET", q)
+    report("OK" if st == 401 else "FAIL", "Chart Analysis без входа закрыт", f"{st}")
+    try:
+        oth = login(other_uid)
+        st, _ = http("GET", q, headers=oth)
+        report("OK" if st == 403 else "FAIL", "Chart Analysis не владельцу закрыт", f"{st}")
+        st, _ = http("POST", "/api/owner/analysis/auto-exec", headers={**oth, **W}, body={"enabled": False})
+        report("OK" if st == 403 else "FAIL", "Выключатель автоисполнения не владельцу закрыт", f"{st}")
+        http("POST", "/api/auth/logout", headers={**oth, **W}, body={})
+    except Exception as exc:  # noqa: BLE001
+        report("FAIL", "Вход не владельца (Chart Analysis)", str(exc)[:120])
+    for sym, tf in (("BTC", "15m"), ("ETH", "1h"), ("SOL", "4h"), ("XRP", "1d"), ("DOGE", "5m")):
+        st, a = http("GET", f"/api/owner/analysis?symbol={sym}&tf={tf}", headers=own, timeout=120)
+        an = (a or {}).get("analysis") if isinstance(a, dict) else None
+        ok = st == 200 and isinstance(an, dict) and an.get("status") in CHART_STATUSES \
+            and (an.get("execution") or {}).get("allowed") is False
+        report("OK" if ok else "FAIL", f"Анализ {sym} · {tf.upper()}",
+               f"{st}; статус {(an or {}).get('status')}; качество {((an or {}).get('quality') or {}).get('status')}")
+    st, j = http("GET", "/api/owner/analysis/journal", headers=own)
+    report("OK" if st == 200 and isinstance(j, dict) and "counts" in j and "setup_stats" in j else "FAIL",
+           "Журнал решений и live forward", f"{st}; решений {((j or {}).get('counts') or {}).get('total')}")
+    st, r = http("GET", "/api/owner/analysis/research", headers=own)
+    rows = (((r or {}).get("research") or {}).get("results") or {}).get("table") if isinstance(r, dict) else None
+    report("OK" if st == 200 and rows else "FAIL", "Историческая проверка стратегий", f"{st}; строк {len(rows or [])}")
+    st, d = http("GET", "/api/owner/analysis/demo", headers=own)
+    before = ((d or {}).get("auto_exec") or {}).get("enabled") if isinstance(d, dict) else None
+    st1, _ = http("POST", "/api/owner/analysis/auto-exec", headers={**own, **W}, body={"enabled": False})
+    _, d1 = http("GET", "/api/owner/analysis/demo", headers=own)
+    st2, _ = http("POST", "/api/owner/analysis/auto-exec", headers={**own, **W}, body={"enabled": bool(before)})
+    _, d2 = http("GET", "/api/owner/analysis/demo", headers=own)
+    off = ((d1 or {}).get("auto_exec") or {}).get("enabled") is False
+    back = ((d2 or {}).get("auto_exec") or {}).get("enabled") == before
+    report("OK" if st == 200 and st1 == 200 and st2 == 200 and off and back else "FAIL",
+           "Выключатель автоисполнения (выкл → вкл)", f"{st}/{st1}/{st2}; было {before}, выключено {off}, восстановлено {back}")
 
 
 def check_corporation(non_owner_uids: list[int]) -> None:
@@ -153,6 +193,7 @@ def check_corporation(non_owner_uids: list[int]) -> None:
            else "FAIL", "3D-финансы: только чтение, без рыночных данных", f"{st}" + (f"; утечка {leaks[:3]}" if leaks else ""))
     st, _ = http("POST", "/api/3d/finance", headers={**own, **W}, body={})
     report("OK" if st == 405 else "FAIL", "3D-финансы: запись запрещена", f"POST {st}")
+    check_chart_analysis(own, other)
     for page in ("/owner/global", "/owner/intel", "/owner/command"):
         st, body = http("GET", page, headers=own)
         report("OK" if st == 200 else "FAIL", f"Страница {page}", f"{st}")
@@ -165,7 +206,7 @@ def check_corporation(non_owner_uids: list[int]) -> None:
     sch = (ov or {}).get("scheduler", {}) if isinstance(ov, dict) else {}
     if os.environ.get("CORP_OWNER_AUTOPILOT") == "1":
         got = set(sch.get("autopilot_jobs") or [])
-        report("OK" if got == AUTOPILOT_JOBS else "FAIL", "Автопилот: все 7 заданий в расписании",
+        report("OK" if got == AUTOPILOT_JOBS else "FAIL", f"Автопилот: все {len(AUTOPILOT_JOBS)} заданий в расписании",
                f"{len(got)}: {', '.join(sorted(got))}")
         for j in sorted(sch.get("jobs") or [], key=lambda r: r.get("name", "")):
             if j.get("name") not in AUTOPILOT_JOBS:

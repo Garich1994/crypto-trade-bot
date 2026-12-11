@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import math
 import os
 import shutil
@@ -522,6 +523,10 @@ class SignalDeskHttp(unittest.IsolatedAsyncioTestCase):
         self.assertIn("setup_stats", j)
         rs = await (await self.client.get("/api/owner/analysis/research", headers=bearer(to))).json()
         self.assertEqual(set(rs["strategies"]), {"trend_pullback", "breakout", "range_reversal", "baseline_ema_cross"})
+        tab = rs["research"]["results"]["table"]                          # итоги проверки до выпуска (без цен)
+        self.assertTrue(tab)
+        self.assertEqual({x["source"] for x in tab}, {"binance_archive"})
+        self.assertNotIn('"entry"', json.dumps(rs["research"]))
         self.assertIsNone(W.get("Authorization"))
 
 
