@@ -8,7 +8,7 @@ from pathlib import Path
 
 from brokers.alpaca.data import INSTRUMENTS, AlpacaData, IexStream, StreamError, ts_ms
 from brokers.alpaca.http import AlpacaHTTP, AlpacaNotConfigured, RateLimiter, keys_from_env
-from brokers.alpaca.paper import AlpacaPaperEngine, PaperBlocked, PaperDecision, PaperLedger
+from brokers.alpaca.paper import AlpacaPaperEngine, PaperBlocked, PaperDecision, PaperLedger, PaperLimits
 from brokers.guards import GuardDenied
 from execution.killswitch import KillSwitch
 from tests.fake_alpaca import FakeAlpaca
@@ -108,7 +108,7 @@ class Paper(unittest.TestCase):
         self.tmp.cleanup()
 
     def dec(self, did="a1", **kw):
-        base = dict(decision_id=did, symbol="NVDA", side="buy", qty=10, sl=137.0, tp=146.0, strategy="trend_v1",
+        base = dict(decision_id=did, symbol="NVDA", side="buy", qty=7, sl=137.0, tp=146.0, strategy="trend_v1",
                     reason="тест: пробой", agents=("quant_researcher", "risk_manager"))
         return PaperDecision(**{**base, **kw})
 
@@ -138,7 +138,7 @@ class Paper(unittest.TestCase):
         self.eng.reconcile()
         rep = self.eng.report()
         self.assertEqual(rep["closed_trades"][0]["exit_reason"], "take_profit")
-        self.assertAlmostEqual(rep["closed_trades"][0]["pnl"], (146.0 - 140.10) * 10, places=2)
+        self.assertAlmostEqual(rep["closed_trades"][0]["pnl"], (146.0 - 140.10) * 7, places=2)
         self.assertEqual(rep["closed_trades"][0]["agents"], ["quant_researcher", "risk_manager"])
         self.assertEqual(rep["fees"], 0.0)
         self.assertIn("не моделирует комиссии", rep["fees_note"])
@@ -154,7 +154,7 @@ class Paper(unittest.TestCase):
 
     def test_checks_and_risk(self):
         for kw, code in (({"side": "sell", "sl": 143.0, "tp": 135.0}, "SHORT_OFF"), ({"qty": 0}, "QTY"),
-                         ({"sl": 141.0}, "SL_TP_SIDE"), ({"qty": 300, "sl": 120.0, "tp": 160.0}, "RISK_PER_TRADE"),
+                         ({"sl": 141.0}, "SL_TP_SIDE"), ({"qty": 300, "sl": 120.0, "tp": 175.0}, "RISK_PER_TRADE"),
                          ({"qty": 100, "sl": 139.9, "tp": 160.0}, "POSITION_SIZE"),
                          ({"symbol": "MSFT"}, "SYMBOL_TRADING_OFF")):
             with self.assertRaises(PaperBlocked) as cm:
@@ -174,6 +174,53 @@ class Paper(unittest.TestCase):
         with self.assertRaises(PaperBlocked) as cm:
             self.eng.open(self.dec("dl2"))
         self.assertEqual(cm.exception.code, "KILL_SWITCH")
+
+    # ---- абсолютные лимиты владельца (одни и те же для всех демо-контуров) ----
+    def test_owner_absolute_caps_apply_on_large_paper_equity(self):
+        lim = self.eng.limits
+        self.assertEqual((lim.max_position_usd, lim.max_daily_loss_usd, lim.max_open_positions, lim.max_data_age_s,
+                          lim.min_rr), (1000.0, 100.0, 3, 60.0, 1.5))
+        # 8 акций ≈ 1120 USD: проценты счёта 100 000 USD это допускают, абсолютный лимит 1000 USD — нет
+        with self.assertRaises(PaperBlocked) as cm:
+            self.eng.open(self.dec("big", qty=8))
+        self.assertEqual(cm.exception.code, "POSITION_SIZE")
+        self.assertEqual(sum(1 for m, u in self.f.calls if m == "POST"), 0)
+        self.assertEqual(self.eng.open(self.dec("ok", qty=7))["status"], "open")
+
+    def test_absolute_daily_loss_100_usd_engages_kill_switch(self):
+        self.f.acc.update(equity="99890", last_equity="100000")           # −110 USD (0,11%) — процентный лимит далеко
+        with self.assertRaises(PaperBlocked) as cm:
+            self.eng.open(self.dec("dl-abs"))
+        self.assertEqual(cm.exception.code, "DAILY_LOSS")
+        self.assertTrue(self.ks.engaged)
+
+    def test_risk_must_fit_remaining_daily_loss(self):
+        self.f.acc.update(equity="99950", last_equity="100000")           # осталось 50 USD; риск 7×3.1 ≈ 21.7 USD — можно
+        self.assertEqual(self.eng.open(self.dec("fits"))["status"], "open")
+        self.f.positions.clear()
+        self.f.acc.update(equity="99910", last_equity="100000")           # осталось 10 USD; риск ≈ 15 USD — нельзя
+        with self.assertRaises(PaperBlocked) as cm:
+            self.eng.open(self.dec("nofit", symbol="SPY", qty=3, sl=595.0, tp=612.0))
+        self.assertEqual(cm.exception.code, "RISK_PER_TRADE")
+
+    def test_min_rr_and_stale_quote_block_before_any_order(self):
+        with self.assertRaises(PaperBlocked) as cm:
+            self.eng.open(self.dec("rr", sl=137.0, tp=142.0))             # R:R ≈ 0,6
+        self.assertEqual(cm.exception.code, "RR_TOO_LOW")
+        h = http(self.f)
+        late = AlpacaPaperEngine(h, PaperLedger(":memory:", clock=lambda: NOW + 600), self.ks,
+                                 data=AlpacaData(h, clock=lambda: NOW + 600), env=dict(ENV))
+        with self.assertRaises(PaperBlocked) as cm:
+            late.open(self.dec("stale"))
+        self.assertEqual(cm.exception.code, "STALE_QUOTE")
+        self.assertEqual(sum(1 for m, u in self.f.calls if m == "POST"), 0)
+
+    def test_env_can_only_tighten_caps(self):
+        self.assertEqual(PaperLimits.owner({"SAFETY_MAX_POSITION_USDT": "500"}).max_position_usd, 500.0)
+        self.assertEqual(PaperLimits.owner({"SAFETY_MAX_POSITION_USDT": "9999"}).max_position_usd, 1000.0)
+        self.assertEqual(PaperLimits.owner({"SAFETY_MAX_DAILY_LOSS_USDT": "5000"}).max_daily_loss_usd, 100.0)
+        self.assertEqual(PaperLimits.owner({"SAFETY_MAX_OPEN_POSITIONS": "10"}).max_open_positions, 3)
+        self.assertEqual(PaperLimits.owner({"SAFETY_MAX_DATA_AGE_SEC": "120"}).max_data_age_s, 60.0)
 
     def test_foreign_position_and_symbol_busy(self):
         self.f.positions["NVDA"] = {"symbol": "NVDA", "qty": "5", "unrealized_pl": "0"}
