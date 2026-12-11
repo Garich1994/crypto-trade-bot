@@ -15,7 +15,7 @@ from unittest import mock
 from tests.helpers import fresh_env  # noqa: F401
 
 from private_paper import PrivatePaper
-from signal_desk import data, engine as E, scanner as SC, universe as U
+from signal_desk import data, engine as E, overlay as OV, scanner as SC, universe as U
 from signal_desk.scanner import Terminal
 from signal_desk.store import Journal
 from tests.test_signal_desk import NOW, OWNER, FakeAdapter, FakeMarket, run, up_rows
@@ -55,6 +55,55 @@ class UniverseTests(unittest.TestCase):
         self.assertNotIn("UMAUSD", S.SYMBOLS)
         self.assertEqual(len(S.SYMBOLS), len(set(S.SYMBOLS)))
         self.assertEqual(private.PRIVATE_REFERENCE["BTCUSD"][2], "BTCUSD")   # прежние эталоны не тронуты
+
+
+class OverlayTests(unittest.TestCase):
+    def test_chart_layers_are_consistent_with_candles(self):
+        rows = up_rows()
+        for tf in ("15m", "1h", "4h", "1d"):
+            o = OV.build(rows[tf], tf)
+            self.assertTrue(o["ok"], tf)
+            times = {r[0] // 1000 for r in rows[tf][-OV.SHOWN:]}
+            for m in o["markers"]:
+                self.assertIn(m["time"], times, (tf, m))                     # отметки — только на существующих свечах
+            for key in ("rsi",):
+                self.assertLessEqual(len(o[key]), OV.SHOWN)
+                self.assertTrue({t for t, _ in o[key]} <= times)
+            for z in o["zones"]:
+                self.assertLessEqual(z["low"], z["high"])
+                self.assertLessEqual(z["high"] - z["low"], max(OV.ZONE_TOL_ATR, OV.ZONE_MIN_ATR) * o["atr"] + 1e-9)
+                self.assertTrue(z["touches"] >= OV.ZONE_MIN_TOUCHES or z["kind"] == "current")
+            for x in [y for y in o["liquidity"] if y["source"] == "equal"]:     # экстремумы прошлого периода — всегда
+                self.assertLessEqual(abs(x["price"] - o["price"]), OV.LIQ_MAX_ATR * o["atr"] + 1e-9, (tf, x))
+            pr = o["profile"]
+            self.assertLessEqual(pr["val"], pr["poc"])
+            self.assertLessEqual(pr["poc"], pr["vah"])
+            self.assertEqual(len(pr["bins"]), OV.PROFILE_BINS)
+            vw = o["vwap"]["period"]
+            self.assertTrue(vw)
+            lo = min(r[3] for r in rows[tf][-OV.SHOWN:])
+            hi = max(r[2] for r in rows[tf][-OV.SHOWN:])
+            self.assertTrue(lo <= vw[-1][1] <= hi)                           # средняя цена — внутри диапазона периода
+            self.assertEqual(bool(o["vwap"].get("day")), tf in ("15m", "1h"))
+            for tl in o["trend_lines"]:
+                self.assertEqual([p[0] for p in tl["points"]], sorted({p[0] for p in tl["points"]}))
+            self.assertIn("average", o["text"])
+
+    def test_past_setups_marked_on_their_bar(self):
+        rows = up_rows()["4h"]
+        step = E.TF_MS["4h"]
+        bar_open = rows[-10][0]
+        st = [{"status": "LONG SETUP", "direction": "long", "strategy": "trend_pullback", "bar_close_ms": bar_open + step,
+               "outcome": "target", "r_gross": 1.6},
+              {"status": "WAIT", "direction": "long", "strategy": "breakout", "bar_close_ms": bar_open + step}]
+        o = OV.build(rows, "4h", setups=st)
+        marks = [m for m in o["markers"] if m["kind"] == "setup"]
+        self.assertEqual(len(marks), 1)
+        self.assertEqual(marks[0]["time"], bar_open // 1000)
+        self.assertIn("цель", marks[0]["text"])
+
+    def test_too_few_candles(self):
+        self.assertFalse(OV.build(up_rows()["4h"][:10], "4h")["ok"])
 
 
 class Base(unittest.TestCase):
@@ -285,6 +334,8 @@ class TerminalHttp(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(c["symbol"], "ZECUSD")
         self.assertTrue(c["rows"])
         self.assertNotIn("15m", c["tfs"])                                     # 15M — только у пяти монет анализа
+        self.assertTrue(c["ta"]["ok"])                                        # разметка технического анализа
+        self.assertIn("profile", c["ta"])
         r = await self.client.get("/api/owner/terminal/chart?symbol=ZEC&tf=15m", headers=bearer(to))
         self.assertEqual(r.status, 400)
         r = await self.client.get("/api/owner/terminal/chart?symbol=USDT&tf=4h", headers=bearer(to))

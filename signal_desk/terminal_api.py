@@ -19,7 +19,7 @@ from aiohttp import web
 
 from market_data import source_policy
 from miniapp.security import ApiError, audit, client_ip, json_resp
-from signal_desk import data, engine, scanner, strategies, tfview, universe
+from signal_desk import data, engine, overlay, scanner, strategies, tfview, universe
 from signal_desk.api import NO_STORE, _adapter, _owner
 from signal_desk.store import Journal
 
@@ -104,8 +104,14 @@ async def api_chart(request: web.Request) -> web.Response:
         pos = [p for p in pp.ledger(uid, scanner.BOOK)["open_positions"] if p["symbol"] == sym]
     finally:
         pp.close()
-    return json_resp({"ok": True, "symbol": sym, "base": universe.base(sym), "tf": tf, "rows": rows[-300:],
-                      "summary": scanner.tf_summary(an), "levels": levels, "positions": pos,
+    j = Journal()
+    try:
+        past = j.setups(300, symbol=sym, tf=tf)
+    finally:
+        j.close()
+    ta = overlay.build(rows, tf, setups=past, shown=overlay.SHOWN) if rows else {"ok": False, "reason": "нет свечей"}
+    return json_resp({"ok": True, "symbol": sym, "base": universe.base(sym), "tf": tf, "rows": rows[-overlay.SHOWN:],
+                      "summary": scanner.tf_summary(an), "levels": levels, "positions": pos, "ta": ta,
                       "quote": snap.get("quote"), "spread_bps": sp, "errors": snap.get("errors"),
                       "tfs": [t for t in CHART_TFS if t != "15m" or sym in data.ANALYSIS],
                       "live": sym in universe.LIVE_SYMBOLS,

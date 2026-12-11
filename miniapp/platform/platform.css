@@ -192,7 +192,11 @@ main.view { min-width: 0; padding: var(--sp-5) var(--sp-5) var(--sp-6); animatio
 .tm .coin small { color: var(--tx3); font-size: var(--fs-2); }
 .tm .coin.thin { opacity: .5; }
 .tm .up { color: var(--ok); } .tm .down { color: var(--bad); } .tm .muted { color: var(--tx3); }
-.tm .chartbox .lwc { height: 460px; }
+.tm .chartbox .lwc { height: 480px; }
+.tm .chartbox .lwc.with-rsi { height: 580px; }
+.tm .chartbox .lwc.with-macd { height: 580px; }
+.tm .chartbox .lwc.with-rsi.with-macd { height: 680px; }
+.tm .ta-chips button { font-size: var(--fs-2); }
 .tm .tfs { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 .tm .tfs button[aria-pressed="true"] { background: var(--ac); color: var(--bg); border-color: var(--ac); }
 .tm .five { display: grid; gap: 12px; font-size: var(--fs-5); line-height: 1.45; }
@@ -223,7 +227,9 @@ main.view { min-width: 0; padding: var(--sp-5) var(--sp-5) var(--sp-6); animatio
   .tm .kp b { font-size: var(--fs-5); }
   .tm .acards { grid-template-columns: 1fr; }
   .tm .coins .list { max-height: 240px; }
-  .tm .chartbox .lwc { height: 320px; }
+  .tm .chartbox .lwc { height: 340px; }
+  .tm .chartbox .lwc.with-rsi, .tm .chartbox .lwc.with-macd { height: 440px; }
+  .tm .chartbox .lwc.with-rsi.with-macd { height: 520px; }
   .tm .five div { grid-template-columns: 96px 1fr; }
   .side details.more { margin: 0; display: flex; align-items: center; }
   .side details.more:not([open]) a { display: none; }
