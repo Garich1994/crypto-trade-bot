@@ -8,6 +8,8 @@ export const SECTIONS = [
     sub: "Состояние корпорации, капитал виртуальных контуров, исследования, сотрудники и то, что требует решения владельца." },
   { id: "hq", title: "3D Headquarters", short: "3D HQ", icon: "building", grp: "Корпорация",
     sub: "Виртуальная штаб-квартира команды CryptoPilot 3D: этажи, сотрудники и их работа по реальным событиям сервера." },
+  { id: "analysis", title: "Chart Analysis", short: "Analysis", icon: "pulse", grp: "Рынки",
+    sub: "Анализ графиков BTC, ETH, SOL, XRP, DOGE на 5M–1D: уровни, паттерны, решение LONG / WAIT с входом, стопом и целью, история и демоторговля." },
   { id: "terminal", title: "Trading Terminal", short: "Terminal", icon: "chart", grp: "Рынки",
     sub: "Графики из личного хранилища (только закрытые свечи), котировки и Professional Terminal 3D-команды." },
   { id: "markets", title: "Global Markets", short: "Markets", icon: "layers", grp: "Рынки",

@@ -3,7 +3,9 @@
 Включается одним флагом `CORP_OWNER_AUTOPILOT=1` (и `OWNER_TELEGRAM_IDS`). Что делает в процессе сервера:
 - держит поток котировок Gemini WebSocket (личный режим владельца, Market Data Agreement — личное использование);
 - по расписанию запускает workflow владельца: `market_review` каждый час, `trading_research` раз в сутки;
-- каждую минуту проверяет стоп-лоссы и тейк-профиты виртуальных позиций по живой котировке.
+- каждую минуту проверяет стоп-лоссы и тейк-профиты виртуальных позиций по живой котировке;
+- после закрытия каждой свечи 15M анализирует BTC, ETH, SOL, XRP, DOGE (Signal Desk) и исполняет решения LONG
+  по BTC/ETH/SOL в отдельном демоконтуре `signals` (симулятор, реальных заявок нет).
 
 Расписание хранится в SQLite и переживает перезапуск; запуск под арендой и с ключом слота (без дублей).
 Ошибка одного задания не останавливает другие. Реальных ордеров, ключей и торговых разрешений нет.
@@ -21,7 +23,7 @@ logger = logging.getLogger(__name__)
 #: имя → (интервал, с; лимит запусков в сутки)
 JOBS = {"market_review": (3600, 30), "trading_research": (24 * 3600, 2), "paper_exits": (60, 1500),
         "news_scan": (12 * 3600, 2), "director_review": (24 * 3600, 2), "global_markets": (12 * 3600, 2),
-        "onchain_review": (6 * 3600, 4)}
+        "onchain_review": (6 * 3600, 4), "signal_desk": (60, 1500)}
 
 
 def enabled() -> bool:
@@ -67,7 +69,7 @@ class OwnerAutopilot:
         pp = self.paper_factory()
 
         async def go():
-            return {b: await pp.check_exits(self.owner, b) for b in ("experimental", "main")}
+            return {b: await pp.check_exits(self.owner, b) for b in ("experimental", "main", "signals")}
         try:
             with source_policy.owner_scope(self.owner):
                 res = asyncio.run(go())
@@ -81,9 +83,19 @@ class OwnerAutopilot:
 
     def functions(self) -> dict:
         """Каждое задание расписания JOBS получает исполнителя: workflow от имени владельца, кроме проверки уровней."""
-        out = {k: (lambda k=k: self.run_workflow(k)) for k in JOBS if k != "paper_exits"}
+        out = {k: (lambda k=k: self.run_workflow(k)) for k in JOBS if k not in ("paper_exits", "signal_desk")}
         out["paper_exits"] = self.check_exits
+        out["signal_desk"] = self.signal_cycle
         return out
+
+    def signal_cycle(self) -> dict:
+        """Анализ графиков после закрытия свечи 15M и демоисполнение решений LONG (контур `signals`)."""
+        from signal_desk.desk import SignalDesk
+        desk = SignalDesk(self.owner, paper_factory=self.paper_factory)
+        try:
+            return desk.cycle()
+        finally:
+            desk.close()
 
 
 async def start(app) -> None:

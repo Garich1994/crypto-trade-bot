@@ -613,6 +613,8 @@ def setup(app: web.Application, runtime=None) -> None:
     app.router.add_get("/owner/intel", owner_intel_page)
     app.router.add_get("/api/owner/global", api_owner_global)
     app.router.add_get("/owner/global", owner_global_page)
+    from signal_desk import api as signal_desk_api                 # анализ графиков владельца (Gemini, личный режим)
+    signal_desk_api.routes(app)
     app.router.add_get("/api/3d/finance", api_3d_finance)
     app.router.add_get("/owner/vendor/{name}", vendor_file)
     app.on_startup.append(_startup)

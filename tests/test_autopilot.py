@@ -26,13 +26,32 @@ from tests.test_private_paper import FakeMarket
 from tests.test_trading_desk import SyntheticDaily
 
 
+class _NoNetwork:
+    """Адаптер-заглушка для задания signal_desk: тесты автопилота не ходят в сеть Gemini."""
+    class _T:
+        async def aclose(self):
+            return None
+
+    t = _T()
+
+    async def candles(self, *a, **k):
+        raise ConnectionError("тест: сеть отключена")
+
+    async def quote(self, *a, **k):
+        raise ConnectionError("тест: сеть отключена")
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()
         self._env = mock.patch.dict(os.environ, {"OWNER_TELEGRAM_IDS": str(OWNER), "SAFETY_MAX_DATA_AGE_SEC": "60",
                                                  "PRIVATE_PAPER_DB_PATH": os.path.join(self.dir, "paper.db"),
+                                                 "SIGNAL_DESK_DB_PATH": os.path.join(self.dir, "signal_desk.db"),
                                                  "LAB_DB_PATH": os.path.join(self.dir, "lab.db")})
         self._env.start()
+        self._nonet = mock.patch("signal_desk.data.adapter", lambda: _NoNetwork())
+        self._nonet.start()
+        self.addCleanup(self._nonet.stop)
         self.market = FakeMarket(bid=100.0, ask=100.05, depth=1000.0)
 
     def tearDown(self):
@@ -129,6 +148,11 @@ class Pilot(Base):
         res = svc.tick()
         self.assertEqual(set(res), set(autopilot.JOBS))                     # каждое задание расписания исполняется
         self.assertEqual(res["market_review"], "ok")
+        self.assertEqual(res["signal_desk"], "ok")                          # анализ графиков: без сети -> только WAIT
+        from signal_desk.store import Journal
+        j = Journal(os.path.join(self.dir, "signal_desk.db"))
+        self.assertEqual(j.counts()["by_action"], {"WAIT": 5})
+        j.close()
         self.assertEqual(res["trading_research"], "ok")
         self.assertEqual(res["paper_exits"], "ok")
         kinds = {w["kind"]: w["status"] for w in rt.orch.workflows(owner_user_id=OWNER, is_owner=True, limit=20)}

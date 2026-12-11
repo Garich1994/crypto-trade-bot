@@ -38,7 +38,9 @@ from market_data import rights, source_policy
 
 _ROOT = Path(__file__).resolve().parent.parent
 BOOKS = {"main": "Основной контур (только допущенные владельцем стратегии)",
-         "experimental": "ЭКСПЕРИМЕНТАЛЬНЫЙ СИМУЛЯТОР — стратегия не подтверждена; результат не является подтверждением"}
+         "experimental": "ЭКСПЕРИМЕНТАЛЬНЫЙ СИМУЛЯТОР — стратегия не подтверждена; результат не является подтверждением",
+         "signals": "ДЕМОКОНТУР АНАЛИЗА ГРАФИКОВ (Signal Desk) — экспериментальное правило, отдельный счёт; результат не "
+                    "является подтверждением прибыльности"}
 SYMBOLS = ("BTCUSD", "ETHUSD", "SOLUSD")
 
 
@@ -455,6 +457,20 @@ class PrivatePaper:
                 "fee_model": asdict(self.fees),
                 "note": "Виртуальный счёт, реальных сделок нет. Открытые позиции — по цене входа; оценка по рынку "
                         "требует живой котировки Gemini."}
+
+    def equity_history(self, user_id: int, book: str, limit: int = 500) -> list[dict]:
+        """История баланса по закрытым сделкам: капитал + накопленный реализованный результат (после комиссий)."""
+        self._guard(user_id, book)
+        with self._db() as con:
+            cap = float(self._account(con, book)["capital"])
+            rows = con.execute("SELECT closed_at, pnl_usd, symbol FROM positions WHERE book=? AND status='closed' "
+                               "ORDER BY closed_at LIMIT ?", (book, int(limit))).fetchall()
+        out, eq = [], cap
+        for r in rows:
+            eq += float(r["pnl_usd"] or 0)
+            out.append({"t": float(r["closed_at"]), "equity_usd": round(eq, 2), "pnl_usd": round(float(r["pnl_usd"] or 0), 2),
+                        "symbol": r["symbol"]})
+        return out
 
     def reconcile(self, user_id: int, book: str) -> dict:
         """Сверка учёта: деньги = капитал + реализованный результат − стоимость открытых позиций с комиссиями;
