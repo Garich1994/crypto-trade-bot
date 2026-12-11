@@ -123,7 +123,9 @@ class Journal:
             rows = self._db().execute("SELECT action, COUNT(*) n FROM decisions GROUP BY action").fetchall()
             ex = self._db().execute("SELECT exec_status, COUNT(*) n FROM decisions WHERE exec_status IS NOT NULL "
                                     "GROUP BY exec_status").fetchall()
-        return {"by_action": {r["action"]: r["n"] for r in rows}, "by_exec": {r["exec_status"]: r["n"] for r in ex}}
+        by_action = {"LONG": 0, "WAIT": 0, **{r["action"]: r["n"] for r in rows}}    # явные нули: решений нет
+        return {"total": sum(by_action.values()), "by_action": by_action,
+                "by_exec": {r["exec_status"]: r["n"] for r in ex}}
 
     def save_replay(self, run_id: str, params: dict, summary: dict, trades: list) -> None:
         with self._lock:

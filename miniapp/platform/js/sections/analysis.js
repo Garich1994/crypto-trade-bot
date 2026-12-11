@@ -107,7 +107,7 @@ function demoCard(m) {
     ["цель", (r) => num(r.take_price, 6), 1], ["объём $", (r) => usd(r.cost_usd), 1], ["комиссия $", (r) => usd(r.entry_fee), 1],
     ["открыта", (r) => ts(r.opened_at * 1000)], ["решение", (r) => r.reason || "—"]], L.open_positions || [], "открытых позиций нет");
   const closed = table([["монета", (r) => r.symbol], ["вход", (r) => num(r.entry_price, 6), 1], ["выход", (r) => num(r.exit_price, 6), 1],
-    ["P&L $", (r) => sign(r.pnl_usd), 1], ["комиссии $", (r) => usd((r.entry_fee || 0) + (r.exit_fee || 0)), 1],
+    ["P&L $", (r) => sign(r.pnl_usd), 1], ["комиссии $", (r) => (r.entry_fee == null || r.exit_fee == null ? "—" : usd(r.entry_fee + r.exit_fee)), 1],
     ["закрыта", (r) => ts(r.closed_at * 1000)], ["причина", (r) => r.close_reason || r.reason || "—"]], L.closed_recent || [], "закрытых сделок пока нет");
   const eq = (m.equity || []).slice(-30).reverse();
   return card(["Демоторговля (live forward, контур signals)", tag(m.autopilot ? "ok" : "wait", m.autopilot ? "автопилот работает" : "автопилот не запущен")],
@@ -129,7 +129,7 @@ function replayCard(m) {
   const per = Object.entries(s.per_symbol || {}).map(([k, v]) => ({ k, ...v }));
   return card(["Исторический replay (не live)", btn],
     note("ИСТОРИЧЕСКИЙ REPLAY — прогон того же правила по закрытым свечам Gemini; не является торговлей на живом рынке и не смешивается с демоконтуром.", "warn"),
-    kpis(kpi("Решений", s.decisions), kpi("LONG", s.long_decisions), kpi("Сделок закрыто", s.trades_closed, `плюс ${s.wins || 0} · минус ${s.losses || 0}`), kpi("Итог $ (после комиссий)", sign(s.net_pnl_usd), "вывод: " + (s.verdict || "—"))),
+    kpis(kpi("Решений", s.decisions), kpi("LONG", s.long_decisions), kpi("Сделок закрыто", s.trades_closed, `плюс ${s.wins ?? "—"} · минус ${s.losses ?? "—"}`), kpi("Итог $ (после комиссий)", sign(s.net_pnl_usd), "вывод: " + (s.verdict || "—"))),
     table([["монета", (x) => x.k], ["решений", (x) => x.decisions, 1], ["LONG", (x) => x.long, 1],
       ["что блокировало", (x) => Object.entries(x.blocked_by || {}).sort((a, b) => b[1] - a[1]).map(([k, n]) => `${k}: ${n}`).join(", ") || "—"],
       ["период", (x) => (x.period ? ts(x.period[0]) + " — " + ts(x.period[1]) : "—")]], per, "нет данных"),
@@ -158,12 +158,12 @@ export async function render(box, { force, header }) {
     ["вход", (r) => num(r.entry, 6), 1], ["стоп", (r) => num(r.stop, 6), 1], ["цель", (r) => num(r.take, 6), 1], ["R:R после изд.", (r) => num(r.rr_net, 2), 1],
     ["исполнение", (r) => r.exec_status || "—"], ["запуск", (r) => (r.trigger === "auto" ? "авто" : r.trigger)], ["причина", (r) => (r.reasons || [])[0] || "—"]],
     j.history, "решений пока нет");
-  const cnt = (!isBad(j) && j.counts && j.counts.by_action) || {};
+  const cnt = !isBad(j) && j.counts ? j.counts : null;
   const errs = Object.entries(d.errors || {});
   box.replaceChildren(
     kpis(kpi("Решение " + SYM.replace("USD", ""), dec ? dec.action : "—", dec ? "свеча 15M " + ts(dec.bar_close_ms) : "анализа ещё не было", dec && dec.action === "LONG" ? "ok" : "warn"),
       kpi("Цена (Gemini)", d.quote ? num(d.quote.last, 6) : "—", d.spread_bps != null ? `спред ${num(d.spread_bps, 1)} б.п.` : ""),
-      kpi("Решений в журнале", (cnt.LONG || 0) + (cnt.WAIT || 0), `LONG ${cnt.LONG || 0} · WAIT ${cnt.WAIT || 0}`),
+      kpi("Решений в журнале", cnt ? cnt.total : "—", cnt ? `LONG ${cnt.by_action.LONG} · WAIT ${cnt.by_action.WAIT}` : "журнал недоступен"),
       kpi("Демосчёт", isBad(m) ? "—" : usd((m.ledger || {}).cash_usd), isBad(m) ? "" : "реализовано " + sign((m.ledger || {}).realized_pnl_usd) + " $")),
     errs.length ? note("Ошибки источника: " + errs.map(([k, v]) => `${k}: ${v}`).join("; "), "bad") : "",
     card([`График ${SYM} · ${TF_LABEL[TF]}`, tag(d.tradable ? "ok" : "wait", d.tradable ? "анализ и демо" : "только анализ")], chartBox,

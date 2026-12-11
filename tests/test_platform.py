@@ -18,7 +18,7 @@ from tests.test_http import OWNER, A, bearer
 
 ROOT = Path(__file__).resolve().parent.parent
 PLATFORM = ROOT / "miniapp" / "platform"
-SECTIONS = ("command", "hq", "terminal", "markets", "desk", "lab", "finance", "corp", "risk", "control")
+SECTIONS = ("command", "hq", "analysis", "terminal", "markets", "desk", "lab", "finance", "corp", "risk", "control")
 
 
 def _platform_text() -> dict[str, str]:
@@ -39,14 +39,14 @@ class PlatformStatic(unittest.TestCase):
         self.assertEqual(re.findall(r"#[0-9a-fA-F]{3,8}\b", css), [])
         self.assertEqual(re.findall(r"rgba?\(", css), [])
 
-    def test_ten_sections_each_with_a_module(self):
+    def test_sections_each_with_a_module(self):
         app = (PLATFORM / "js" / "app.js").read_text(encoding="utf-8")
         ids = re.findall(r'\{ id: "([a-z]+)", title:', app)
         self.assertEqual(tuple(ids), SECTIONS)
         for s in SECTIONS:
             src = (PLATFORM / "js" / "sections" / f"{s}.js").read_text(encoding="utf-8")
             self.assertIn("export async function render(", src, s)
-        for title in ("Executive Command Center", "3D Headquarters", "Trading Terminal", "Global Markets", "Trading Desk",
+        for title in ("Executive Command Center", "3D Headquarters", "Chart Analysis", "Trading Terminal", "Global Markets", "Trading Desk",
                       "Alpha Discovery Lab", "Portfolio & Finance", "Corporate Intelligence", "Risk Management", "Control Center"):
             self.assertIn(f'title: "{title}"', app)
 

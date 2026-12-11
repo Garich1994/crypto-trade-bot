@@ -151,7 +151,7 @@ class Pilot(Base):
         self.assertEqual(res["signal_desk"], "ok")                          # анализ графиков: без сети -> только WAIT
         from signal_desk.store import Journal
         j = Journal(os.path.join(self.dir, "signal_desk.db"))
-        self.assertEqual(j.counts()["by_action"], {"WAIT": 5})
+        self.assertEqual(j.counts()["by_action"], {"LONG": 0, "WAIT": 5})
         j.close()
         self.assertEqual(res["trading_research"], "ok")
         self.assertEqual(res["paper_exits"], "ok")
