@@ -1,8 +1,13 @@
-"""Журнал решений и исторических replay (SQLite, личные данные владельца — вне git).
+"""Журнал решений, сценариев стратегий и исторических прогонов (SQLite, личные данные владельца — вне git).
 
-Одна строка на (монета, правило, версия, закрытая свеча 15M) — повторный анализ той же свечи не создаёт
-дублей, а исполнение привязано к decision_id (одна демосделка на одно решение). Replay хранится отдельно и
-всегда помечен mode='replay': с живым наблюдением вперёд (live forward) не смешивается.
+- `decisions` — решения правила mtf15_pullback v1: одна строка на (монета, правило, версия, закрытая свеча 15M).
+  Факт анализа (строка есть) и факт обработки автоматическим циклом (`auto_at_ms`) разделены: ручной анализ свечи
+  не мешает циклу исполнить решение. Исполнение привязано к decision_id; позиция получает заранее назначенный
+  position_id, поэтому после аварийного завершения связь решения и позиции восстанавливается по журналу симулятора.
+- `setups` — независимый журнал каждой аналитической стратегии (стратегия, версия, монета, ТФ, свеча, направление)
+  и исход по последующим закрытым свечам — live forward, отдельно от исторической проверки.
+- `replays` / `research` — исторические прогоны, всегда помечены и с live не смешиваются.
+- `settings` — выключатель автоматического демоисполнения (анализ при этом продолжается).
 """
 from __future__ import annotations
 
@@ -23,6 +28,20 @@ CREATE INDEX IF NOT EXISTS decisions_sym ON decisions(symbol, bar_close_ms);
 CREATE TABLE IF NOT EXISTS replays (
   run_id TEXT PRIMARY KEY, created_at_ms INTEGER NOT NULL, mode TEXT NOT NULL CHECK (mode='replay'),
   params TEXT NOT NULL, summary TEXT NOT NULL, trades TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, changed_at_ms INTEGER NOT NULL,
+  changed_by TEXT);
+CREATE TABLE IF NOT EXISTS setups (
+  setup_id TEXT PRIMARY KEY, strategy TEXT NOT NULL, version TEXT NOT NULL, symbol TEXT NOT NULL, tf TEXT NOT NULL,
+  bar_close_ms INTEGER NOT NULL, direction TEXT NOT NULL, status TEXT NOT NULL, entry REAL NOT NULL,
+  stop REAL NOT NULL, take REAL NOT NULL, rr REAL, rr_net REAL, cost_side REAL NOT NULL, created_at_ms INTEGER NOT NULL,
+  mode TEXT NOT NULL DEFAULT 'live_forward' CHECK (mode='live_forward'),
+  outcome TEXT NOT NULL DEFAULT 'pending', fill_entry REAL, exit REAL, exit_ms INTEGER, bars INTEGER,
+  r_gross REAL, r_net REAL, outcome_at_ms INTEGER);
+CREATE INDEX IF NOT EXISTS setups_pending ON setups(outcome, symbol, tf);
+CREATE INDEX IF NOT EXISTS setups_strategy ON setups(strategy, version, tf);
+CREATE TABLE IF NOT EXISTS research (
+  run_id TEXT PRIMARY KEY, created_at_ms INTEGER NOT NULL, mode TEXT NOT NULL CHECK (mode='historical'),
+  params TEXT NOT NULL, results TEXT NOT NULL);
 """
 
 
@@ -43,6 +62,11 @@ class Journal:
             self._con.row_factory = sqlite3.Row
             self._con.execute("PRAGMA journal_mode=WAL")
             self._con.executescript(SCHEMA)
+            cols = {r[1] for r in self._con.execute("PRAGMA table_info(decisions)")}
+            for c, typ in (("auto_at_ms", "INTEGER"), ("status", "TEXT")):           # миграция журнала 43833e7
+                if c not in cols:
+                    self._con.execute(f"ALTER TABLE decisions ADD COLUMN {c} {typ}")
+            self._con.commit()
         return self._con
 
     def close(self) -> None:
@@ -51,17 +75,19 @@ class Journal:
                 self._con.close()
                 self._con = None
 
+    # ------------------------------------------------------------------ решения v1
     def record(self, d: dict, trigger: str) -> tuple[dict, bool]:
         """Записать решение; если решение по этой свече уже есть — вернуть существующее (created=False)."""
         with self._lock:
             con = self._db()
             cur = con.execute(
                 "INSERT OR IGNORE INTO decisions (decision_id, symbol, tf, strategy, version, bar_close_ms, "
-                "created_at_ms, trigger, action, entry, stop, take, rr_gross, rr_net, tradable, body) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "created_at_ms, trigger, action, entry, stop, take, rr_gross, rr_net, tradable, body, status) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (d["decision_id"], d["symbol"], d["tf"], d["strategy"], d["version"], d["bar_close_ms"],
                  d["created_at_ms"], trigger, d["action"], d["entry"], d["stop"], d["take"], d["rr_gross"],
-                 d["rr_net"], int(bool(d.get("tradable"))), json.dumps(d, ensure_ascii=False, default=str)))
+                 d["rr_net"], int(bool(d.get("tradable"))), json.dumps(d, ensure_ascii=False, default=str),
+                 d.get("status")))
             con.commit()
             created = cur.rowcount == 1
             row = con.execute("SELECT * FROM decisions WHERE decision_id=?", (d["decision_id"],)).fetchone()
@@ -71,12 +97,32 @@ class Journal:
         with self._lock:
             return self._db().execute("SELECT 1 FROM decisions WHERE decision_id=?", (decision_id,)).fetchone() is not None
 
-    def claim(self, decision_id: str, now_ms: int) -> bool:
-        """Атомарно занять решение для исполнения: второй вызов (повтор, перезапуск, параллельный цикл) — False."""
+    def get(self, decision_id: str) -> dict | None:
+        with self._lock:
+            r = self._db().execute("SELECT * FROM decisions WHERE decision_id=?", (decision_id,)).fetchone()
+        return self._row(r) if r else None
+
+    def auto_done(self, decision_id: str) -> bool:
+        """Свеча обработана автоматическим циклом (анализ + шаг исполнения), а не просто проанализирована."""
+        with self._lock:
+            r = self._db().execute("SELECT auto_at_ms FROM decisions WHERE decision_id=?", (decision_id,)).fetchone()
+        return bool(r and r["auto_at_ms"])
+
+    def mark_auto(self, decision_id: str, now_ms: int) -> None:
         with self._lock:
             con = self._db()
-            cur = con.execute("UPDATE decisions SET exec_status='executing', exec_at_ms=? WHERE decision_id=? AND "
-                              "action='LONG' AND exec_status IS NULL", (now_ms, decision_id))
+            con.execute("UPDATE decisions SET auto_at_ms=COALESCE(auto_at_ms, ?) WHERE decision_id=?",
+                        (int(now_ms), decision_id))
+            con.commit()
+
+    def claim(self, decision_id: str, now_ms: int, position_id: str | None = None) -> bool:
+        """Атомарно занять решение для исполнения: второй вызов (повтор, перезапуск, параллельный цикл) — False.
+        position_id назначается до открытия: по нему восстанавливается связь после аварийного завершения."""
+        with self._lock:
+            con = self._db()
+            cur = con.execute("UPDATE decisions SET exec_status='executing', exec_at_ms=?, position_id=? WHERE "
+                              "decision_id=? AND action='LONG' AND exec_status IS NULL",
+                              (now_ms, position_id, decision_id))
             con.commit()
             return cur.rowcount == 1
 
@@ -87,15 +133,29 @@ class Journal:
                         (status, detail[:500], position_id, decision_id))
             con.commit()
 
-    def recover(self) -> int:
-        """После перезапуска: исполнение, прерванное посередине, не повторяется — помечается для сверки."""
+    def recover(self, lookup=None) -> dict:
+        """После перезапуска: прерванное исполнение не повторяется. Если позиция с назначенным position_id уже есть
+        в журнале симулятора — решение помечается opened и связь восстанавливается; если нет — interrupted."""
         with self._lock:
-            con = self._db()
-            cur = con.execute("UPDATE decisions SET exec_status='interrupted', exec_detail='процесс остановился во "
-                              "время исполнения; повтор запрещён, сверить с журналом симулятора' "
-                              "WHERE exec_status='executing'")
-            con.commit()
-            return cur.rowcount
+            rows = self._db().execute("SELECT decision_id, position_id FROM decisions WHERE exec_status='executing'"
+                                      ).fetchall()
+        out = {"opened": 0, "interrupted": 0}
+        for r in rows:
+            pos = None
+            if lookup is not None and r["position_id"]:
+                try:
+                    pos = lookup(r["position_id"])
+                except Exception:                                       # noqa: BLE001 — нет уверенности → не opened
+                    pos = None
+            if pos:
+                self.set_exec(r["decision_id"], "opened", "восстановлено после перезапуска: позиция найдена в журнале "
+                              f"симулятора, вход {float(pos['entry_price']):.6g}", r["position_id"])
+                out["opened"] += 1
+            else:
+                self.set_exec(r["decision_id"], "interrupted", "процесс остановился во время исполнения; позиции в "
+                              "журнале симулятора нет; повтор запрещён", None)
+                out["interrupted"] += 1
+        return out
 
     def latest(self, symbol: str) -> dict | None:
         with self._lock:
@@ -121,12 +181,81 @@ class Journal:
     def counts(self) -> dict:
         with self._lock:
             rows = self._db().execute("SELECT action, COUNT(*) n FROM decisions GROUP BY action").fetchall()
+            st = self._db().execute("SELECT COALESCE(status, action) s, COUNT(*) n FROM decisions GROUP BY s").fetchall()
             ex = self._db().execute("SELECT exec_status, COUNT(*) n FROM decisions WHERE exec_status IS NOT NULL "
                                     "GROUP BY exec_status").fetchall()
         by_action = {"LONG": 0, "WAIT": 0, **{r["action"]: r["n"] for r in rows}}    # явные нули: решений нет
         return {"total": sum(by_action.values()), "by_action": by_action,
-                "by_exec": {r["exec_status"]: r["n"] for r in ex}}
+                "by_status": {r["s"]: r["n"] for r in st}, "by_exec": {r["exec_status"]: r["n"] for r in ex}}
 
+    # ------------------------------------------------------------------ настройки (выключатель)
+    def get_setting(self, key: str) -> dict | None:
+        with self._lock:
+            r = self._db().execute("SELECT * FROM settings WHERE key=?", (key,)).fetchone()
+        return dict(r) if r else None
+
+    def set_setting(self, key: str, value: str, by: str = "") -> None:
+        with self._lock:
+            con = self._db()
+            con.execute("INSERT INTO settings VALUES (?,?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, "
+                        "changed_at_ms=excluded.changed_at_ms, changed_by=excluded.changed_by",
+                        (key, str(value), int(time.time() * 1000), by))
+            con.commit()
+
+    # ------------------------------------------------------------------ сценарии стратегий (live forward)
+    def record_setup(self, s: dict) -> bool:
+        sid = f"{s['strategy']}:{s['version']}:{s['symbol']}:{s['tf']}:{s['bar_close_ms']}:{s['direction']}"
+        with self._lock:
+            con = self._db()
+            cur = con.execute(
+                "INSERT OR IGNORE INTO setups (setup_id, strategy, version, symbol, tf, bar_close_ms, direction, status,"
+                " entry, stop, take, rr, rr_net, cost_side, created_at_ms) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (sid, s["strategy"], s["version"], s["symbol"], s["tf"], int(s["bar_close_ms"]), s["direction"],
+                 s["status"], s["entry"], s["stop"], s["take"], s.get("rr"), s.get("rr_net"), float(s["cost_side"]),
+                 int(s["created_at_ms"])))
+            con.commit()
+            return cur.rowcount == 1
+
+    def pending_setups(self, symbol: str) -> list[dict]:
+        with self._lock:
+            rows = self._db().execute("SELECT * FROM setups WHERE outcome='pending' AND symbol=?", (symbol,)).fetchall()
+        return [dict(r) for r in rows]
+
+    def set_outcome(self, setup_id: str, o: dict, now_ms: int) -> None:
+        with self._lock:
+            con = self._db()
+            con.execute("UPDATE setups SET outcome=?, fill_entry=?, exit=?, exit_ms=?, bars=?, r_gross=?, r_net=?, "
+                        "outcome_at_ms=? WHERE setup_id=? AND outcome='pending'",
+                        (o["outcome"], o.get("entry"), o.get("exit"), o.get("exit_ms"), o.get("bars"), o.get("r_gross"),
+                         o.get("r_net"), int(now_ms), setup_id))
+            con.commit()
+
+    def setups(self, limit: int = 100, symbol: str | None = None, tf: str | None = None) -> list[dict]:
+        q, a, w = "SELECT * FROM setups", [], []
+        if symbol:
+            w.append("symbol=?"); a.append(symbol)                                   # noqa: E702
+        if tf:
+            w.append("tf=?"); a.append(tf)                                           # noqa: E702
+        if w:
+            q += " WHERE " + " AND ".join(w)
+        q += " ORDER BY bar_close_ms DESC LIMIT ?"
+        a.append(int(limit))
+        with self._lock:
+            return [dict(r) for r in self._db().execute(q, a).fetchall()]
+
+    def setup_stats(self) -> list[dict]:
+        """Итоги live forward по каждой стратегии и направлению: число сценариев и закрытых исходов, R до и после."""
+        with self._lock:
+            rows = self._db().execute(
+                "SELECT strategy, version, direction, COUNT(*) n, SUM(outcome='pending') pending, "
+                "SUM(outcome IN ('target','stop','time')) closed, SUM(outcome='target') targets, "
+                "SUM(outcome='stop') stops, SUM(outcome='no_entry') no_entry, "
+                "SUM(CASE WHEN outcome IN ('target','stop','time') THEN r_gross END) r_gross, "
+                "SUM(CASE WHEN outcome IN ('target','stop','time') THEN r_net END) r_net "
+                "FROM setups GROUP BY strategy, version, direction ORDER BY strategy, direction").fetchall()
+        return [{k: (round(r[k], 3) if isinstance(r[k], float) else r[k]) for k in r.keys()} for r in rows]
+
+    # ------------------------------------------------------------------ исторические прогоны
     def save_replay(self, run_id: str, params: dict, summary: dict, trades: list) -> None:
         with self._lock:
             con = self._db()
@@ -143,10 +272,28 @@ class Journal:
         return {"run_id": r["run_id"], "created_at_ms": r["created_at_ms"], "mode": r["mode"],
                 "params": json.loads(r["params"]), "summary": json.loads(r["summary"]), "trades": json.loads(r["trades"])}
 
+    def save_research(self, run_id: str, params: dict, results: dict) -> None:
+        with self._lock:
+            con = self._db()
+            con.execute("INSERT INTO research VALUES (?,?,?,?,?)", (run_id, int(time.time() * 1000), "historical",
+                        json.dumps(params, ensure_ascii=False, default=str),
+                        json.dumps(results, ensure_ascii=False, default=str)))
+            con.commit()
+
+    def last_research(self) -> dict | None:
+        with self._lock:
+            r = self._db().execute("SELECT * FROM research ORDER BY created_at_ms DESC LIMIT 1").fetchone()
+        if not r:
+            return None
+        return {"run_id": r["run_id"], "created_at_ms": r["created_at_ms"], "mode": r["mode"],
+                "params": json.loads(r["params"]), "results": json.loads(r["results"])}
+
     @staticmethod
     def _row(r, full: bool = True) -> dict:
         d = dict(r)
         body = json.loads(d.pop("body"))
+        d["status"] = d.get("status") or body.get("status") or ("LONG SETUP" if d["action"] == "LONG" else "WAIT")
+        d["valid_until_ms"] = body.get("valid_until_ms")
         if full:
             d["body"] = body
         else:

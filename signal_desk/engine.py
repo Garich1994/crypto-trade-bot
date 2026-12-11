@@ -36,6 +36,7 @@ TFS = ("5m", "15m", "1h", "4h", "1d")
 TF_MS = {"5m": 300_000, "15m": 900_000, "1h": 3_600_000, "4h": 14_400_000, "1d": 86_400_000}
 MIN_BARS = {"5m": 120, "15m": 250, "1h": 250, "4h": 210, "1d": 210}
 MAIN_TF = "15m"
+VALID_MS = 10 * 60_000          # срок действия решения: столько же ждёт исполнение (desk.MAX_DECISION_AGE_MS)
 LATENCY_BPS = 2.0                 # задержка решение → заявка (как ExecModel симулятора)
 DEFAULT_SPREAD_BPS = 10.0         # если живой котировки нет
 STRUCT_NAMES = {"20-day breakout": "пробой максимума 20 свечей", "bull flag": "бычий флаг",
@@ -187,13 +188,19 @@ def summary(df: pd.DataFrame, tf: str) -> dict:
             "structure_dir": sdir, "structure": slabel, "patterns": patterns}
 
 
-def costs(spread_bps: float | None) -> dict:
+def costs(spread_bps: float | None, spread_source: str | None = None) -> dict:
+    """Издержки круга. Спред: `live` — котировка Gemini в момент решения; без котировки или в истории —
+    ПРЕДПОЛОЖЕНИЕ (DEFAULT_SPREAD_BPS), исторического спреда у нас нет, и текущий спред за исторический не выдаётся."""
     fee = taker_fee()
-    sp = DEFAULT_SPREAD_BPS if spread_bps is None or not math.isfinite(spread_bps) else max(0.0, float(spread_bps))
+    known = spread_bps is not None and math.isfinite(spread_bps)
+    sp = max(0.0, float(spread_bps)) if known else DEFAULT_SPREAD_BPS
+    src = spread_source or ("live" if known else "assumption")
     slip = (sp / 2 + LATENCY_BPS) / 1e4
     return {"fee_side": fee, "slip_side": round(slip, 6), "round_trip": round(2 * (fee + slip), 6),
-            "spread_bps": round(sp, 2), "spread_known": spread_bps is not None,
-            "source": "Gemini ActiveTrader, базовый уровень (taker); проскальзывание = ½ спреда + задержка 2 б.п."}
+            "spread_bps": round(sp, 2), "spread_known": known and src == "live", "spread_source": src,
+            "assumption": src != "live",
+            "source": "Gemini ActiveTrader, базовый уровень (taker); проскальзывание = ½ спреда + задержка 2 б.п." +
+                      ("" if src == "live" else f"; спред {sp:g} б.п. — ПРЕДПОЛОЖЕНИЕ (исторического спреда нет)")}
 
 
 def _check(checks: list, step: str, ok: bool, text: str) -> bool:
@@ -201,16 +208,18 @@ def _check(checks: list, step: str, ok: bool, text: str) -> bool:
     return bool(ok)
 
 
-def decide(symbol: str, frames: dict, *, now_ms: int, spread_bps: float | None = None, tradable: bool = True) -> dict:
+def decide(symbol: str, frames: dict, *, now_ms: int, spread_bps: float | None = None, tradable: bool = True,
+           spread_source: str | None = None) -> dict:
     """Решение по последней закрытой свече 15M. `frames[tf]` — DataFrame закрытых свечей на момент now_ms."""
     ctx = {tf: summary(frames[tf], tf) if tf in frames and len(frames[tf]) else
            {"tf": tf, "status": "missing", "bars": 0, "reason": "нет данных"} for tf in TFS}
     m = frames.get(MAIN_TF)
     bar_close = int(m["t"].iat[-1]) + TF_MS[MAIN_TF] if m is not None and len(m) else now_ms // TF_MS[MAIN_TF] * TF_MS[MAIN_TF]
-    cst = costs(spread_bps)
+    cst = costs(spread_bps, spread_source)
     out = {"decision_id": f"{symbol}:{STRATEGY}:{VERSION}:{bar_close}", "symbol": symbol, "tf": MAIN_TF,
            "strategy": STRATEGY, "version": VERSION, "validation": VALIDATION, "bar_close_ms": bar_close,
-           "created_at_ms": int(now_ms), "action": "WAIT", "entry": None, "entry_zone": None, "stop": None,
+           "created_at_ms": int(now_ms), "valid_until_ms": bar_close + VALID_MS, "action": "WAIT",
+           "status": "WAIT", "entry": None, "entry_zone": None, "stop": None,
            "take": None, "rr_gross": None, "rr_net": None, "costs": cst, "reasons": [], "cancel": [],
            "patterns": {tf: ctx[tf].get("patterns", []) for tf in TFS}, "short_setup": False, "tradable": tradable,
            "checks": [], "context": ctx,
@@ -221,18 +230,19 @@ def decide(symbol: str, frames: dict, *, now_ms: int, spread_bps: float | None =
                                  "derived": "собрано из закрытых 1H" if tf == "4h" else None} for tf in TFS}}}
     ch, why = out["checks"], out["reasons"]
 
-    def wait(text: str) -> dict:
+    def wait(text: str, status: str = "WAIT") -> dict:
         why.append(text)
+        out["status"] = status
         return out
 
     # 1. данные
     short = [f"{tf}: {ctx[tf].get('bars', 0)} < {MIN_BARS[tf]}" for tf in TFS if ctx[tf].get("bars", 0) < MIN_BARS[tf]]
     if not _check(ch, "данные", not short, "достаточно закрытых свечей на всех таймфреймах" if not short else
                   "недостаточно свечей: " + ", ".join(short)):
-        return wait("Недостаточно данных: " + ", ".join(short) + " — решение не принимается")
+        return wait("Недостаточно данных: " + ", ".join(short) + " — решение не принимается", "NO DATA")
     age = now_ms - bar_close
     if not _check(ch, "актуальность", age <= 2 * TF_MS[MAIN_TF], f"последняя закрытая 15M — {age / 60000:.0f} мин назад"):
-        return wait(f"Данные 15M устарели ({age / 60000:.0f} мин) — решение не принимается")
+        return wait(f"Данные 15M устарели ({age / 60000:.0f} мин) — решение не принимается", "NO DATA")
     c4, c1d, c1h, c15, c5 = ctx["4h"], ctx["1d"], ctx["1h"], ctx["15m"], ctx["5m"]
     # 2. контекст
     if c4["trend_dir"] == -1:
@@ -286,7 +296,7 @@ def decide(symbol: str, frames: dict, *, now_ms: int, spread_bps: float | None =
         stop = entry - 1.0 * a15
     risk = entry - stop
     if not _check(ch, "стоп", risk <= 3 * a15, f"стоп {stop:.6g}: {risk / a15:.2f} ATR(15M), {risk / entry * 100:.2f}%"):
-        return wait("Ближайший минимум-свинг 15M дальше 3 ATR — стоп слишком широкий")
+        return wait("Ближайший минимум-свинг 15M дальше 3 ATR — стоп слишком широкий", "BLOCKED BY RISK")
     res = sorted({x for tf in ("1h", "4h") for x in (ctx[tf].get("swing_highs") or []) if x and x > entry})
     blocking = [x for x in res if x < entry + 1.5 * risk]
     if not _check(ch, "сопротивление", not blocking,
@@ -301,16 +311,17 @@ def decide(symbol: str, frames: dict, *, now_ms: int, spread_bps: float | None =
                stop=_f(stop), take=_f(take), rr_gross=_f(rr, 2), rr_net=_f(rr_net, 2))
     out["cancel"] = [f"закрытие 15M ниже стопа {stop:.6g} до исполнения",
                      f"цена выше {entry + 0.5 * a15:.6g} до исполнения — не догонять",
-                     "решение действует 2 свечи 15M (до " + _iso(bar_close + 2 * TF_MS[MAIN_TF]) + ")",
+                     f"решение действует {VALID_MS // 60000} мин после закрытия свечи (до " + _iso(bar_close + VALID_MS)
+                     + "); позже не исполняется",
                      "4H сменил тренд на нисходящий"]
     if not _check(ch, "R:R до издержек", rr >= min_rr(), f"R:R {rr:.2f} (лимит владельца ≥ {min_rr():.1f})"):
-        return wait(f"R:R {rr:.2f} ниже лимита владельца {min_rr():.1f}")
+        return wait(f"R:R {rr:.2f} ниже лимита владельца {min_rr():.1f}", "BLOCKED BY RISK")
     if not _check(ch, "издержки", take - entry > c,
                   f"цель {(take / entry - 1) * 100:.2f}% против издержек круга {cst['round_trip'] * 100:.2f}%; "
                   f"R:R после издержек {rr_net:.2f}"):
         return wait(f"Цель {(take / entry - 1) * 100:.2f}% не покрывает издержки круга {cst['round_trip'] * 100:.2f}% "
-                    "(комиссия Gemini базового уровня с двух сторон и спред) — сделка заведомо убыточна")
-    out["action"] = "LONG"
+                    "(комиссия Gemini базового уровня с двух сторон и спред) — сделка заведомо убыточна", "BLOCKED BY COSTS")
+    out["action"], out["status"] = "LONG", "LONG SETUP"
     why += [f"4H: {c4['trend']}; 1D: {c1d['trend']}", f"1H: {c1h['trend']}, RSI {c1h['rsi']}",
             "15M: " + ", ".join(trig), f"5M: цена над EMA20 в пределах 1 ATR",
             f"стоп под минимумом-свингом 15M, цель — " + ("сопротивление 1H/4H" if res else "3R (выше сопротивлений нет)")]
@@ -362,4 +373,4 @@ def chart_levels(s: dict) -> list[dict]:
     return lv
 
 
-__all__ = ["decide", "summary", "aggregate", "frame", "frames_asof", "d1_rules", "costs", "TFS", "TF_MS", "np"]
+__all__ = ["decide", "summary", "aggregate", "frame", "frames_asof", "d1_rules", "costs", "TFS", "TF_MS", "VALID_MS", "np"]

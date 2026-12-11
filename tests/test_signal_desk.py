@@ -217,7 +217,7 @@ class DeskTests(unittest.TestCase):
         self.assertEqual(r2["trigger"], "auto")
         self.assertTrue(self.journal.claim(d["decision_id"], NOW))
         self.assertFalse(self.journal.claim(d["decision_id"], NOW))
-        self.assertEqual(self.journal.recover(), 1)
+        self.assertEqual(self.journal.recover(), {"opened": 0, "interrupted": 1})
         self.assertEqual(self.journal.latest("BTCUSD")["exec_status"], "interrupted")
 
     def test_end_to_end_long_opens_demo_position_once_then_take_profit_closes(self):

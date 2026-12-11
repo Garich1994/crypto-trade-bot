@@ -291,13 +291,31 @@ class PrivatePaper:
 
     # --- операции ---
     async def open(self, user_id: int, *, book: str, strategy: str, version: str, symbol: str, usd: float,
-                   reason: str = "", stop_pct: float | None = None, take_pct: float | None = None) -> dict:
+                   reason: str = "", stop_pct: float | None = None, take_pct: float | None = None,
+                   stop_price: float | None = None, take_price: float | None = None,
+                   position_id: str | None = None, accept=None) -> dict:
         """`stop_pct`/`take_pct` — доля от фактической цены входа (0.05 = 5%) для стоп-лосса и тейк-профита.
+        `stop_price`/`take_price` — абсолютные технические уровни (не смещаются за ценой исполнения); после
+        исполнения цена должна оказаться между ними. `position_id` — назначенный заранее идентификатор (повтор с тем
+        же id отклоняется). `accept(fill)` — проверка вызывающего по фактическому исполнению ДО записи позиции:
+        исключение PaperError отменяет открытие без изменений счёта.
         Уровни проверяет `check_exits` по bid (цена, по которой позицию реально можно продать)."""
         self._guard(user_id, book)
         for name, v in (("stop_pct", stop_pct), ("take_pct", take_pct)):
             if v is not None and not (isinstance(v, (int, float)) and math.isfinite(v) and 0 < v < 1):
                 raise PaperError("BAD_LEVEL", f"{name} должен быть долей в интервале (0, 1)")
+        for name, v in (("stop_price", stop_price), ("take_price", take_price)):
+            if v is not None and not (isinstance(v, (int, float)) and math.isfinite(v) and v > 0):
+                raise PaperError("BAD_LEVEL", f"{name} должен быть положительной ценой")
+        if (stop_pct is not None and stop_price is not None) or (take_pct is not None and take_price is not None):
+            raise PaperError("BAD_LEVEL", "уровень задаётся либо долей, либо ценой")
+        if position_id is not None:
+            if not (isinstance(position_id, str) and position_id.startswith("pp_") and 6 <= len(position_id) <= 48
+                    and position_id[3:].replace("_", "").isalnum()):
+                raise PaperError("BAD_ID", "position_id: pp_ и латинские буквы/цифры")
+            with self._db() as con:
+                if con.execute("SELECT 1 FROM positions WHERE position_id=?", (position_id,)).fetchone():
+                    raise PaperError("DUPLICATE", f"позиция {position_id} уже существует — повтор не исполняется")
         sym = symbol.upper().replace("/", "")
         if sym not in SYMBOLS:
             raise PaperError("BAD_SYMBOL", f"символ {symbol} не поддерживается ({', '.join(SYMBOLS)})")
@@ -328,9 +346,13 @@ class PrivatePaper:
         fill = simulate_market_fill("buy", usd=usd, ref=ref, book=ob, fees=self.fees, ex=self.ex)
         if fill.notional + fill.fee > cash + 1e-9:
             raise PaperError("NO_CASH", f"недостаточно виртуальных средств: нужно ${fill.notional + fill.fee:.2f}")
-        pid = "pp_" + uuid.uuid4().hex[:16]
-        stop = fill.avg_price * (1 - stop_pct) if stop_pct else None
-        take = fill.avg_price * (1 + take_pct) if take_pct else None
+        pid = position_id or "pp_" + uuid.uuid4().hex[:16]
+        stop = stop_price if stop_price is not None else (fill.avg_price * (1 - stop_pct) if stop_pct else None)
+        take = take_price if take_price is not None else (fill.avg_price * (1 + take_pct) if take_pct else None)
+        if (stop is not None and fill.avg_price <= stop) or (take is not None and fill.avg_price >= take):
+            raise PaperError("BAD_LEVEL", f"цена исполнения {fill.avg_price:.6g} вне уровней стоп/цель — не открыто")
+        if accept is not None:
+            accept(fill.to_dict())
         with self._db() as con:
             con.execute("UPDATE accounts SET cash=cash-? WHERE book=?", (fill.notional + fill.fee, book))
             con.execute("INSERT INTO positions (position_id, book, strategy, version, symbol, qty, entry_price, entry_fee,"
@@ -344,6 +366,12 @@ class PrivatePaper:
             self._event(con, book, "open", {"position_id": pid, "symbol": sym, "usd": usd, "partial": fill.partial})
         return {"position_id": pid, "book": book, "label": BOOKS[book], "fill": fill.to_dict(),
                 "fee_model": self.fees.source, "stop_price": stop, "take_price": take}
+
+    def get_position(self, position_id: str) -> dict | None:
+        """Позиция по идентификатору (только чтение): сверка связи решения и позиции после перезапуска."""
+        with self._db() as con:
+            r = con.execute("SELECT * FROM positions WHERE position_id=?", (position_id,)).fetchone()
+        return dict(r) if r else None
 
     async def check_exits(self, user_id: int, book: str) -> dict:
         """Проверка стоп-лоссов и тейк-профитов открытых позиций по живой котировке (bid). Уровень сработал →

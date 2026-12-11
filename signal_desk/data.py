@@ -20,6 +20,19 @@ FETCH = ("5m", "15m", "1h", "1d")
 _EXTRA = {"XRPUSD": ("xrpusd", "XRP", "USD"), "DOGEUSD": ("dogeusd", "DOGE", "USD")}
 _CACHE: dict = {}
 CACHE_SEC = 30.0
+#: Gemini изредка отдаёт серию с «дырой» (наблюдалось 2026-12-11: 1H без 5 часов, у случайной монеты, ~1 ответ из 3).
+#: Тогда запрос повторяется и берётся самый полный ответ; свечи не достраиваются. Остаток пропусков ловит quality,
+#: а автоцикл (desk) повторяет анализ через минуту, пока решение по свече ещё может действовать.
+RETRIES = 2
+RETRY_PAUSE = 0.7
+GAP_WINDOW = 400
+
+
+def missing(rows: list, tf: str) -> int:
+    """Число пропущенных интервалов в последних GAP_WINDOW свечах (как в quality.assess)."""
+    from signal_desk.engine import TF_MS
+    step, w = TF_MS[tf], rows[-GAP_WINDOW:]
+    return sum(max(0, (b[0] - a[0]) // step - 1) for a, b in zip(w, w[1:]) if b[0] - a[0] > step)
 
 
 def register_symbols() -> None:
@@ -44,14 +57,28 @@ async def fetch(adapter, symbol: str, *, now_ms: int | None = None, use_cache: b
     hit = _CACHE.get(symbol)
     if use_cache and hit and now_ms - hit["fetched_at_ms"] < CACHE_SEC * 1000:
         return hit
-    rows, errors = {}, {}
+    rows, errors, retried = {}, {}, {}
     with source_policy.purpose("collect"):
         for tf in FETCH:
-            try:
-                cs = await adapter.candles("spot", symbol, tf, limit=adapter.max_candles)
-                rows[tf] = [[c.open_time, c.open, c.high, c.low, c.close, c.volume] for c in cs if c.closed]
-            except Exception as e:                                  # noqa: BLE001 — ошибка источника видна владельцу
-                rows[tf], errors[tf] = [], f"{type(e).__name__}: {e}"[:200]
+            best, tries = None, 0
+            for tries in range(1, RETRIES + 2):
+                if tries > 1:
+                    await asyncio.sleep(RETRY_PAUSE)
+                try:
+                    cs = await adapter.candles("spot", symbol, tf, limit=adapter.max_candles)
+                    got = [[c.open_time, c.open, c.high, c.low, c.close, c.volume] for c in cs if c.closed]
+                except Exception as e:                              # noqa: BLE001 — ошибка источника видна владельцу
+                    errors[tf] = f"{type(e).__name__}: {e}"[:200]
+                    continue
+                if best is None or missing(got, tf) < missing(best, tf):
+                    best = got
+                if not missing(best, tf):
+                    break
+            rows[tf] = best or []
+            if best is not None:
+                errors.pop(tf, None)
+                if tries > 1:
+                    retried[tf] = {"requests": tries, "missing": missing(best, tf)}
         spread, quote = None, None
         try:
             q = await adapter.quote("spot", symbol)
@@ -62,7 +89,7 @@ async def fetch(adapter, symbol: str, *, now_ms: int | None = None, use_cache: b
             errors["quote"] = f"{type(e).__name__}: {e}"[:200]
     rows["4h"] = aggregate(rows.get("1h", []), "4h", now_ms)
     out = {"symbol": symbol, "rows": rows, "spread_bps": spread, "quote": quote, "fetched_at_ms": now_ms,
-           "errors": errors, "source": "gemini"}
+           "errors": errors, "retried": retried, "source": "gemini"}
     _CACHE[symbol] = out
     return out
 
