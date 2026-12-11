@@ -775,6 +775,8 @@ def create_app() -> web.Application:
     app.router.add_post("/api/auth/webapp", api_auth_webapp)
     app.router.add_post("/api/auth/telegram", api_auth_telegram)
     app.router.add_post("/api/auth/logout", api_auth_logout)
+    from miniapp import owner_auth
+    owner_auth.setup(app)              # вход владельца по passkey, коды восстановления, веб-killswitch
     app.router.add_get("/api/me", api_me)
     app.router.add_get("/api/me/paper", api_me_paper)
     app.router.add_post("/api/me/paper/open", api_me_paper_open)

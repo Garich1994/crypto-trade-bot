@@ -17,6 +17,12 @@ body { min-height: 100vh; }
 .gate .login { min-height: 48px; margin: var(--sp-4) 0; }
 .gate .facts { display: grid; gap: 6px; margin-top: var(--sp-5); padding-top: var(--sp-4); border-top: 1px solid var(--line); }
 .gate .facts span { color: var(--tx3); font-size: var(--fs-2); display: flex; gap: 8px; align-items: center; }
+.gate .login-alt { display: grid; gap: var(--sp-3); margin: var(--sp-4) 0; }
+.gate .login-alt > button.primary { justify-content: center; min-height: 44px; }
+.gate .recover summary { cursor: pointer; color: var(--tx2); font-size: var(--fs-2); }
+.gate .recover .btnrow { margin-top: var(--sp-2); }
+.gate .recover input { flex: 1; min-width: 0; font-family: var(--mono, ui-monospace, monospace); }
+.gate pre.codes { background: var(--s2); border: 1px solid var(--line); border-radius: 8px; padding: var(--sp-3); font: 14px/1.7 ui-monospace, monospace; user-select: all; }
 
 /* ---- application frame */
 .app { display: grid; grid-template-columns: 236px minmax(0, 1fr); grid-template-rows: 56px minmax(0, 1fr); min-height: 100vh; }
@@ -161,3 +167,5 @@ main.view { min-width: 0; padding: var(--sp-5) var(--sp-5) var(--sp-6); animatio
 .row > .chips { max-width: 70%; }
 .cmds { display: grid; gap: 10px; margin-top: 8px; }
 .cmd code { display: block; margin-top: 4px; padding: 6px 8px; border-radius: 6px; background: var(--s2); border: 1px solid var(--line); white-space: pre-wrap; word-break: break-all; font-size: var(--fs-1); }
+
+.pre-wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
