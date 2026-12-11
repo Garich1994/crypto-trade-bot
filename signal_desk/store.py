@@ -42,6 +42,14 @@ CREATE INDEX IF NOT EXISTS setups_strategy ON setups(strategy, version, tf);
 CREATE TABLE IF NOT EXISTS research (
   run_id TEXT PRIMARY KEY, created_at_ms INTEGER NOT NULL, mode TEXT NOT NULL CHECK (mode='historical'),
   params TEXT NOT NULL, results TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS coin_state (
+  symbol TEXT PRIMARY KEY, bar_1h_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL, body TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS demo_trades (
+  setup_id TEXT PRIMARY KEY, position_id TEXT, symbol TEXT NOT NULL, tf TEXT NOT NULL, strategy TEXT NOT NULL,
+  version TEXT NOT NULL, bar_close_ms INTEGER NOT NULL, deadline_ms INTEGER NOT NULL, stop REAL NOT NULL,
+  take REAL NOT NULL, entry_plan REAL NOT NULL, cost_filter TEXT NOT NULL, status TEXT NOT NULL, detail TEXT,
+  created_at_ms INTEGER NOT NULL, closed_at_ms INTEGER);
+CREATE INDEX IF NOT EXISTS demo_trades_status ON demo_trades(status, symbol);
 """
 
 
@@ -253,6 +261,77 @@ class Journal:
                 "SUM(CASE WHEN outcome IN ('target','stop','time') THEN r_gross END) r_gross, "
                 "SUM(CASE WHEN outcome IN ('target','stop','time') THEN r_net END) r_net "
                 "FROM setups GROUP BY strategy, version, direction ORDER BY strategy, direction").fetchall()
+        return [{k: (round(r[k], 3) if isinstance(r[k], float) else r[k]) for k in r.keys()} for r in rows]
+
+    # ------------------------------------------------------------------ терминал: состояние монет
+    def put_coin(self, symbol: str, bar_1h_ms: int, body: dict) -> None:
+        with self._lock:
+            con = self._db()
+            con.execute("INSERT INTO coin_state VALUES (?,?,?,?) ON CONFLICT(symbol) DO UPDATE SET "
+                        "bar_1h_ms=excluded.bar_1h_ms, updated_at_ms=excluded.updated_at_ms, body=excluded.body",
+                        (symbol, int(bar_1h_ms), int(time.time() * 1000),
+                         json.dumps(body, ensure_ascii=False, default=str)))
+            con.commit()
+
+    def coins(self) -> dict:
+        with self._lock:
+            rows = self._db().execute("SELECT * FROM coin_state").fetchall()
+        return {r["symbol"]: {**json.loads(r["body"]), "bar_1h_ms": r["bar_1h_ms"],
+                              "updated_at_ms": r["updated_at_ms"]} for r in rows}
+
+    def coin_bar(self, symbol: str) -> int | None:
+        with self._lock:
+            r = self._db().execute("SELECT bar_1h_ms FROM coin_state WHERE symbol=?", (symbol,)).fetchone()
+        return int(r[0]) if r else None
+
+    # ------------------------------------------------------------------ терминал: демосделки по сценариям
+    def demo_claim(self, t: dict) -> bool:
+        """Один сценарий — не больше одной попытки открыть демосделку (повтор цикла не дублирует)."""
+        with self._lock:
+            con = self._db()
+            cur = con.execute(
+                "INSERT OR IGNORE INTO demo_trades (setup_id, symbol, tf, strategy, version, bar_close_ms, deadline_ms, "
+                "stop, take, entry_plan, cost_filter, status, created_at_ms) VALUES (?,?,?,?,?,?,?,?,?,?,?, 'claimed', ?)",
+                (t["setup_id"], t["symbol"], t["tf"], t["strategy"], t["version"], int(t["bar_close_ms"]),
+                 int(t["deadline_ms"]), float(t["stop"]), float(t["take"]), float(t["entry_plan"]), t["cost_filter"],
+                 int(time.time() * 1000)))
+            con.commit()
+            return cur.rowcount == 1
+
+    def demo_set(self, setup_id: str, status: str, detail: str = "", position_id: str | None = None,
+                 closed: bool = False) -> None:
+        with self._lock:
+            con = self._db()
+            con.execute("UPDATE demo_trades SET status=?, detail=?, position_id=COALESCE(?, position_id), "
+                        "closed_at_ms=CASE WHEN ? THEN ? ELSE closed_at_ms END WHERE setup_id=?",
+                        (status, detail[:500], position_id, int(closed), int(time.time() * 1000), setup_id))
+            con.commit()
+
+    def demo_trades(self, status: str | None = None, limit: int = 200) -> list[dict]:
+        q, a = "SELECT * FROM demo_trades", []
+        if status:
+            q += " WHERE status=?"
+            a.append(status)
+        q += " ORDER BY created_at_ms DESC LIMIT ?"
+        a.append(int(limit))
+        with self._lock:
+            return [dict(r) for r in self._db().execute(q, a).fetchall()]
+
+    def demo_by_position(self) -> dict:
+        with self._lock:
+            rows = self._db().execute("SELECT * FROM demo_trades WHERE position_id IS NOT NULL").fetchall()
+        return {r["position_id"]: dict(r) for r in rows}
+
+    def setup_stats_tf(self) -> list[dict]:
+        """Live forward по стратегии, направлению и таймфрейму: точность сценариев (до и после издержек)."""
+        with self._lock:
+            rows = self._db().execute(
+                "SELECT strategy, version, direction, tf, COUNT(*) n, SUM(outcome='pending') pending, "
+                "SUM(outcome IN ('target','stop','time')) closed, SUM(outcome='target') targets, "
+                "SUM(outcome='stop') stops, SUM(CASE WHEN outcome IN ('target','stop','time') THEN r_gross END) r_gross,"
+                " SUM(CASE WHEN outcome IN ('target','stop','time') THEN r_net END) r_net, "
+                "SUM(CASE WHEN outcome IN ('target','stop','time') AND r_gross > 0 THEN 1 ELSE 0 END) wins "
+                "FROM setups GROUP BY strategy, version, direction, tf ORDER BY strategy, direction, tf").fetchall()
         return [{k: (round(r[k], 3) if isinstance(r[k], float) else r[k]) for k in r.keys()} for r in rows]
 
     # ------------------------------------------------------------------ исторические прогоны

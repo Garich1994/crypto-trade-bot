@@ -44,6 +44,15 @@ BOOKS = {"main": "Основной контур (только допущенны
 SYMBOLS = ("BTCUSD", "ETHUSD", "SOLUSD")
 
 
+def register_symbols(symbols) -> None:
+    """Дополнительные рынки Gemini к USD для виртуальных позиций (эталон — market_data.private.PRIVATE_REFERENCE)."""
+    global SYMBOLS
+    add = tuple(s.upper() for s in symbols if s.upper() not in SYMBOLS)
+    if any(not s.endswith("USD") for s in add):
+        raise ValueError("симулятор: только рынки к USD")
+    SYMBOLS = SYMBOLS + add
+
+
 class PaperError(Exception):
     """Операция отклонена; `code` — машинная причина, текст — для владельца."""
 

@@ -5,7 +5,9 @@
 - по расписанию запускает workflow владельца: `market_review` каждый час, `trading_research` раз в сутки;
 - каждую минуту проверяет стоп-лоссы и тейк-профиты виртуальных позиций по живой котировке;
 - после закрытия каждой свечи 15M анализирует BTC, ETH, SOL, XRP, DOGE (Signal Desk) и исполняет решения LONG
-  по BTC/ETH/SOL в отдельном демоконтуре `signals` (симулятор, реальных заявок нет).
+  по BTC/ETH/SOL в отдельном демоконтуре `signals` (симулятор, реальных заявок нет);
+- каждую минуту (`market_scan`) разбирает монеты Gemini (1H/4H/1D) для терминала и исполняет зарегистрированные
+  сценарии 4H/1D в том же контуре `signals` (docs/DEMO_FORWARD_PREREG.md); поток котировок — 20 самых торгуемых.
 
 Расписание хранится в SQLite и переживает перезапуск; запуск под арендой и с ключом слота (без дублей).
 Ошибка одного задания не останавливает другие. Реальных ордеров, ключей и торговых разрешений нет.
@@ -23,7 +25,7 @@ logger = logging.getLogger(__name__)
 #: имя → (интервал, с; лимит запусков в сутки)
 JOBS = {"market_review": (3600, 30), "trading_research": (24 * 3600, 2), "paper_exits": (60, 1500),
         "news_scan": (12 * 3600, 2), "director_review": (24 * 3600, 2), "global_markets": (12 * 3600, 2),
-        "onchain_review": (6 * 3600, 4), "signal_desk": (60, 1500)}
+        "onchain_review": (6 * 3600, 4), "signal_desk": (60, 1500), "market_scan": (60, 1500)}
 
 
 def enabled() -> bool:
@@ -83,10 +85,21 @@ class OwnerAutopilot:
 
     def functions(self) -> dict:
         """Каждое задание расписания JOBS получает исполнителя: workflow от имени владельца, кроме проверки уровней."""
-        out = {k: (lambda k=k: self.run_workflow(k)) for k in JOBS if k not in ("paper_exits", "signal_desk")}
+        out = {k: (lambda k=k: self.run_workflow(k)) for k in JOBS
+               if k not in ("paper_exits", "signal_desk", "market_scan")}
         out["paper_exits"] = self.check_exits
         out["signal_desk"] = self.signal_cycle
+        out["market_scan"] = self.market_scan
         return out
+
+    def market_scan(self) -> dict:
+        """Терминал: обход монет Gemini (1H/4H/1D), сценарии, демосделки по зарегистрированным правилам."""
+        from signal_desk.scanner import Terminal
+        term = Terminal(self.owner, paper_factory=self.paper_factory)
+        try:
+            return term.cycle()
+        finally:
+            term.close()
 
     def signal_cycle(self) -> dict:
         """Анализ графиков после закрытия свечи 15M и демоисполнение решений LONG (контур `signals`)."""
@@ -107,7 +120,9 @@ async def start(app) -> None:
         logger.warning("автопилот: OWNER_TELEGRAM_IDS не задан — не запускается")
         return
     from market_data.adapters.gemini import GeminiLiveQuotes
-    live = GeminiLiveQuotes()
+    from signal_desk import universe
+    universe.register()
+    live = GeminiLiveQuotes(universe.LIVE_SYMBOLS)
     with source_policy.owner_scope(owner):          # контекст владельца копируется в задачу потока
         live.start()
     app["owner_live"] = live

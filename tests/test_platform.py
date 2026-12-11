@@ -18,7 +18,7 @@ from tests.test_http import OWNER, A, bearer
 
 ROOT = Path(__file__).resolve().parent.parent
 PLATFORM = ROOT / "miniapp" / "platform"
-SECTIONS = ("command", "hq", "analysis", "terminal", "markets", "desk", "lab", "finance", "corp", "risk", "control")
+SECTIONS = ("market", "agents", "demo", "settings", "command", "hq", "analysis", "terminal", "markets", "desk", "lab", "finance", "corp", "risk", "control")
 
 
 def _platform_text() -> dict[str, str]:

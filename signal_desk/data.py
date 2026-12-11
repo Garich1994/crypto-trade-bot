@@ -38,6 +38,7 @@ KEEP_BARS = 2000
 def reset() -> None:
     """Сброс кэшей (тесты)."""
     _CACHE.clear()
+    _WIDE.clear()
     with _BARS_LOCK:
         _BARS.clear()
 
@@ -87,9 +88,15 @@ async def fetch(adapter, symbol: str, *, now_ms: int | None = None, use_cache: b
     hit = _CACHE.get(symbol)
     if use_cache and hit and now_ms - hit["fetched_at_ms"] < CACHE_SEC * 1000:
         return hit
+    out = await _fetch(adapter, symbol, FETCH, now_ms, with_quote=True)
+    _CACHE[symbol] = out
+    return out
+
+
+async def _fetch(adapter, symbol: str, tfs, now_ms: int, *, with_quote: bool) -> dict:
     rows, errors, retried = {}, {}, {}
     with source_policy.purpose("collect"):
-        for tf in FETCH:
+        for tf in tfs:
             best, tries = None, 0
             for tries in range(1, RETRIES + 2):
                 if tries > 1:
@@ -114,17 +121,36 @@ async def fetch(adapter, symbol: str, *, now_ms: int | None = None, use_cache: b
                         retried[tf].update(from_earlier=added, missing_in_response=before)
             rows[tf] = best or []
         spread, quote = None, None
-        try:
-            q = await adapter.quote("spot", symbol)
-            if q.bid and q.ask and q.last:
-                spread = (q.ask - q.bid) / ((q.ask + q.bid) / 2) * 1e4
-                quote = {"bid": q.bid, "ask": q.ask, "last": q.last, "received_at": q.received_at}
-        except Exception as e:                                      # noqa: BLE001
-            errors["quote"] = f"{type(e).__name__}: {e}"[:200]
+        if with_quote:
+            try:
+                q = await adapter.quote("spot", symbol)
+                if q.bid and q.ask and q.last:
+                    spread = (q.ask - q.bid) / ((q.ask + q.bid) / 2) * 1e4
+                    quote = {"bid": q.bid, "ask": q.ask, "last": q.last, "received_at": q.received_at}
+            except Exception as e:                                  # noqa: BLE001
+                errors["quote"] = f"{type(e).__name__}: {e}"[:200]
     rows["4h"] = aggregate(rows.get("1h", []), "4h", now_ms)
-    out = {"symbol": symbol, "rows": rows, "spread_bps": spread, "quote": quote, "fetched_at_ms": now_ms,
-           "errors": errors, "retried": retried, "source": "gemini"}
-    _CACHE[symbol] = out
+    return {"symbol": symbol, "rows": rows, "spread_bps": spread, "quote": quote, "fetched_at_ms": now_ms,
+            "errors": errors, "retried": retried, "source": "gemini"}
+
+
+#: терминал: широкий список монет — только 1H (4H собирается из него) и 1D; кэш графика для экрана «Рынок»
+WIDE_FETCH = ("1h", "1d")
+_WIDE: dict = {}
+WIDE_CACHE_SEC = 120.0
+
+
+async def fetch_wide(adapter, symbol: str, *, now_ms: int | None = None, use_cache: bool = True,
+                     with_quote: bool = True) -> dict:
+    """1H, 4H (из закрытых 1H) и 1D любой монеты терминала; котировка — для спреда (издержки)."""
+    from signal_desk import universe
+    universe.register()
+    now_ms = int(now_ms or time.time() * 1000)
+    hit = _WIDE.get(symbol)
+    if use_cache and hit and now_ms - hit["fetched_at_ms"] < WIDE_CACHE_SEC * 1000:
+        return hit
+    out = await _fetch(adapter, symbol, WIDE_FETCH, now_ms, with_quote=with_quote)
+    _WIDE[symbol] = out
     return out
 
 

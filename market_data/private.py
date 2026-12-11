@@ -41,6 +41,17 @@ PRIVATE_REFERENCE: dict[str, tuple[str, str, str, str, str]] = {
     "ETHUSDC": ("uniswap_v3", "dex", "ETHUSDC", "USDC", "Uniswap v3 WETH/USDC 0.05 % (Ethereum) — цена пула DEX в USDC"),
     "BTCUSDC": ("uniswap_v3", "dex", "BTCUSDC", "USDC", "Uniswap v3 WBTC/USDC 0.3 % (Ethereum) — цена пула DEX в USDC"),
 }
+
+
+def register_gemini_usd(symbols) -> None:
+    """Дополнительные спотовые рынки Gemini к USD как эталон личной виртуальной торговли (тот же источник и правила:
+    событие WebSocket, свежесть, спред не шире MAX_SPREAD_PCT). Уже заданные символы не меняются."""
+    for s in symbols:
+        s = str(s).upper()
+        if not s.endswith("USD") or len(s) < 4:
+            raise ValueError(f"эталон Gemini: {s} — не рынок к USD")
+        PRIVATE_REFERENCE.setdefault(s, ("gemini", "spot", s, "USD",
+                                         f"Gemini {s[:-3]}/USD — котировка биржи Gemini (USD), событие WebSocket"))
 MAX_SPREAD_PCT = 1.0
 
 

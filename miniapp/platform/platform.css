@@ -163,3 +163,68 @@ main.view { min-width: 0; padding: var(--sp-5) var(--sp-5) var(--sp-6); animatio
 .cmd code { display: block; margin-top: 4px; padding: 6px 8px; border-radius: 6px; background: var(--s2); border: 1px solid var(--line); white-space: pre-wrap; word-break: break-all; font-size: var(--fs-1); }
 /* разделы результатов Trading Desk: MT5 Demo, Alpaca Paper, Alpaca Shadow, MT5 Shadow, исследования */
 .sec-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin: var(--sp-4) 0 var(--sp-2); font-size: var(--fs-5); font-weight: 600; }
+
+/* ---------------------------------------------------------------- простой терминал: крупно и коротко */
+.side details.more { margin-top: var(--sp-3); }
+.side details.more summary { cursor: pointer; list-style: none; padding: 8px 10px; border-radius: var(--r-2); color: var(--tx3);
+  font-size: var(--fs-2); text-transform: uppercase; letter-spacing: .09em; font-weight: 600; }
+.side details.more summary::-webkit-details-marker { display: none; }
+.side details.more summary::after { content: " ▸"; }
+.side details.more[open] summary::after { content: " ▾"; }
+.side details.more a { font-size: var(--fs-3); }
+.tm { display: grid; gap: var(--sp-4); font-size: var(--fs-4); }
+.tm .top-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: var(--sp-3); }
+.tm .kp { background: var(--s1); border: 1px solid var(--line); border-radius: var(--r-3); padding: var(--sp-3) var(--sp-4); }
+.tm .kp b { display: block; font-size: var(--fs-6); color: var(--tx); font-variant-numeric: tabular-nums; }
+.tm .kp span { color: var(--tx3); font-size: var(--fs-3); }
+.tm .kp.ok b { color: var(--ok); } .tm .kp.bad b { color: var(--bad); } .tm .kp.warn b { color: var(--warn); }
+.tm .split { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: var(--sp-4); align-items: start; }
+.tm .coins { background: var(--s1); border: 1px solid var(--line); border-radius: var(--r-3); overflow: hidden; }
+.tm .coins input { width: 100%; box-sizing: border-box; border: 0; border-bottom: 1px solid var(--line); padding: 12px 14px;
+  background: var(--s2); color: var(--tx); font-size: var(--fs-4); }
+.tm .coins .list { max-height: 72vh; overflow: auto; }
+.tm .coin { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; padding: 10px 14px; border-bottom: 1px solid var(--line);
+  cursor: pointer; background: transparent; border-left: 0; border-right: 0; border-top: 0; text-align: left; width: 100%; color: var(--tx); }
+.tm .coin:hover { background: var(--s2); }
+.tm .coin[aria-current="true"] { background: var(--s2); box-shadow: inset 3px 0 0 var(--ac); }
+.tm .coin b { font-size: var(--fs-5); }
+.tm .coin .px { font-variant-numeric: tabular-nums; text-align: right; }
+.tm .coin small { color: var(--tx3); font-size: var(--fs-2); }
+.tm .coin.thin { opacity: .5; }
+.tm .up { color: var(--ok); } .tm .down { color: var(--bad); } .tm .muted { color: var(--tx3); }
+.tm .chartbox .lwc { height: 460px; }
+.tm .tfs { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.tm .tfs button[aria-pressed="true"] { background: var(--ac); color: var(--bg); border-color: var(--ac); }
+.tm .five { display: grid; gap: 12px; font-size: var(--fs-5); line-height: 1.45; }
+.tm .five div { display: grid; grid-template-columns: 120px 1fr; gap: 12px; }
+.tm .five b { color: var(--tx3); font-weight: 500; font-size: var(--fs-4); }
+.tm .verdict { font-size: var(--fs-6); font-weight: 600; }
+.tm .acards { display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); gap: var(--sp-3); }
+.tm .acard { background: var(--s1); border: 1px solid var(--line); border-radius: var(--r-3); padding: var(--sp-3) var(--sp-4);
+  display: grid; gap: 8px; }
+.tm .acard.long { box-shadow: inset 3px 0 0 var(--ok); } .tm .acard.cost { box-shadow: inset 3px 0 0 var(--warn); }
+.tm .acard h4 { margin: 0; font-size: var(--fs-5); display: flex; gap: 10px; align-items: baseline; }
+.tm .acard .ln { display: grid; grid-template-columns: 82px 1fr; gap: 8px; font-size: var(--fs-3); line-height: 1.4; }
+.tm .acard .ln b { color: var(--tx3); font-weight: 500; }
+.tm .acard .ln.final { font-size: var(--fs-4); font-weight: 600; }
+.tm .form { display: grid; gap: var(--sp-3); max-width: 720px; }
+.tm .form label { display: grid; gap: 6px; font-size: var(--fs-4); }
+.tm .form input[type="number"] { font-size: var(--fs-5); padding: 8px 10px; max-width: 220px; }
+.tm .form small { color: var(--tx3); font-size: var(--fs-2); }
+.tm .checks { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 6px; }
+.tm .checks label { display: flex; gap: 6px; align-items: center; grid-template-columns: none; }
+.tm .switch { display: flex; gap: var(--sp-3); align-items: center; flex-wrap: wrap; }
+.tm .switch .state { font-size: var(--fs-6); font-weight: 600; }
+.tm .tbl td, .tm .tbl th { font-size: var(--fs-3); }
+@media (max-width: 900px) {
+  .tm .split { grid-template-columns: 1fr; }
+  .tm .top-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-2); }
+  .tm .kp { padding: var(--sp-2) var(--sp-3); }
+  .tm .kp b { font-size: var(--fs-5); }
+  .tm .acards { grid-template-columns: 1fr; }
+  .tm .coins .list { max-height: 240px; }
+  .tm .chartbox .lwc { height: 320px; }
+  .tm .five div { grid-template-columns: 96px 1fr; }
+  .side details.more { margin: 0; display: flex; align-items: center; }
+  .side details.more:not([open]) a { display: none; }
+}

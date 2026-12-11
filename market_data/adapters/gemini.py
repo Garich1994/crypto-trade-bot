@@ -145,9 +145,13 @@ class GeminiLiveQuotes:
                  sleep=None):
         from market_data.ws import ManagedStream, aiohttp_connect
         self.symbols = [s.upper() for s in symbols]
+        self._n2s = {}
         for s in self.symbols:
-            native(s)
-        subs = [f"{SYMBOLS[s]}@{k}" for s in self.symbols for k in ("bookTicker", "trade")]
+            g, b, q = native(s)
+            if q != "USD":
+                raise BadRequest(f"gemini ws: только рынки к USD ({s})")
+            self._n2s[g] = s
+        subs = [f"{g}@{k}" for g in self._n2s for k in ("bookTicker", "trade")]
         kw = {"sleep": sleep} if sleep else {}
         self.stream = ManagedStream("gemini:spot", WS_URL, subs, self.on_message, ping=None, ping_interval=3600,
                                     stale_after=stale_after, connect=connect or aiohttp_connect,
@@ -160,7 +164,7 @@ class GeminiLiveQuotes:
 
     # --- обработка событий ---
     def on_message(self, msg: dict, rcv: float) -> None:
-        sym = _NATIVE_TO_SYMBOL.get(str(msg.get("s", "")).lower())
+        sym = self._n2s.get(str(msg.get("s", "")).lower())
         if "b" in msg and "a" in msg:
             self._book(sym, msg, rcv)
         elif "p" in msg and "q" in msg and "t" in msg:

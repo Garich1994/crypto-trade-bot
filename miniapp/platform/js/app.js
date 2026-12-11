@@ -1,9 +1,17 @@
 // CryptoPilot AI — единая платформа владельца. Вход — та же серверная сессия (Telegram Login Widget или Mini App);
-// после входа владельца открывается Executive Command Center. 3D Headquarters и Professional Terminal — клиент
+// после входа владельца открывается терминал (экран «Рынок»); разделы корпорации — в свёрнутом пункте меню. 3D Headquarters и Professional Terminal — клиент
 // команды CryptoPilot 3D (/3d/), та же сессия. Старый интерфейс Telegram Mini App — совместимый режим /tg.
 import { $, el, icon, api, post, toast, HQ_URL, ApiError } from "./core.js";
 
 export const SECTIONS = [
+  { id: "market", title: "Рынок", short: "Рынок", icon: "pulse", grp: "Терминал",
+    sub: "Монеты Gemini: график, тренд, уровни, паттерны и сценарий — коротко." },
+  { id: "agents", title: "Агенты", short: "Агенты", icon: "users", grp: "Терминал",
+    sub: "Что видит каждый агент по монете и какое решение принято." },
+  { id: "demo", title: "Демосчёт", short: "Демо", icon: "wallet", grp: "Терминал",
+    sub: "Виртуальный счёт: позиции, сделки, результат до и после комиссий. Реальных заявок нет." },
+  { id: "settings", title: "Настройки", short: "Настройки", icon: "sliders", grp: "Терминал",
+    sub: "Автоторговля, сумма сделки, лимиты, фильтр комиссии и монеты демоторговли." },
   { id: "command", title: "Executive Command Center", short: "Command Center", icon: "grid", grp: "Корпорация",
     sub: "Состояние корпорации, капитал виртуальных контуров, исследования, сотрудники и то, что требует решения владельца." },
   { id: "hq", title: "3D Headquarters", short: "3D HQ", icon: "building", grp: "Корпорация",
@@ -37,7 +45,7 @@ window.onTGAuth = async (user) => {                                    // Telegr
   try {
     const d = await post("/api/auth/telegram", user);                  // подпись виджета проверяет сервер
     try { if (d.token) sessionStorage.setItem("cp_token", d.token); } catch { /* без хранилища — cookie */ }
-    location.hash = "#/command";
+    location.hash = "#/market";
     start();
   } catch (e) { toast("Вход не выполнен: " + e.message, "bad"); }
 };
@@ -88,7 +96,7 @@ function frame() {
     document.documentElement.dataset.theme = t; try { localStorage.setItem("cp.theme", t); } catch { /* нет хранилища */ }
     themeBtn.innerHTML = icon(t === "dark" ? "sun" : "moon"); } , html: icon(document.documentElement.dataset.theme === "light" ? "moon" : "sun") });
   const top = el("header", { class: "top" },
-    el("a", { class: "brand", href: "#/command", "aria-label": "CryptoPilot AI" }, el("span", { class: "mark" }, "CP"),
+    el("a", { class: "brand", href: "#/market", "aria-label": "CryptoPilot AI" }, el("span", { class: "mark" }, "CP"),
       el("div", {}, el("b", {}, "CryptoPilot AI"), el("small", {}, "Investment Corporation · владелец"))),
     el("span", { class: "grow" }),
     el("span", { class: "portal-links" },
@@ -100,11 +108,12 @@ function frame() {
     el("span", { class: "who" }, el("span", { class: "chip ok" }, "владелец"),
       el("button", { class: "ghost sm", onclick: logout, title: "Выйти" }, "Выйти")));
   const side = el("nav", { class: "side", "aria-label": "Разделы платформы" });
-  let grp = "";
-  for (const s of SECTIONS) {
-    if (s.grp !== grp) { grp = s.grp; side.append(el("div", { class: "grp" }, grp)); }
-    side.append(el("a", { href: "#/" + s.id, "data-id": s.id, html: icon(s.icon) + `<span class="lt">${s.title}</span><span class="st">${s.short}</span>` }));
-  }
+  const link = (s) => el("a", { href: "#/" + s.id, "data-id": s.id, html: icon(s.icon) + `<span class="lt">${s.title}</span><span class="st">${s.short}</span>` });
+  // Терминал — четыре экрана; остальные разделы корпорации свёрнуты в один пункт (открывается по нажатию)
+  side.append(el("div", { class: "grp" }, "Терминал"), ...SECTIONS.filter((s) => s.grp === "Терминал").map(link));
+  const more = el("details", { class: "more" }, el("summary", {}, "Корпорация и отчёты"),
+    ...SECTIONS.filter((s) => s.grp !== "Терминал").map(link));
+  side.append(more);
   side.append(el("div", { class: "foot" },
     el("a", { href: "/tg", title: "Старый интерфейс Telegram Mini App (совместимый режим)" }, "Telegram Mini App (совместимый режим)"),
     el("a", { href: "/owner/command" }, "Классические панели владельца")));
@@ -127,8 +136,10 @@ async function module(id) {
 }
 
 async function render(force = false) {
-  const id = (location.hash.match(/^#\/([a-z]+)/) || [])[1] || "command";
-  const s = BY_ID[id] || BY_ID.command;
+  const id = (location.hash.match(/^#\/([a-z]+)/) || [])[1] || "market";
+  const s = BY_ID[id] || BY_ID.market;
+  const more = $(".side details.more");
+  if (more && s.grp !== "Терминал") more.open = true;
   document.querySelectorAll(".side a").forEach((a) => {
     if (a.dataset.id === s.id) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
   });
@@ -175,7 +186,7 @@ async function start() {
   frame();
   window.onhashchange = () => render(false);
   window.addEventListener("cp:refresh", () => render(true));
-  if (!location.hash || !/^#\/[a-z]+/.test(location.hash)) history.replaceState(null, "", "#/command");
+  if (!location.hash || !/^#\/[a-z]+/.test(location.hash)) history.replaceState(null, "", "#/market");
   await render(false);
   schedule();
 }

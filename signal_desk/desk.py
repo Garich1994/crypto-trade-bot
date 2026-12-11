@@ -197,7 +197,9 @@ class SignalDesk:
             if reward <= cost_take:
                 raise PaperError("BLOCKED_BY_COSTS", f"по цене исполнения {avg:.6g} цель не покрывает издержки — не открыто")
 
+        from signal_desk import scanner
         pp = self.paper_factory()
+        pp.limits = scanner.book_limits(self.journal)                   # настройки владельца: только сужение
         try:
             with source_policy.owner_scope(self.owner):
                 ref = await pp._ref(self.owner, row["symbol"])          # та же проверенная котировка, что у симулятора
@@ -207,7 +209,7 @@ class SignalDesk:
                            f"цена {ask:.6g} уже ниже стопа {stop:.6g}")
                     self.journal.set_exec(did, "cancelled", why)
                     return {"decision_id": did, "status": "cancelled", "detail": why}
-                usd = min(1000.0, pp.limits.max_position_usd)
+                usd = min(float(scanner.settings(self.journal)["usd"]), pp.limits.max_position_usd)
                 r = await pp.open(self.owner, book=BOOK, strategy=row["strategy"], version=row["version"],
                                   symbol=row["symbol"], usd=usd, reason=f"решение {did}", stop_price=stop,
                                   take_price=take, position_id=pid, accept=accept)
