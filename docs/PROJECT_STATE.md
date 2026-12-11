@@ -1,9 +1,9 @@
 ---
 title: CryptoPilot AI — состояние проекта
-updated: 2026-12-10
-production_sha: 2eaca85
+updated: 2026-12-11
+production_sha: 56a5c70
 mt5_demo: experimental_on, допущенных стратегий 0 (отзыв 2026-12-10 01:08Z)
-release_candidate: release/trading-desk (#31)
+release_candidate: — (Trading Desk #31 выпущен 2026-12-11 02:14Z)
 tags: [cryptopilot, state, index]
 aliases: [PROJECT_STATE, Состояние проекта]
 ---
@@ -25,9 +25,9 @@ AI-сотрудников, 3D-штаб. **Реальных денег, торг�
 | Модуль | Где | Состояние |
 |---|---|---|
 | Core Backend (БД, аудит, роли, health) | `core/` | production |
-| Web API + единая платформа | `miniapp/server.py`, `miniapp/platform/` («/»), Mini App «/tg» | **production (2eaca85) с 2026-12-10 02:01Z** |
+| Web API + единая платформа | `miniapp/server.py`, `miniapp/platform/` («/»), Mini App «/tg» | **production (56a5c70) с 2026-12-11 02:14Z** |
 | Corporate Intelligence, отделы, планировщик | `corp/` | production; один исполнитель расписания на папку данных — в #16 |
-| Agent Orchestration | `corp/orchestrator*` | production (2eaca85) |
+| Agent Orchestration | `corp/orchestrator*` | production (56a5c70) |
 | Trading Desk MT5 | `brokers/mt5/desk.py` (ПК владельца) | **эксперимент на демо-счёте …986 включён владельцем 2026-12-09 08:07 UTC** (раздел 4a) |
 | Alpha Discovery Lab / Strategy Lab | `strategy_lab/`, `brokers/mt5/research/` | работает; подтверждённых стратегий 0 |
 | Market Data Collector | `market_data/` | production (политика источников) |
@@ -43,8 +43,8 @@ AI-сотрудников, 3D-штаб. **Реальных денег, торг�
 ## 3. Версии и ветки (2026-12-10)
 | Ветка | SHA | PR | Назначение / CI |
 |---|---|---|---|
-| `main` | **2eaca85** | — | **production с 2026-12-10 02:01Z** (выпуск #13 + #15): deploy PASS 34/0, перезапуск OK, 9 заданий планировщика ok, базы ok, `/3d/` гость → 302, API без входа → 401; окно наблюдения 2026-12-10 02:02:18Z → 2026-12-11 02:02:18Z. Прежнее окно fe837ba закрыто: 289/289 доступность, 0 перезапусков, 0 ошибок 5xx; единственное отклонение — 3 строки «Telegram Bad Gateway» 01:11:37Z (сбой серверов Telegram, бот восстановился) |
-| `release/trading-desk` | **56a5c70** | #31 (→ platform/unified, draft) | **цепочка выпуска Trading Desk**: #26 (внутри #24, #21, #18, #17) + #19 abc19ed + **#29 Shadow v2** (иначе вернулась бы модель p2-shadow-1); 56a5c70 — список семейств Shadow зафиксирован (18, обёртки htf_* не попадают; 525 вариантов без изменений); CI зелёный; **staging 2026-12-10 02:22Z PASS 28/0 и 61/0** на сводке, выгруженной кодом выпуска из копий баз ПК (MT5 Shadow v2 текущая / v1 устаревшая, Alpaca Paper, Alpaca Shadow, сделки отдела); production — после окна наблюдения 2eaca85 |
+| `main` | **56a5c70** | — | **production с 2026-12-11 02:14Z** (выпуск Trading Desk #31, fast-forward с 2eaca85): deploy PASS 34/0 и 2/0, перезапуск OK, `/healthz` 56a5c70-20261211-021114, `/3d/` гость → 302, `/api/3d/finance` → 401, `/` и `/tg` → 200, 3D `cp3d-db232a3e6b69`, `owner_intel._mt5()` → ok, базы 96/96 quick_check ok, планировщик ok, ошибок в логах 0; окно наблюдения 2026-12-11 04:12:11Z → 2026-12-12 04:12:11Z. Окно 2eaca85 закрыто: 289/289 доступность, 0 перезапусков, 0 ошибок 5xx, 2 строки «Telegram Bad Gateway» 01:10:40Z (сбой серверов Telegram). Прежде: 2eaca85 — production с 2026-12-10 02:01Z (выпуск #13 + #15): deploy PASS 34/0, перезапуск OK, 9 заданий планировщика ok, базы ok, `/3d/` гость → 302, API без входа → 401; окно наблюдения 2026-12-10 02:02:18Z → 2026-12-11 02:02:18Z. Прежнее окно fe837ba закрыто: 289/289 доступность, 0 перезапусков, 0 ошибок 5xx; единственное отклонение — 3 строки «Telegram Bad Gateway» 01:11:37Z (сбой серверов Telegram, бот восстановился) |
+| `release/trading-desk` | **56a5c70** | #31 (→ platform/unified, draft) | **выпущено в production 2026-12-11 02:14Z** — цепочка выпуска Trading Desk: #26 (внутри #24, #21, #18, #17) + #19 abc19ed + **#29 Shadow v2** (иначе вернулась бы модель p2-shadow-1); 56a5c70 — список семейств Shadow зафиксирован (18, обёртки htf_* не попадают; 525 вариантов без изменений); CI зелёный; **staging 2026-12-10 02:22Z PASS 28/0 и 61/0** на сводке, выгруженной кодом выпуска из копий баз ПК (MT5 Shadow v2 текущая / v1 устаревшая, Alpaca Paper, Alpaca Shadow, сделки отдела); production — после окна наблюдения 2eaca85 |
 | `trading/core-portfolio` | 3a97329 | #37 (→ #26, draft) | **CORE**: модели A–F + HRP (предрегистрация b10f3c5), 7 виртуальных книг `core_*` в Alpaca Shadow; **развёрнуто в `cp-alpdesk` 2026-12-10 02:19Z** (detached 3a97329; откат — `git checkout trading/alpaca-desk`; копия журнала `shadow_desk.pre-core-20261210T021858Z.db`); первые книги — проход 22:30Z; CI зелёный |
 | `trading/core-paper` | 7ee04af | #36 (→ #26, draft) | CORE Paper: отдельный контур, dry-run, лимиты CORE — на утверждение владельца (`docs/OWNER_CORE_PAPER.md`); ничего не включено |
 | `trading/research-fundamentals` | 287f409 | #32 (→ #25, draft) | SEC EDGAR: клиент «как было известно»; доступ — `requires_owner_action` (403 без контакта); пакет price отрицательный |
@@ -71,11 +71,11 @@ AI-сотрудников, 3D-штаб. **Реальных денег, торг�
 | `standalone/core` | 1c90b8c | — | влита в `auth/owner-passkeys` |
 | `quant-intelligence` | — | #14 merged | методология mt5-2 |
 
-Точка отката production: `deploy.sh rollback` → fe837ba (тег `checkpoint/pre-release-platform`); копия баз перед выпуском `predeploy-20261210T015743Z`. Сводка MT5 с ПК теперь пишется в `data/mt5/research_summary.json` проекта (цель `~/cp-tools/mt5_sync_target`, прежняя — `.bak-inbox`).
+Точка отката production: `deploy.sh rollback` → 2eaca85; копия баз перед выпуском `predeploy-20261211T021118Z` (прежняя точка — fe837ba, `predeploy-20261210T015743Z`). Сводка MT5 с ПК теперь пишется в `data/mt5/research_summary.json` проекта (цель `~/cp-tools/mt5_sync_target`, прежняя — `.bak-inbox`).
 
 Порядок выпуска: ~~(1) конец окна наблюдения → (2) #13 + #15 → main~~ — **выполнено 2026-12-10 02:01Z** →
-(3) владелец проверяет новый интерфейс (`docs/OWNER_UI_CHECK.md`) → (3a) **выпуск Trading Desk #31** (staging точного
-SHA, затем production после окна наблюдения 2eaca85; владелец переводит задание «CryptoPilot MT5 Sync» на код выпуска)
+(3) владелец проверяет новый интерфейс (`docs/OWNER_UI_CHECK.md`) → ~~(3a) выпуск Trading Desk #31~~ — **выполнено 2026-12-11 02:14Z** (56a5c70); **владелец переводит задание «CryptoPilot MT5 Sync» на код выпуска**
+(отдельный worktree на 56a5c70; сейчас задание стартует из `cp-platform`)
 → (4) отдельный выпуск **#16** → (5) владелец проверяет вход без Telegram → (6) замена старого Telegram компаньоном.
 
 ## 4. Независимый аудит (2026-12-09) — все три замечания закрыты
