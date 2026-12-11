@@ -188,7 +188,7 @@ class DeskTests(unittest.TestCase):
         self._env.start()
         self.market = FakeMarket()
         self.journal = Journal(self.tmp / "sd.db")
-        data._CACHE.clear()
+        data.reset()
 
     def tearDown(self):
         self.journal.close()

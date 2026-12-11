@@ -7,6 +7,7 @@ Gemini отдаёт 1m, 5m, 15m, 1hr, 6hr, 1day (глубина: 5M ≈ 5 дне
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
 
 from market_data import source_policy
@@ -26,6 +27,35 @@ CACHE_SEC = 30.0
 RETRIES = 2
 RETRY_PAUSE = 0.7
 GAP_WINDOW = 400
+#: Закрытые свечи не меняются: полученные ранее закрытые свечи Gemini (в памяти процесса, private_store) закрывают
+#: «дыру» более позднего ответа. Свечи не вычисляются и не берутся из других источников; число подставленных
+#: свечей видно в snapshot["retried"][tf]["from_earlier"].
+_BARS: dict = {}
+_BARS_LOCK = threading.Lock()
+KEEP_BARS = 2000
+
+
+def reset() -> None:
+    """Сброс кэшей (тесты)."""
+    _CACHE.clear()
+    with _BARS_LOCK:
+        _BARS.clear()
+
+
+def merge_closed(symbol: str, tf: str, got: list) -> tuple[list, int]:
+    """Объединить ответ с ранее полученными закрытыми свечами того же источника; вернуть (ряд, подставлено)."""
+    if not got:
+        return got, 0
+    with _BARS_LOCK:
+        store = _BARS.setdefault((symbol, tf), {})
+        for r in got:
+            store[r[0]] = r
+        if len(store) > KEEP_BARS:
+            for k in sorted(store)[:len(store) - KEEP_BARS]:
+                del store[k]
+        lo = got[0][0]
+        merged = [store[k] for k in sorted(store) if k >= lo]
+    return merged, len(merged) - len(got)
 
 
 def missing(rows: list, tf: str) -> int:
@@ -74,11 +104,15 @@ async def fetch(adapter, symbol: str, *, now_ms: int | None = None, use_cache: b
                     best = got
                 if not missing(best, tf):
                     break
-            rows[tf] = best or []
             if best is not None:
                 errors.pop(tf, None)
-                if tries > 1:
+                before = missing(best, tf)
+                best, added = merge_closed(symbol, tf, best)
+                if tries > 1 or added:
                     retried[tf] = {"requests": tries, "missing": missing(best, tf)}
+                    if added:
+                        retried[tf].update(from_earlier=added, missing_in_response=before)
+            rows[tf] = best or []
         spread, quote = None, None
         try:
             q = await adapter.quote("spot", symbol)

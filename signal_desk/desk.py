@@ -136,9 +136,15 @@ class SignalDesk:
 
     def tf_analysis(self, symbol: str, tf: str, snap: dict) -> dict:
         sp = snap.get("spread_bps")
-        return tfview.analyze(symbol, tf, snap["rows"].get(tf, []), now_ms=self._now_ms(), spread_bps=sp,
-                              spread_source="live" if sp is not None else "assumption",
-                              tradable=symbol in data.TRADABLE)
+        an = tfview.analyze(symbol, tf, snap["rows"].get(tf, []), now_ms=self._now_ms(), spread_bps=sp,
+                            spread_source="live" if sp is not None else "assumption",
+                            tradable=symbol in data.TRADABLE)
+        src = "1h" if tf == "4h" else tf                                   # 4H собирается из 1H
+        fe = ((snap.get("retried") or {}).get(src) or {}).get("from_earlier")
+        if fe and isinstance(an.get("quality"), dict):
+            an["quality"].setdefault("notes", []).append(
+                f"{fe} закрытых свечей {src.upper()} взяты из предыдущего ответа Gemini (в последнем ответе был пропуск)")
+        return an
 
     # ------------------------------------------------------------------ исполнение (демо)
     async def execute(self, row: dict) -> dict:

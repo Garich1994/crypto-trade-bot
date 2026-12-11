@@ -41,7 +41,7 @@ class Base(unittest.TestCase):
         self._env.start()
         self.market = FakeMarket()
         self.journal = Journal(self.tmp / "sd.db")
-        data._CACHE.clear()
+        data.reset()
 
     def tearDown(self):
         self.journal.close()
@@ -228,19 +228,31 @@ class DataQuality(Base):
         self.assertIn("retry", out["symbols"]["BTCUSD"], out["symbols"]["BTCUSD"])
         self.assertIsNone(self.journal.latest("BTCUSD"))                   # NO DATA пока не зафиксировано
         desk.adapter.rows = clean                                           # источник отдал полную серию
-        data._CACHE.clear()
+        data.reset()
         out = desk.cycle()
         self.assertEqual(out["symbols"]["BTCUSD"]["status"], "LONG SETUP", out["symbols"]["BTCUSD"])
         self.assertEqual(self.journal.latest("BTCUSD")["action"], "LONG")
         # дыра не исчезла до конца окна действия решения — фиксируется NO DATA
         self.journal.close()
         self.journal = Journal(self.tmp / "sd2.db")
-        data._CACHE.clear()
+        data.reset()
         late = self.desk(holed, clock=lambda: (BAR + MAX_DECISION_AGE_MS) / 1000)
         out = late.cycle()
         self.assertNotIn("retry", out["symbols"]["BTCUSD"])
         lat = self.journal.latest("BTCUSD")
         self.assertEqual((lat["action"], lat["status"]), ("WAIT", "NO DATA"))
+
+    def test_gap_closed_by_earlier_real_bars_of_same_source(self):
+        clean = up_rows()
+        holed = dict(clean, **{"1h": clean["1h"][:-30] + clean["1h"][-25:]})
+        run(data.fetch(FakeAdapter(clean), "BTCUSD", now_ms=NOW, use_cache=False))   # ранее полученный полный ответ
+        snap = run(data.fetch(FakeAdapter(holed), "BTCUSD", now_ms=NOW, use_cache=False))
+        self.assertEqual(snap["rows"]["1h"], clean["1h"])                             # те же реальные свечи Gemini
+        self.assertEqual(snap["retried"]["1h"]["from_earlier"], 5)
+        self.assertEqual(snap["retried"]["1h"]["missing_in_response"], 5)
+        self.assertEqual(snap["retried"]["1h"]["missing"], 0)
+        other = run(data.fetch(FakeAdapter(holed), "ETHUSD", now_ms=NOW, use_cache=False))  # другой монете не подставляется
+        self.assertEqual(data.missing(other["rows"]["1h"], "1h"), 5)
 
     def test_intermittent_source_gap_is_refetched_not_filled(self):
         clean = up_rows()
@@ -256,11 +268,11 @@ class DataQuality(Base):
                     self.rows = self.seq.pop(0) if len(self.seq) > 1 else self.seq[0]
                 return await super().candles(market, symbol, tf, limit)
 
-        data._CACHE.clear()
+        data.reset()
         snap = run(data.fetch(Flaky([holed, clean]), "BTCUSD", now_ms=NOW, use_cache=False))
         self.assertEqual(len(snap["rows"]["1h"]), len(clean["1h"]))
         self.assertEqual(snap["retried"]["1h"], {"requests": 2, "missing": 0})
-        data._CACHE.clear()
+        data.reset()
         snap = run(data.fetch(Flaky([holed]), "BTCUSD", now_ms=NOW, use_cache=False))   # дыра стабильна
         self.assertEqual(snap["retried"]["1h"], {"requests": data.RETRIES + 1, "missing": 5})
         self.assertEqual(len(snap["rows"]["1h"]), len(holed["1h"]))                     # ничего не достроено
@@ -479,7 +491,7 @@ class SignalDeskHttp(unittest.IsolatedAsyncioTestCase):
         bar = int(time.time() * 1000) // E.TF_MS["15m"] * E.TF_MS["15m"]
         self._p = mock.patch("signal_desk.api._adapter", lambda: FakeAdapter(up_rows(bar=bar)))
         self._p.start()
-        data._CACHE.clear()
+        data.reset()
         self.base = type("B", (tca.CorpApiBase,), {"runTest": lambda s: None})()
         self.base.extra_env = {"CORP_API_ENABLED": "1"}
         await self.base.asyncSetUp()
@@ -490,7 +502,7 @@ class SignalDeskHttp(unittest.IsolatedAsyncioTestCase):
         self._p.stop()
         for k in self.env:
             os.environ.pop(k, None)
-        data._CACHE.clear()
+        data.reset()
         shutil.rmtree(self.dir, ignore_errors=True)
 
     async def test_owner_only_per_tf_analysis_and_switch(self):
