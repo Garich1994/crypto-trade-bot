@@ -111,7 +111,7 @@ def numbers_under_price_keys(obj, path="") -> list[str]:
 
 
 AUTOPILOT_JOBS = {"market_review", "trading_research", "paper_exits", "news_scan", "director_review",
-                  "global_markets", "onchain_review", "signal_desk"}
+                  "global_markets", "onchain_review", "signal_desk", "market_scan"}
 CHART_STATUSES = {"LONG SETUP", "SHORT SETUP", "WAIT", "NO DATA", "BLOCKED BY RISK", "BLOCKED BY COSTS"}
 
 
@@ -156,6 +156,35 @@ def check_chart_analysis(own: dict, other_uid: int) -> None:
     report("OK" if before is False else "WARN", "Автоисполнение при запуске выключено", f"было {before}")
 
 
+def check_terminal(own: dict, other_uid: int) -> None:
+    """Простой терминал: только владелец; экраны отвечают; лимиты выше Safety Engine не принимаются; автоторговля выключена."""
+    gets = ("/api/owner/terminal/overview", "/api/owner/terminal/agents", "/api/owner/terminal/demo",
+            "/api/owner/terminal/settings", "/api/owner/terminal/chart?symbol=ZEC&tf=4h")
+    st, _ = http("GET", gets[0])
+    report("OK" if st == 401 else "FAIL", "Терминал без входа закрыт", f"{st}")
+    try:
+        oth = login(other_uid)
+        st, _ = http("GET", gets[0], headers=oth)
+        st2, _ = http("POST", "/api/owner/terminal/settings", headers={**oth, **W}, body={"usd": 100})
+        report("OK" if st == 403 and st2 == 403 else "FAIL", "Терминал не владельцу закрыт", f"{st}/{st2}")
+        http("POST", "/api/auth/logout", headers={**oth, **W}, body={})
+    except Exception as exc:  # noqa: BLE001
+        report("FAIL", "Вход не владельца (терминал)", str(exc)[:120])
+    for g in gets:
+        st, b = http("GET", g, headers=own, timeout=120)
+        report("OK" if st == 200 and isinstance(b, dict) and b.get("ok") else "FAIL", f"Терминал: {g.split('/')[-1]}", f"{st}")
+    _, ov = http("GET", gets[0], headers=own)
+    ov = ov if isinstance(ov, dict) else {}
+    report("OK" if ov.get("total") == 71 else "FAIL", "Терминал: монет Gemini в обходе", f"{ov.get('total')}; разобрано {ov.get('scanned_this_hour')}")
+    report("OK" if (ov.get("auto_exec") or {}).get("enabled") is False else "WARN", "Терминал: автоторговля при запуске выключена",
+           f"{(ov.get('auto_exec') or {}).get('enabled')}")
+    _, c = http("GET", gets[4], headers=own, timeout=120)
+    rows = (c or {}).get("rows") if isinstance(c, dict) else None
+    report("OK" if rows else "FAIL", "Терминал: график ZEC 4H", f"свечей {len(rows or [])}")
+    st, e = http("POST", "/api/owner/terminal/settings", headers={**own, **W}, body={"max_open": 99})
+    report("OK" if st == 400 else "FAIL", "Терминал: лимит выше Safety Engine не принимается", f"{st}")
+
+
 def check_corporation(non_owner_uids: list[int]) -> None:
     """Глобальный центр, 3D-финансы, реестр, автопилот, базы корпорации. Входы владельца — в КОПИИ базы."""
     if os.environ.get("CORP_API_ENABLED") != "1":
@@ -196,6 +225,7 @@ def check_corporation(non_owner_uids: list[int]) -> None:
     st, _ = http("POST", "/api/3d/finance", headers={**own, **W}, body={})
     report("OK" if st == 405 else "FAIL", "3D-финансы: запись запрещена", f"POST {st}")
     check_chart_analysis(own, other)
+    check_terminal(own, other)
     for page in ("/owner/global", "/owner/intel", "/owner/command"):
         st, body = http("GET", page, headers=own)
         report("OK" if st == 200 else "FAIL", f"Страница {page}", f"{st}")
