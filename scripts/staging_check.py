@@ -144,14 +144,16 @@ def check_chart_analysis(own: dict, other_uid: int) -> None:
     report("OK" if st == 200 and rows else "FAIL", "Историческая проверка стратегий", f"{st}; строк {len(rows or [])}")
     st, d = http("GET", "/api/owner/analysis/demo", headers=own)
     before = ((d or {}).get("auto_exec") or {}).get("enabled") if isinstance(d, dict) else None
-    st1, _ = http("POST", "/api/owner/analysis/auto-exec", headers={**own, **W}, body={"enabled": False})
+    st1, _ = http("POST", "/api/owner/analysis/auto-exec", headers={**own, **W}, body={"enabled": not before})
     _, d1 = http("GET", "/api/owner/analysis/demo", headers=own)
     st2, _ = http("POST", "/api/owner/analysis/auto-exec", headers={**own, **W}, body={"enabled": bool(before)})
     _, d2 = http("GET", "/api/owner/analysis/demo", headers=own)
-    off = ((d1 or {}).get("auto_exec") or {}).get("enabled") is False
+    flipped = ((d1 or {}).get("auto_exec") or {}).get("enabled") is (not before)
     back = ((d2 or {}).get("auto_exec") or {}).get("enabled") == before
-    report("OK" if st == 200 and st1 == 200 and st2 == 200 and off and back else "FAIL",
-           "Выключатель автоисполнения (выкл → вкл)", f"{st}/{st1}/{st2}; было {before}, выключено {off}, восстановлено {back}")
+    report("OK" if st == 200 and st1 == 200 and st2 == 200 and flipped and back else "FAIL",
+           "Выключатель автоисполнения (переключение и возврат)",
+           f"{st}/{st1}/{st2}; было {before}, переключено {flipped}, возвращено {back}")
+    report("OK" if before is False else "WARN", "Автоисполнение при запуске выключено", f"было {before}")
 
 
 def check_corporation(non_owner_uids: list[int]) -> None:

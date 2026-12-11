@@ -72,11 +72,14 @@ class SignalDesk:
             return {"enabled": False, "source": "env", "locked": True,
                     "text": "выключено на сервере (SIGNAL_DESK_AUTO_EXEC=0); из интерфейса не включается"}
         s = self.journal.get_setting(AUTO_EXEC_KEY)
-        on = not s or s["value"] != "off"
+        if s:
+            on, how = s["value"] == "on", ("включено владельцем" if s["value"] == "on" else "выключено владельцем")
+        else:                                       # пока владелец не включил — выключено (SIGNAL_DESK_AUTO_EXEC=1 — включено)
+            on = env in ("1", "on", "true", "yes")
+            how = "включено настройкой сервера" if on else "выключено (по умолчанию; включает владелец кнопкой)"
         return {"enabled": on, "source": "owner" if s else "default", "locked": False,
                 "changed_at_ms": s["changed_at_ms"] if s else None,
-                "text": ("включено" if on else "выключено владельцем") +
-                        ": анализ и закрытие открытых позиций по стопу и цели работают всегда"}
+                "text": how + ": анализ, журнал и закрытие открытых позиций по стопу и цели работают всегда"}
 
     def set_auto_exec(self, enabled: bool, by: str = "") -> dict:
         self.journal.set_setting(AUTO_EXEC_KEY, "on" if enabled else "off", by)

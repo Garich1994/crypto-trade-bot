@@ -37,7 +37,7 @@ class Base(unittest.TestCase):
     def setUp(self):
         fresh_env()
         self.tmp = Path(tempfile.mkdtemp())
-        self._env = mock.patch.dict(os.environ, {"OWNER_TELEGRAM_IDS": str(OWNER)})
+        self._env = mock.patch.dict(os.environ, {"OWNER_TELEGRAM_IDS": str(OWNER), "SIGNAL_DESK_AUTO_EXEC": "1"})
         self._env.start()
         self.market = FakeMarket()
         self.journal = Journal(self.tmp / "sd.db")
@@ -203,6 +203,17 @@ class KillSwitch(Base):
         self.market.bid, self.market.ask = pos["take_price"] * 1.001, pos["take_price"] * 1.0012
         res = run(self.pp().check_exits(OWNER, "signals"))
         self.assertEqual(res["closed"][0]["trigger"], "тейк-профит")
+
+    def test_default_is_off_until_owner_enables(self):
+        with mock.patch.dict(os.environ, {"SIGNAL_DESK_AUTO_EXEC": ""}):
+            desk = self.desk()
+            st = desk.auto_exec()
+            self.assertEqual((st["enabled"], st["locked"], st["source"]), (False, False, "default"))
+            out = desk.cycle()                                                # анализ и журнал работают
+            self.assertEqual({v.get("action") for v in out["symbols"].values()}, {"LONG"})
+            self.assertEqual(self.journal.counts()["by_exec"].get("auto_off"), len(data.TRADABLE))
+            self.assertEqual(self.open_positions(), [])
+            self.assertTrue(desk.set_auto_exec(True, by="owner")["enabled"])   # кнопка владельца включает
 
     def test_server_env_lock_cannot_be_overridden_from_ui(self):
         desk = self.desk()
@@ -485,7 +496,7 @@ class SignalDeskHttp(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         from tests import test_corp_api as tca
         self.dir = tempfile.mkdtemp()
-        self.env = {"CORP_API_ENABLED": "1", "SIGNAL_DESK_DB_PATH": os.path.join(self.dir, "sd.db"),
+        self.env = {"CORP_API_ENABLED": "1", "SIGNAL_DESK_DB_PATH": os.path.join(self.dir, "sd.db"), "SIGNAL_DESK_AUTO_EXEC": "",
                     "PRIVATE_PAPER_DB_PATH": os.path.join(self.dir, "pp.db")}
         os.environ.update(self.env)
         bar = int(time.time() * 1000) // E.TF_MS["15m"] * E.TF_MS["15m"]
@@ -518,7 +529,10 @@ class SignalDeskHttp(unittest.IsolatedAsyncioTestCase):
         self.assertIn(body["analysis"]["status"], tfview.STATUSES)
         self.assertFalse(body["analysis"]["execution"]["allowed"])
         self.assertIn("не анализ выбранного таймфрейма", body["decision_scope"])
-        self.assertTrue(body["auto_exec"]["enabled"])
+        self.assertFalse(body["auto_exec"]["enabled"])                     # по умолчанию выключено
+        r = await self.client.post("/api/owner/analysis/auto-exec", json={"enabled": True}, headers=bearer(to, True))
+        self.assertEqual(r.status, 200, await r.text())
+        self.assertTrue((await r.json())["auto_exec"]["enabled"])           # владелец включает кнопкой
         r = await self.client.post("/api/owner/analysis/auto-exec", json={"enabled": False}, headers=bearer(to))
         self.assertEqual(r.status, 403)                                    # без CSRF-заголовка
         r = await self.client.post("/api/owner/analysis/auto-exec", json={"enabled": False}, headers=bearer(ta, True))

@@ -184,7 +184,7 @@ class DeskTests(unittest.TestCase):
     def setUp(self):
         fresh_env()
         self.tmp = Path(tempfile.mkdtemp())
-        self._env = mock.patch.dict(os.environ, {"OWNER_TELEGRAM_IDS": str(OWNER)})
+        self._env = mock.patch.dict(os.environ, {"OWNER_TELEGRAM_IDS": str(OWNER), "SIGNAL_DESK_AUTO_EXEC": "1"})
         self._env.start()
         self.market = FakeMarket()
         self.journal = Journal(self.tmp / "sd.db")
