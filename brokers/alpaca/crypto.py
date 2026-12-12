@@ -296,7 +296,9 @@ class CryptoPaper:
             raise ExecBlocked("REJECTED", f"заявка отклонена Alpaca: {e}") from None
         return self._after_entry(position_id, o, held0=held0)
 
-    def _entry_fee(self, o: dict, symbol: str, held0: float | None) -> tuple[float, str]:
+    def _entry_fee(self, o: dict, symbol: str, held0: float | None) -> tuple[float, str, float]:
+        """(комиссия $, источник, количество на счёте). Удержанная монетой комиссия уменьшает количество позиции:
+        закрывается ровно полученное количество (на общем счёте не задевает другие позиции по той же монете)."""
         qty, px = _f(o.get("filled_qty")) or 0.0, _f(o.get("filled_avg_price")) or 0.0
         if held0 is not None and qty > 0:
             try:
@@ -304,8 +306,8 @@ class CryptoPaper:
             except (AlpacaHTTPError, AlpacaNetworkError):
                 got = None
             if got is not None and 0 < got < qty * (1 - 1e-9) and (qty - got) / qty < 0.05:
-                return round((qty - got) * px, 6), "удержано монетой"
-        return self._fee(o)
+                return round((qty - got) * px, 6), "удержано монетой", got
+        return (*self._fee(o), qty)
 
     def _after_entry(self, position_id: str, o: dict, held0: float | None = None) -> dict:
         try:
@@ -315,10 +317,12 @@ class CryptoPaper:
         st = o.get("status")
         if st == "filled" or (st in DEAD and (_f(o.get("filled_qty")) or 0) > 0):
             qty, px = _f(o.get("filled_qty")) or 0.0, _f(o.get("filled_avg_price")) or 0.0
-            fee, src = self._entry_fee(o, o.get("symbol") or self.ledger.apos_get(position_id)["symbol"], held0)
-            self.ledger.apos_update(position_id, status="open", entry_order_id=o.get("id"), qty=qty, entry_price=px,
-                                    entry_fee=fee, fee_source=src, detail=f"исполнено: {qty:.9g} по {px:.9g}")
-            return {"status": "open", "position_id": position_id, "qty": qty, "price": px, "fee": fee, "fee_source": src}
+            fee, src, held = self._entry_fee(o, o.get("symbol") or self.ledger.apos_get(position_id)["symbol"], held0)
+            note = f"; на счёт пришло {held:.9g}" if held != qty else ""
+            self.ledger.apos_update(position_id, status="open", entry_order_id=o.get("id"), qty=held, entry_price=px,
+                                    entry_fee=fee, fee_source=src, detail=f"исполнено: {qty:.9g} по {px:.9g}{note}")
+            return {"status": "open", "position_id": position_id, "qty": held, "filled_qty": qty, "price": px,
+                    "fee": fee, "fee_source": src}
         if st in DEAD:
             self.ledger.apos_update(position_id, status="rejected", entry_order_id=o.get("id"),
                                     detail=f"заявка {st} без исполнения", closed_at_ms=self._now())

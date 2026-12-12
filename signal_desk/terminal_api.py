@@ -24,7 +24,7 @@ from aiohttp import web
 from market_data import source_policy
 from miniapp.security import ApiError, audit, client_ip, json_resp
 from signal_desk import alpaca_venue as AV
-from signal_desk import data, engine, overlay, scanner, strategies, tfview, universe
+from signal_desk import data, engine, overlay, scanner, strategies, tfview, trend_r4, universe
 from signal_desk.api import NO_STORE, _adapter, _owner
 from signal_desk.store import Journal
 
@@ -214,7 +214,7 @@ async def _alpaca_chart(request: web.Request, uid: int) -> web.Response:
     j = Journal()
     try:
         pos = [{"position_id": p["position_id"], "symbol": sym, "entry_price": p["entry_price"],
-                "stop_price": p["stop"], "take_price": p["take"], "qty": p["qty"], "status": p["status"]}
+                "stop_price": p["stop"] or None, "take_price": p["take"] or None, "qty": p["qty"], "status": p["status"]}
                for p in j.apos_list(AV.ACTIVE) if p["symbol"] == sym]
         past = j.setups(300, symbol=sym, tf=tf)
     finally:
@@ -380,10 +380,41 @@ async def api_demo(request: web.Request) -> web.Response:
                                               "max_drawdown_pct": led["max_drawdown_pct"], "unmarked": missing},
                       "open": open_, "closed": trades[:50], "totals": tot, "by_strategy": list(by.values()),
                       "accuracy": acc, "attempts": attempts, "auto_exec": ax, "settings": sett, "venue": "gemini",
-                      "venues": venue_info(),
+                      "venues": venue_info(), "trend": await _trend_card(uid, "gemini", request),
                       "note": "Виртуальный счёт: цены и стакан Gemini, комиссия Gemini, проскальзывание. Реальных "
                               "заявок нет. «До комиссий» — качество анализа, «после» — результат счёта."},
                      headers=NO_STORE)
+
+
+async def _trend_card(uid: int, venue: str, request: web.Request | None = None) -> dict:
+    """Карточка проверки вперёд R4 для площадки: состояние, доходность за 28 дней, результат и сравнение с 50/50."""
+    import asyncio
+    from signal_desk.desk import SignalDesk
+    now = int(time.time() * 1000)
+    j = Journal()
+    try:
+        ax = SignalDesk(uid, journal=j).auto_exec()["enabled"]
+        if venue == "alpaca":
+            leg = trend_r4.AlpacaLeg(uid, j, data=_alpaca_data())
+            why = await asyncio.to_thread(leg.unavailable)
+        else:
+            pilot = request.app.get("owner_autopilot") if request is not None else None
+            leg = trend_r4.GeminiLeg(uid, j, paper_factory=getattr(pilot, "paper_factory", None))
+            why = leg.unavailable()
+        held = [p for p in leg.positions() if p["status"] == "open"]
+        need = j.r4_list(venue, limit=1) or held
+        marks = {}
+        if need:
+            try:
+                marks = await leg.marks(trend_r4.COINS)
+            except Exception:                                         # noqa: BLE001 — без оценки по рынку
+                marks = {}
+        return trend_r4.card(leg, j, marks, now, auto_exec=ax, unavailable=why)
+    except Exception as e:                                            # noqa: BLE001 — карточка не ломает экран
+        return {"title": trend_r4.TITLE, "hypothesis": trend_r4.HYPOTHESIS, "venue": venue,
+                "error": f"{type(e).__name__}: {e}"[:200]}
+    finally:
+        j.close()
 
 
 def _atrade(p: dict, link: dict | None) -> dict:
@@ -394,7 +425,8 @@ def _atrade(p: dict, link: dict | None) -> dict:
          else None)
     return {"position_id": p["position_id"], "symbol": p["symbol"], "base": AV.base(p["symbol"]),
             "strategy": p["strategy"], "version": p["version"], "manual": p["strategy"] == "manual", "tf": p["tf"],
-            "qty": qty, "entry": e, "exit": x, "stop": p["stop"], "take": p["take"], "opened_at": p["opened_at_ms"],
+            "qty": qty, "entry": e, "exit": x, "stop": p["stop"] or None, "take": p["take"] or None,
+            "opened_at": p["opened_at_ms"],
             "closed_at": p["closed_at_ms"], "fees_usd": round(fees, 4), "gross_usd": p["gross_usd"],
             "net_usd": p["net_usd"], "r_gross": r, "reason": p.get("exit_reason") or p.get("reason"),
             "status": p["status"], "detail": p["detail"], "fee_source": p["fee_source"],
@@ -471,6 +503,7 @@ async def _alpaca_demo(uid: int) -> web.Response:
                                   "unmarked": missing},
                       "open": open_, "closed": trades[:50], "totals": tot, "by_strategy": list(by.values()),
                       "accuracy": acc, "attempts": attempts, "auto_exec": ax, "settings": sett,
+                      "trend": await _trend_card(uid, "alpaca"),
                       "note": "Paper-счёт Alpaca: заявки настоящие, деньги демонстрационные. " + AV.EXIT_NOTE + ". "
                               + "Демо Alpaca не моделирует влияние на рынок и размер заявки. «До комиссий» — качество "
                                 "анализа, «после» — результат счёта."}, headers=NO_STORE)
@@ -577,7 +610,7 @@ async def api_close(request: web.Request) -> web.Response:
         p = ro.get_position(pid)
     finally:
         ro.close()
-    if p is None or p["book"] != scanner.BOOK or p["status"] != "open":
+    if p is None or p["book"] not in (scanner.BOOK, trend_r4.BOOK) or p["status"] != "open":
         raise ApiError(404, "открытой демопозиции с таким id нет", "not_found")
     pp = _paper(request)
     try:

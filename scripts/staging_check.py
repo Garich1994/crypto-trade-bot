@@ -111,7 +111,7 @@ def numbers_under_price_keys(obj, path="") -> list[str]:
 
 
 AUTOPILOT_JOBS = {"market_review", "trading_research", "paper_exits", "news_scan", "director_review",
-                  "global_markets", "onchain_review", "signal_desk", "market_scan", "alpaca_scan"}
+                  "global_markets", "onchain_review", "signal_desk", "market_scan", "alpaca_scan", "trend_r4"}
 CHART_STATUSES = {"LONG SETUP", "SHORT SETUP", "WAIT", "NO DATA", "BLOCKED BY RISK", "BLOCKED BY COSTS"}
 
 
@@ -184,6 +184,7 @@ def check_terminal(own: dict, other_uid: int) -> None:
     st, e = http("POST", "/api/owner/terminal/settings", headers={**own, **W}, body={"max_open": 99})
     report("OK" if st == 400 else "FAIL", "Терминал: лимит выше Safety Engine не принимается", f"{st}")
     check_alpaca_venue(own)
+    check_trend_r4(own)
 
 
 def check_alpaca_venue(own: dict) -> None:
@@ -204,6 +205,29 @@ def check_alpaca_venue(own: dict) -> None:
     report("OK" if st == 200 and rows else "FAIL", "Терминал Alpaca: график BTC 4H", f"{st}; свечей {len(rows or [])}")
     st, _ = http("GET", "/api/owner/terminal/overview?venue=binance", headers=own)
     report("OK" if st == 400 else "FAIL", "Терминал: неизвестная площадка отклоняется", f"{st}")
+
+
+R4_HYPOTHESIS = "гипотеза после исследования R3; оценка не раньше 2027-06-14; не доказанная стратегия"
+
+
+def check_trend_r4(own: dict) -> None:
+    """Проверка вперёд R4 (тренд BTC/ETH): карточка на «Демосчёте» обеих площадок. С выключенной автоторговлей —
+    видно состояние и доходность за 28 дней, позиции правилом не открываются (Alpaca без ключей — «не настроено»)."""
+    for v in ("gemini", "alpaca"):
+        st, b = http("GET", f"/api/owner/terminal/demo?venue={v}", headers=own, timeout=120)
+        t = (b or {}).get("trend") if isinstance(b, dict) else None
+        ok = st == 200 and isinstance(t, dict) and not t.get("error") and t.get("hypothesis") == R4_HYPOTHESIS \
+            and len(t.get("coins") or []) == 2
+        report("OK" if ok else "FAIL", f"R4 {v}: карточка проверки вперёд", f"{st}; {(t or {}).get('error') or ''}")
+        if not ok:
+            continue
+        coins = "; ".join(f"{c['coin']}: {c['state']}, 28 дн. "
+                          + ("—" if c.get("ret28") is None else f"{c['ret28'] * 100:+.2f}%") for c in t["coins"])
+        report("OK" if t.get("configured") else "WARN", f"R4 {v}: состояние", (t.get("text") or coins)[:200])
+        if not t.get("auto_exec"):
+            opened = [d for d in t.get("decisions") or [] if d.get("action") == "open"]
+            report("OK" if not opened else "WARN", f"R4 {v}: автоторговля выключена — правило позиций не открывает",
+                   f"решений с открытием: {len(opened)}")
 
 
 def check_corporation(non_owner_uids: list[int]) -> None:

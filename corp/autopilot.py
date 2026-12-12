@@ -10,6 +10,8 @@
   сценарии 4H/1D в том же контуре `signals` (docs/DEMO_FORWARD_PREREG.md); поток котировок — 20 самых торгуемых;
 - каждую минуту (`alpaca_scan`) — то же для монет Alpaca (вторая площадка): свечи и стакан Alpaca Crypto, демосделки —
   заявками на paper-счёте Alpaca (только paper-api; без ключей в .env — только анализ), стоп/цель/срок, сверка заявок.
+- каждую минуту (`trend_r4`) — проверка вперёд R4 (docs/METHODS_R4_PREREG.md, часть B): тренд BTC/ETH, решение раз в
+  неделю после понедельника 00:00 UTC; Gemini — контур `trend` симулятора, Alpaca Paper — paper-счёт (если ключи есть).
 
 Расписание хранится в SQLite и переживает перезапуск; запуск под арендой и с ключом слота (без дублей).
 Ошибка одного задания не останавливает другие. Реальных ордеров, ключей и торговых разрешений нет.
@@ -28,7 +30,7 @@ logger = logging.getLogger(__name__)
 JOBS = {"market_review": (3600, 30), "trading_research": (24 * 3600, 2), "paper_exits": (60, 1500),
         "news_scan": (12 * 3600, 2), "director_review": (24 * 3600, 2), "global_markets": (12 * 3600, 2),
         "onchain_review": (6 * 3600, 4), "signal_desk": (60, 1500), "market_scan": (60, 1500),
-        "alpaca_scan": (60, 1500)}
+        "alpaca_scan": (60, 1500), "trend_r4": (60, 1500)}
 
 
 def enabled() -> bool:
@@ -89,12 +91,23 @@ class OwnerAutopilot:
     def functions(self) -> dict:
         """Каждое задание расписания JOBS получает исполнителя: workflow от имени владельца, кроме проверки уровней."""
         out = {k: (lambda k=k: self.run_workflow(k)) for k in JOBS
-               if k not in ("paper_exits", "signal_desk", "market_scan", "alpaca_scan")}
+               if k not in ("paper_exits", "signal_desk", "market_scan", "alpaca_scan", "trend_r4")}
         out["paper_exits"] = self.check_exits
         out["signal_desk"] = self.signal_cycle
         out["market_scan"] = self.market_scan
         out["alpaca_scan"] = self.alpaca_scan
+        out["trend_r4"] = self.trend_r4
         return out
+
+    def trend_r4(self) -> dict:
+        """Проверка вперёд R4 (тренд BTC/ETH, решение раз в неделю): Gemini — виртуальный контур `trend`,
+        Alpaca Paper — paper-счёт (если ключи заданы). Большую часть минут — только проверка журнала, без сети."""
+        from signal_desk.trend_r4 import TrendR4
+        r4 = TrendR4(self.owner, paper_factory=self.paper_factory)
+        try:
+            return r4.cycle()
+        finally:
+            r4.close()
 
     def alpaca_scan(self) -> dict:
         """Терминал, вторая площадка: монеты Alpaca (1H/4H/1D), сценарии, демосделки на paper-счёте Alpaca."""

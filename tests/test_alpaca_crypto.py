@@ -239,6 +239,7 @@ class ExecTests(Env):
         p = self.journal.apos_get("ap_1")
         self.assertEqual(p["fee_source"], "удержано монетой")
         self.assertAlmostEqual(p["entry_fee"], 2.0 * 0.0025 * 100.0, places=6)
+        self.assertAlmostEqual(p["qty"], 2.0 * 0.9975)                        # закрывается полученное количество
 
     def test_fee_charged_by_account_is_used(self):
         self.fake.cfee = [{"order_id": "o1", "qty": "-0.005", "price": "100", "net_amount": "0"}]

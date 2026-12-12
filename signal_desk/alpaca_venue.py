@@ -36,6 +36,8 @@ HISTORY_BARS = 420                      # глубина загрузки по �
 BACKFILL_PER_TICK = 3                   # монет за минуту при первой загрузке (≈ 13 запросов на монету)
 MAX_SPREAD_BPS = 100.0
 ACTIVE = ("pending", "unknown", "open", "closing", "closing_unknown")
+#: правило распределения R4 (signal_desk.trend_r4): свой бюджет и учёт; без стопа и цели — сканер его позиции не трогает
+R4_STRATEGY = "trend_btc_eth_w28"
 SOURCE_TEXT = "Alpaca Crypto (площадка Alpaca) · личный режим владельца · только закрытые свечи"
 EXIT_NOTE = ("стоп и цель проверяются раз в минуту по лучшей цене покупателя; между проверками цена может уйти "
              "дальше стопа; выход — продажей по рынку")
@@ -172,9 +174,10 @@ def analyze_tf(sym: str, tf: str, rows: list, now_ms: int, spread_bps: float | N
                           source=SOURCE_TEXT + (" · 4H — свечи Alpaca 4Hour" if tf == "4h" else ""))
 
 
-def ledger_summary(journal, now_ms: int) -> dict:
-    """Итоги демосчёта Alpaca по журналу позиций (деньги — по фактическим исполнениям)."""
-    rows = journal.apos_list(limit=5000)
+def ledger_summary(journal, now_ms: int, *, r4: bool = False) -> dict:
+    """Итоги демосчёта Alpaca по журналу позиций (деньги — по фактическим исполнениям). `r4=False` — сценарии и
+    ручные сделки терминала; `r4=True` — только проверка вперёд R4 (отдельный бюджет и лимиты)."""
+    rows = [p for p in journal.apos_list(limit=5000) if (p["strategy"] == R4_STRATEGY) == r4]
     day = now_ms // 86_400_000 * 86_400_000
     closed = [p for p in rows if p["status"] == "closed" and p["net_usd"] is not None]
     return {"open": [p for p in rows if p["status"] in ACTIVE], "closed": closed,
@@ -265,7 +268,7 @@ class AlpacaTerminal(Terminal):
 
     # ------------------------------------------------------------------ демосделки
     def _open_positions(self) -> list[dict]:
-        return self.journal.apos_list(ACTIVE)
+        return [p for p in self.journal.apos_list(ACTIVE) if p["strategy"] != R4_STRATEGY]
 
     def limits_reason(self, st: dict, usd: float) -> str | None:
         """Лимиты Safety Engine для площадки Alpaca (отдельно от виртуального счёта Gemini)."""
@@ -366,6 +369,8 @@ class AlpacaTerminal(Terminal):
             for p in opened:
                 b = books.get(p["symbol"])
                 why = None
+                if not (float(p["stop"] or 0) > 0 and float(p["take"] or 0) > 0) and not p["deadline_ms"]:
+                    continue                                          # распределение R4: без стопа, цели и срока
                 if p["deadline_ms"] and now >= int(p["deadline_ms"]):
                     why = f"срок сценария {strategies.MAX_HOLD} свечей {str(p['tf'] or '').upper()}".strip()
                 elif b and b.get("t_ms") and now - int(b["t_ms"]) <= 120_000:

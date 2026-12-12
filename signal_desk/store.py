@@ -58,11 +58,21 @@ CREATE TABLE IF NOT EXISTS alpaca_positions (
   exit_attempts INTEGER NOT NULL DEFAULT 0, exit_sent_ms INTEGER, opened_at_ms INTEGER NOT NULL, closed_at_ms INTEGER, reason TEXT,
   exit_reason TEXT, detail TEXT, gross_usd REAL, net_usd REAL, fee_source TEXT);
 CREATE INDEX IF NOT EXISTS alpaca_positions_status ON alpaca_positions(status, symbol);
+CREATE TABLE IF NOT EXISTS r4_decisions (
+  decision_id TEXT PRIMARY KEY, venue TEXT NOT NULL, week_ms INTEGER NOT NULL, coin TEXT NOT NULL, symbol TEXT NOT NULL,
+  strategy TEXT NOT NULL, version TEXT NOT NULL, sun_ms INTEGER, close_sun REAL, ref_ms INTEGER, close_ref REAL,
+  ret28 REAL, target TEXT, state_before TEXT, action TEXT, status TEXT NOT NULL, detail TEXT,
+  attempts INTEGER NOT NULL DEFAULT 0, position_id TEXT, price REAL, qty REAL, fee REAL, budget_usd REAL,
+  decided_at_ms INTEGER NOT NULL, attempted_at_ms INTEGER, executed_at_ms INTEGER);
+CREATE INDEX IF NOT EXISTS r4_decisions_week ON r4_decisions(venue, week_ms);
 """
 #: столбцы alpaca_positions, которые меняет исполнитель (защита от подстановки имени столбца)
 APOS_COLS = ("status", "entry_order_id", "qty", "entry_price", "entry_fee", "exit_coid", "exit_order_id", "exit_qty",
              "exit_price", "exit_fee", "exit_attempts", "exit_sent_ms", "closed_at_ms", "exit_reason", "detail", "gross_usd", "net_usd",
              "fee_source", "opened_at_ms")
+#: столбцы r4_decisions, которые меняет проверка вперёд R4
+R4_COLS = ("state_before", "action", "status", "detail", "attempts", "position_id", "price", "qty", "fee",
+           "attempted_at_ms", "executed_at_ms")
 
 
 def default_path() -> Path:
@@ -391,6 +401,45 @@ class Journal:
             q += f" WHERE status IN ({', '.join('?' * len(statuses))})"
             a.extend(statuses)
         q += " ORDER BY opened_at_ms DESC LIMIT ?"
+        a.append(int(limit))
+        with self._lock:
+            return [dict(r) for r in self._db().execute(q, a).fetchall()]
+
+    # ------------------------------------------------------------------ проверка вперёд R4 (тренд BTC/ETH)
+    def r4_insert(self, d: dict) -> bool:
+        """Решение недели по монете; повтор с тем же decision_id (площадка, неделя, монета) не создаёт второй записи."""
+        cols = ("decision_id", "venue", "week_ms", "coin", "symbol", "strategy", "version", "sun_ms", "close_sun",
+                "ref_ms", "close_ref", "ret28", "target", "status", "detail", "budget_usd", "decided_at_ms")
+        with self._lock:
+            con = self._db()
+            cur = con.execute(f"INSERT OR IGNORE INTO r4_decisions ({', '.join(cols)}) VALUES "
+                              f"({', '.join('?' * len(cols))})", tuple(d.get(c) for c in cols))
+            con.commit()
+            return cur.rowcount == 1
+
+    def r4_update(self, decision_id: str, **kv) -> None:
+        bad = set(kv) - set(R4_COLS)
+        if bad:
+            raise ValueError(f"неизвестные поля: {sorted(bad)}")
+        if not kv:
+            return
+        with self._lock:
+            con = self._db()
+            con.execute(f"UPDATE r4_decisions SET {', '.join(k + '=?' for k in kv)} WHERE decision_id=?",
+                        (*kv.values(), decision_id))
+            con.commit()
+
+    def r4_get(self, decision_id: str) -> dict | None:
+        with self._lock:
+            r = self._db().execute("SELECT * FROM r4_decisions WHERE decision_id=?", (decision_id,)).fetchone()
+        return dict(r) if r else None
+
+    def r4_list(self, venue: str | None = None, limit: int = 500) -> list[dict]:
+        q, a = "SELECT * FROM r4_decisions", []
+        if venue:
+            q += " WHERE venue=?"
+            a.append(venue)
+        q += " ORDER BY week_ms DESC, coin LIMIT ?"
         a.append(int(limit))
         with self._lock:
             return [dict(r) for r in self._db().execute(q, a).fetchall()]

@@ -234,3 +234,4 @@ main.view { min-width: 0; padding: var(--sp-5) var(--sp-5) var(--sp-6); animatio
   .side details.more { margin: 0; display: flex; align-items: center; }
   .side details.more:not([open]) a { display: none; }
 }
+.tm .r4note { color: var(--warn); font-weight: 500; margin: 4px 0 8px; }
