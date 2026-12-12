@@ -35,6 +35,8 @@ SYMBOLS = tuple(c + "/USD" for c in COINS)
 HISTORY_BARS = 420                      # глубина загрузки по каждому таймфрейму (анализ берёт последние 400)
 BACKFILL_PER_TICK = 3                   # монет за минуту при первой загрузке (≈ 13 запросов на монету)
 MAX_SPREAD_BPS = 100.0
+#: демоисполнение Alpaca только на 4H/1D (сценарии 1H и младше — только анализ, демозаявок нет)
+EXEC_TFS = ("4h", "1d")
 ACTIVE = ("pending", "unknown", "open", "closing", "closing_unknown")
 #: правило распределения R4 (signal_desk.trend_r4): свой бюджет и учёт; без стопа и цели — сканер его позиции не трогает
 R4_STRATEGY = "trend_btc_eth_w28"
@@ -294,6 +296,11 @@ class AlpacaTerminal(Terminal):
         if b["spread_bps"] > MAX_SPREAD_BPS:
             return f"спред {b['spread_bps'] / 100:.2f}% шире 1%", None
         return None, b
+
+    def gate(self, sym: str, tf: str, r: dict, a: dict, liq: float | None, st: dict) -> str | None:
+        if tf not in EXEC_TFS:
+            return f"{tf.upper()}: только анализ — демоисполнение Alpaca на 4H/1D"
+        return super().gate(sym, tf, r, a, liq, st)
 
     async def execute_setup(self, sym: str, tf: str, r: dict, a: dict, liq: float | None, st: dict) -> dict:
         sid = setup_id({**r, "symbol": sym, "tf": tf, "bar_close_ms": a["last_close_ms"]})

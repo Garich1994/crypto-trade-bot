@@ -6,6 +6,13 @@ import { el, card, chip, num, ts, table, unavailable, isBad, load, txt, launch, 
 let TF = "1h";
 let CHARTS = [];
 let LWC = null;
+// Масштаб задаём, когда у контейнера есть ширина (см. market.js): иначе свечи сжимаются к правому краю.
+function whenSized(box, fn) {
+  const run = () => { try { fn(); } catch { /* график уже удалён */ } };
+  if (box.clientWidth > 0) return requestAnimationFrame(run);
+  const ro = new ResizeObserver(() => { if (box.clientWidth > 0) { ro.disconnect(); requestAnimationFrame(run); } });
+  ro.observe(box);
+}
 
 function lib() {
   if (window.LightweightCharts) return Promise.resolve(window.LightweightCharts);
@@ -51,7 +58,7 @@ function chart(LC, box, sym, rows, c) {
     legend.replaceChildren(el("b", {}, head), el("br"), `${ts(p.time)} · O ${num(d.open, 4)} H ${num(d.high, 4)} L ${num(d.low, 4)} C ${num(d.close, 4)}`,
       el("br"), `объём ${num(v && v.value, 4)} · EMA20 ${num(a && a.value, 2)} · EMA50 ${num(b && b.value, 2)}`);
   });
-  ch.timeScale().fitContent();
+  whenSized(wrap, () => ch.timeScale().fitContent());
   CHARTS.push(ch);
 }
 

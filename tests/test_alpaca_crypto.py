@@ -350,6 +350,7 @@ class VenueTests(Env):
         t = self.term()
         self.assertIn("комиссию Alpaca", run(t.execute_setup("BTC/USD", "4h", scen(status="BLOCKED BY COSTS"), ana(), 1e6, st))["text"])
         self.assertIn("тонкий рынок", run(t.execute_setup("BTC/USD", "4h", scen(), ana(), 1000.0, st))["text"])
+        self.assertIn("только анализ", run(t.execute_setup("BTC/USD", "1h", scen(), ana(), 1e6, st))["text"])   # 1H — не исполняется
         far = run(t.execute_setup("BTC/USD", "4h", scen(entry=90.0, stop=87.0, take=100.0), ana(), 1e6, st))
         self.assertEqual(far["status"], "cancelled")                        # цена ушла выше точки входа — не догонять
         self.fake.book_t = NOW - 10 * 60_000

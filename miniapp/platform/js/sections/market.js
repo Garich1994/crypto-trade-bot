@@ -94,6 +94,14 @@ class Bands {
 }
 
 const pts = (arr) => (arr || []).map(([time, value]) => ({ time, value }));
+// Масштаб задаём, когда у контейнера есть ширина: график, созданный на нулевой ширине (скрытая вкладка,
+// смена площадки), иначе сжимает свечи к правому краю.
+function whenSized(box, fn) {
+  const run = () => { try { fn(); } catch { /* график уже удалён */ } };
+  if (box.clientWidth > 0) return requestAnimationFrame(run);
+  const ro = new ResizeObserver(() => { if (box.clientWidth > 0) { ro.disconnect(); requestAnimationFrame(run); } });
+  ro.observe(box);
+}
 
 function draw(LC, box, d) {
   if (CHART) { try { CHART.remove(); } catch { /* уже удалён */ } CHART = null; }
@@ -158,7 +166,7 @@ function draw(LC, box, d) {
   if (sc && sc.direction === "long") { pl(c, sc.entry, col.ac, "точка входа", 0); pl(c, sc.stop, col.bad, "стоп", 0); pl(c, sc.take, col.ok, "цель", 0); }
   for (const p of d.positions || []) { pl(c, p.entry_price, col.ac, "демо: вход", 1); pl(c, p.stop_price, col.bad, "демо: стоп", 1); pl(c, p.take_price, col.ok, "демо: цель", 1); }
   const n = d.rows.length;
-  if (n > VISIBLE) ch.timeScale().setVisibleLogicalRange({ from: n - VISIBLE, to: n + 3 }); else ch.timeScale().fitContent();
+  whenSized(wrap, () => { if (n > VISIBLE) ch.timeScale().setVisibleLogicalRange({ from: n - VISIBLE, to: n + 3 }); else ch.timeScale().fitContent(); });
   CHART = ch;
 }
 
