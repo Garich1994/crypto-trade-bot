@@ -166,15 +166,35 @@ class GeminiLeg:
     def reconcile(self) -> None:
         return None
 
+    async def refresh_mark(self) -> None:
+        if self.paper_factory is None:
+            return
+        from signal_desk import risk as RK
+        pp = self.paper_factory()
+        try:
+            with source_policy.owner_scope(self.owner):
+                await RK.refresh_gemini_mark(self.journal, pp, self.owner)
+        finally:
+            pp.close()
+
     async def open(self, coin: str, usd: float, pid: str, reason: str) -> dict:
         pp = self.paper_factory()
         pp.limits = scanner.book_limits(self.journal)
+        from signal_desk import risk as RK
+        res_id = None
         try:
             with source_policy.owner_scope(self.owner):
+                own = await RK.gemini_unrealized(pp, self.owner)        # Risk Manager: лимиты всех контуров
+                res_id = RK.manager(self.journal).reserve(contour="trend_r4", account="gemini", symbol=self.symbol(coin),
+                                                          usd=float(usd), own_unrealized=own, position_id=pid)
                 res = await pp.open(self.owner, book=BOOK, strategy=STRATEGY, version=VERSION, symbol=self.symbol(coin),
                                     usd=float(usd), reason=reason, position_id=pid)
+        except Exception as e:                                          # noqa: BLE001 — резерв закрывается, исключение уходит выше
+            RK.manager(self.journal).settle(res_id, pid, f"{getattr(e, 'code', type(e).__name__)}: {e}")
+            raise
         finally:
             pp.close()
+        RK.manager(self.journal).settle(res_id, pid, "открыто")
         f = res["fill"]
         return {"status": "open", "price": float(f["avg_price"]), "qty": float(f["qty"]), "fee": float(f["fee"])}
 
@@ -285,11 +305,32 @@ class AlpacaLeg:
             return f"спред {b['spread_bps'] / 100:.2f}% шире 1% — заявка не отправляется", None
         return None, b
 
+    async def refresh_mark(self) -> None:
+        from signal_desk import risk as RK
+        with source_policy.owner_scope(self.owner):
+            await asyncio.to_thread(RK.refresh_alpaca_mark, self.journal, self.data)
+
     async def open(self, coin: str, usd: float, pid: str, reason: str) -> dict:
         why, _ = await asyncio.to_thread(self._book, self.symbol(coin))
         if why:
             return {"status": "blocked", "text": why}
-        ex = self.executor()
+        from signal_desk import risk as RK
+        from signal_desk import alpaca_venue as AV
+        res_id = None
+        try:
+            with source_policy.owner_scope(self.owner):                 # Risk Manager: открытые позиции Alpaca по свежим BID
+                bids = await asyncio.to_thread(RK.alpaca_open_bids, self.journal, self.data)
+            own = RK.alpaca_unrealized(self.journal, bids, AV.fee_taker())
+            res_id = RK.manager(self.journal).reserve(contour="trend_r4", account="alpaca", symbol=self.symbol(coin),
+                                                      usd=float(usd), own_unrealized=own, position_id=pid)
+            out = await self._open_checked(self.executor(), coin, usd, pid, reason)
+        except Exception as e:                                          # noqa: BLE001 — резерв закрывается, исключение уходит выше
+            RK.manager(self.journal).settle(res_id, pid, f"{getattr(e, 'code', type(e).__name__)}: {e}")
+            raise
+        RK.manager(self.journal).settle(res_id, pid, out.get("status", ""))
+        return out
+
+    async def _open_checked(self, ex, coin: str, usd: float, pid: str, reason: str) -> dict:
         with source_policy.owner_scope(self.owner):
             r = await asyncio.to_thread(lambda: ex.open(position_id=pid, symbol=self.symbol(coin), usd=float(usd),
                                                         stop=0.0, take=0.0, strategy=STRATEGY, version=VERSION,
@@ -340,6 +381,11 @@ class TrendR4:
 
     async def tick(self) -> dict:
         out = {}
+        for leg in self.legs:                       # свежие оценки открытых позиций для лимитов второго счёта
+            try:
+                await leg.refresh_mark()
+            except Exception:                       # noqa: BLE001 — устаревшая оценка сама закроет новые открытия
+                pass
         for leg in self.legs:
             try:
                 out[leg.venue] = await self.tick_leg(leg)
@@ -348,7 +394,8 @@ class TrendR4:
         return out
 
     def cycle(self) -> dict:
-        return asyncio.run(self.tick())
+        from market_data.transport import run_io
+        return run_io(self.tick())
 
     # ------------------------------------------------------------------ неделя площадки
     def _finish_old_weeks(self, leg, week_ms: int) -> list[str]:
@@ -466,6 +513,9 @@ class TrendR4:
                 r = await leg.open(coin, usd, pid, f"R4 {day_iso(row['week_ms'])}: {ret} > 0 — в рынке")
             except Exception as e:                                    # noqa: BLE001 — повтор в следующую минуту
                 t = f"{getattr(e, 'code', type(e).__name__)}: {e}"[:250]
+                if getattr(e, "code", "") == "RISK_BLOCKED":          # лимит риска — не исполнение, попытка не расходуется
+                    self.journal.r4_update(did, attempts=attempt - 1, detail=f"{ret}: риск-лимит — {e}"[:300])
+                    return {"status": "pending", "text": t}
                 self.journal.r4_update(did, detail=f"{ret}: не открыто — {t}")
                 return {"status": "pending", "text": t}
             if r["status"] != "open":

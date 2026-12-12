@@ -179,6 +179,12 @@ class SourceTransport:
                 await s.close()
         self._sessions.clear()
 
+    async def aclose_current_loop(self) -> None:
+        """Закрыть сессию текущего event loop (до его завершения). Сессии других loop'ов не трогаем."""
+        s = self._sessions.pop(id(asyncio.get_running_loop()), None)
+        if s is not None and not s.closed:
+            await s.close()
+
     # ---------- состояние ----------
     def paused_for(self) -> float:
         return max(0.0, self._paused_until - time.monotonic())
@@ -337,3 +343,17 @@ def _drop_session(s: aiohttp.ClientSession) -> None:
         s._connector = None  # noqa: SLF001 — сессия считается закрытой, __del__ не шумит
     except Exception:  # noqa: BLE001
         pass
+
+
+def run_io(coro):
+    """asyncio.run, который закрывает HTTP-сессии своего event loop до его завершения.
+
+    Иначе сессия остаётся открытой после выхода из цикла и при сборке мусора пишет «Unclosed client session».
+    """
+    async def _wrapped():
+        try:
+            return await coro
+        finally:
+            for t in list(_TRANSPORTS):
+                await t.aclose_current_loop()
+    return asyncio.run(_wrapped())

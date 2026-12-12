@@ -308,6 +308,10 @@ class Terminal:
         if r["status"] not in allowed:
             return (f"не окупает комиссию {self.NAME}" if r["status"] == "BLOCKED BY COSTS"
                     else r.get("why") or r["status"])
+        from signal_desk import risk as RK
+        why_tf = RK.exec_block_reason(tf, sym)
+        if why_tf:
+            return why_tf
         if self.base(sym) not in self.demo_coins(st):
             return "монета не в списке демоторговли"
         if liq is None or liq < universe.MIN_LIQ_USD:
@@ -353,8 +357,10 @@ class Terminal:
             if st["cost_filter"] == "gemini" and reward <= fee_u + take * c_exit:
                 raise PaperError("BLOCKED_BY_COSTS", f"по цене исполнения {avg:.6g} цель не покрывает комиссию")
 
+        from signal_desk import risk as RK
         pp = self.paper_factory()
         pp.limits = book_limits(self.journal)
+        res_id = None
         try:
             with source_policy.owner_scope(self.owner):
                 ask = float((await pp._ref(self.owner, sym))["ask"])
@@ -363,11 +369,17 @@ class Terminal:
                          f"цена {ask:.6g} уже ниже стопа {stop:.6g}")
                     self.journal.demo_set(sid, "cancelled", t, closed=True)
                     return {**base, "status": "cancelled", "text": t}
+                own = await RK.gemini_unrealized(pp, self.owner)        # Risk Manager: лимиты всех контуров
+                res_id = RK.manager(self.journal).reserve(contour="terminal", account="gemini", symbol=sym,
+                                                          usd=float(st["usd"]), own_unrealized=own,
+                                                          position_id=position_id(sid))
                 res = await pp.open(self.owner, book=BOOK, strategy=r["strategy"], version=f"{r['version']}-{tf}",
                                     symbol=sym, usd=float(st["usd"]), reason=f"сценарий {sid}", stop_price=stop,
                                     take_price=take, position_id=position_id(sid), accept=accept)
+            RK.manager(self.journal).settle(res_id, position_id(sid), "открыто")
         except Exception as e:                                        # noqa: BLE001 — отказ фиксируется в журнале
             t = f"{getattr(e, 'code', type(e).__name__)}: {e}"[:300]
+            RK.manager(self.journal).settle(res_id, position_id(sid), t)
             self.journal.demo_set(sid, "rejected", t, closed=True)
             return {**base, "status": "rejected", "text": t}
         finally:
@@ -427,4 +439,5 @@ class Terminal:
             await self.aclose_adapter()
 
     def cycle(self) -> dict:
-        return asyncio.run(self.run())
+        from market_data.transport import run_io
+        return run_io(self.run())

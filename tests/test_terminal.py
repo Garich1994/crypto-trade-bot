@@ -20,6 +20,18 @@ from signal_desk.scanner import Terminal
 from signal_desk.store import Journal
 from tests.test_signal_desk import NOW, OWNER, FakeAdapter, FakeMarket, run, up_rows
 
+from signal_desk import risk as _RK  # noqa: E402
+
+_TF_PATCH = mock.patch.object(_RK, "exec_block_reason", lambda tf, sym: None)  # механика терминала; политика — tests/test_risk_manager.py
+
+
+def setUpModule():
+    _TF_PATCH.start()
+
+
+def tearDownModule():
+    _TF_PATCH.stop()
+
 
 def scen(status="LONG SETUP", strategy="trend_pullback", direction="long", entry=100.0, stop=97.0, take=106.0):
     return {"strategy": strategy, "version": "v1", "title": "Trend Pullback", "direction": direction, "fired": True,

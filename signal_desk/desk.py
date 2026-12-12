@@ -156,8 +156,10 @@ class SignalDesk:
             return {"decision_id": did, "status": "no_action"}
         if row.get("exec_status"):
             return {"decision_id": did, "status": "duplicate", "detail": row["exec_status"]}
-        if row["symbol"] not in data.TRADABLE:
-            self.journal.set_exec(did, "analysis_only", "демоисполнение — только BTC, ETH, SOL")
+        from signal_desk import risk as RK
+        why_tf = RK.exec_block_reason(row["tf"], row["symbol"])
+        if why_tf:
+            self.journal.set_exec(did, "analysis_only", why_tf)
             return {"decision_id": did, "status": "analysis_only"}
         ax = self.auto_exec()
         if not ax["enabled"]:
@@ -200,6 +202,7 @@ class SignalDesk:
         from signal_desk import scanner
         pp = self.paper_factory()
         pp.limits = scanner.book_limits(self.journal)                   # настройки владельца: только сужение
+        res_id = None
         try:
             with source_policy.owner_scope(self.owner):
                 ref = await pp._ref(self.owner, row["symbol"])          # та же проверенная котировка, что у симулятора
@@ -210,12 +213,17 @@ class SignalDesk:
                     self.journal.set_exec(did, "cancelled", why)
                     return {"decision_id": did, "status": "cancelled", "detail": why}
                 usd = min(float(scanner.settings(self.journal)["usd"]), pp.limits.max_position_usd)
+                own = await RK.gemini_unrealized(pp, self.owner)        # Risk Manager: лимиты всех контуров
+                res_id = RK.manager(self.journal).reserve(contour="signal_desk", account="gemini", symbol=row["symbol"],
+                                                          usd=usd, own_unrealized=own, position_id=pid)
                 r = await pp.open(self.owner, book=BOOK, strategy=row["strategy"], version=row["version"],
                                   symbol=row["symbol"], usd=usd, reason=f"решение {did}", stop_price=stop,
                                   take_price=take, position_id=pid, accept=accept)
+            RK.manager(self.journal).settle(res_id, pid, "открыто")
         except Exception as e:                                       # noqa: BLE001 — отказ риска/данных фиксируется
             code = getattr(e, "code", type(e).__name__)
             extra = f" (исполнение {check['fill_price']:.6g}, R:R {check['rr_fill']})" if check.get("fill_price") else ""
+            RK.manager(self.journal).settle(res_id, pid, f"{code}: {e}")
             self.journal.set_exec(did, "rejected", f"{code}: {e}{extra}")
             return {"decision_id": did, "status": "rejected", "detail": f"{code}: {e}", "check": check}
         finally:
@@ -268,6 +276,18 @@ class SignalDesk:
         return {"new_setups": new, "outcomes": closed, "status": statuses}
 
     # ------------------------------------------------------------------ цикл
+    async def _refresh_risk_mark(self) -> None:
+        """Оценка открытых позиций Gemini для Risk Manager: второй счёт читает её при своём открытии."""
+        if self.paper_factory is None:
+            return
+        from signal_desk import risk as RK
+        pp = self.paper_factory()
+        try:
+            with source_policy.owner_scope(self.owner):
+                await RK.refresh_gemini_mark(self.journal, pp, self.owner)
+        finally:
+            pp.close()
+
     async def run_cycle(self) -> dict:
         try:
             return await self._run_cycle()
@@ -275,6 +295,7 @@ class SignalDesk:
             await self.aclose_adapter()
 
     async def _run_cycle(self) -> dict:
+        await self._refresh_risk_mark()
         now = self._now_ms()
         b15 = now // engine.TF_MS["15m"] * engine.TF_MS["15m"]
         b5 = now // engine.TF_MS["5m"] * engine.TF_MS["5m"]
@@ -319,7 +340,8 @@ class SignalDesk:
 
     def cycle(self) -> dict:
         rec = self.journal.recover(self._lookup_position)
-        out = asyncio.run(self.run_cycle())
+        from market_data.transport import run_io
+        out = run_io(self.run_cycle())
         if rec["opened"] or rec["interrupted"]:
             out["recovered"] = rec
         return out

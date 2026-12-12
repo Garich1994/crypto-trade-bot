@@ -159,6 +159,17 @@ def assess(entry: float, stop: float, take: float, atr: float, direction: str, c
             "risk_pct": _r(risk / entry * 100, 3), "reward_pct": _r(reward / entry * 100, 3)}
 
 
+def _px(x, sig: int = 8):
+    """Цена с 8 значащими цифрами. Округление до 6 знаков обнуляло цены долей цента (PEPE 3.65e-06 → 4e-06)."""
+    try:
+        x = float(x)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(x) or x == 0:
+        return x if math.isfinite(x) else None
+    return float(f"{x:.{sig}g}")
+
+
 def _r(x, nd=6):
     try:
         x = float(x)
@@ -186,8 +197,8 @@ def evaluate_last(t: pd.DataFrame, cost_side: float, strategies=SCENARIO_STRATEG
                 if lv is None:
                     row.update(status="BLOCKED BY RISK", why="уровни не построены (стоп по другую сторону входа)")
                 else:
-                    e, st, tk = lv
-                    row.update(entry=_r(e), stop=_r(st), take=_r(tk), **assess(e, st, tk, atr, d, cost_side))
+                    e, st, tk = _px(lv[0]), _px(lv[1]), _px(lv[2])     # уровни округляются до того, что сохраняется
+                    row.update(entry=e, stop=st, take=tk, **assess(e, st, tk, atr, d, cost_side))
             else:
                 row.update(status="WAIT", why="условия не выполнены на последней закрытой свече",
                            watch=_watch(t, i, s, d))
