@@ -23,6 +23,18 @@ from signal_desk import data, engine as E
 from signal_desk.desk import SignalDesk, replay_summary, replay_symbol
 from signal_desk.store import Journal
 
+from signal_desk import risk as _RK  # noqa: E402
+
+_TF_PATCH = mock.patch.object(_RK, "EXEC_TFS", ("15m", "4h", "1d"))  # механика исполнения на 15M; политика 4H/1D — tests/test_risk_manager.py
+
+
+def setUpModule():
+    _TF_PATCH.start()
+
+
+def tearDownModule():
+    _TF_PATCH.stop()
+
 OWNER = 9003
 BAR = 1_797_000_000_000 // E.TF_MS["15m"] * E.TF_MS["15m"]     # закрытие последней свечи 15M
 NOW = BAR + 60_000
@@ -256,8 +268,8 @@ class DeskTests(unittest.TestCase):
 
     def test_analysis_only_expired_and_chasing_are_not_executed(self):
         desk = self.desk()
-        run(desk.analyze("XRP", trigger="test"))
-        self.assertEqual(run(desk.execute(self.journal.latest("XRPUSD")))["status"], "analysis_only")
+        run(desk.analyze("DOGE", trigger="test"))
+        self.assertEqual(run(desk.execute(self.journal.latest("DOGEUSD")))["status"], "analysis_only")
         late = self.desk(clock=lambda: (NOW + 20 * 60_000) / 1000)
         run(desk.analyze("SOL", trigger="test"))
         self.assertEqual(run(late.execute(self.journal.latest("SOLUSD")))["status"], "expired")
@@ -283,14 +295,16 @@ class DeskTests(unittest.TestCase):
         desk = self.desk()
         out = desk.cycle()
         self.assertEqual(set(out["symbols"]), set(data.ANALYSIS))
-        opened = [s for s, v in out["symbols"].items() if (v.get("exec") or {}).get("status") == "opened"]
-        self.assertEqual(sorted(opened), sorted(data.TRADABLE))
+        status = {s: (v.get("exec") or {}).get("status") for s, v in out["symbols"].items()}
+        opened = sorted(s for s, st in status.items() if st == "opened")
+        self.assertEqual(len(opened), 3)                                   # лимит Risk Manager: не больше трёх позиций
+        self.assertEqual(sorted(s for s, st in status.items() if st == "rejected"), sorted(set(data.TRADABLE) - set(opened)))
         calls = desk.adapter.calls
         again = desk.cycle()
         self.assertEqual(again["status"], "skipped")
         self.assertEqual(desk.adapter.calls, calls)                       # без лишних запросов к источнику
         self.assertEqual(len(self.pp().ledger(OWNER, "signals")["open_positions"]), 3)
-        self.assertEqual(self.journal.counts()["by_exec"].get("analysis_only"), 2)
+        self.assertEqual(self.journal.counts()["by_exec"].get("analysis_only"), 1)   # DOGE — только анализ
 
     def test_replay_enters_next_open_and_is_marked_replay(self):
         rows = up_rows()

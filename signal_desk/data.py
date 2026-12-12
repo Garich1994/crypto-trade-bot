@@ -14,9 +14,9 @@ from market_data import source_policy
 from market_data.adapters import gemini as G
 from signal_desk.engine import aggregate
 
-#: демоисполнение (симулятор private_paper) — только эти три; XRP и DOGE — анализ без исполнения
-TRADABLE = ("BTCUSD", "ETHUSD", "SOLUSD")
-ANALYSIS = TRADABLE + ("XRPUSD", "DOGEUSD")
+#: демоисполнение (симулятор private_paper, 4H/1D — см. signal_desk/risk.py): BTC, ETH, SOL, XRP; DOGE — анализ
+TRADABLE = ("BTCUSD", "ETHUSD", "SOLUSD", "XRPUSD")
+ANALYSIS = TRADABLE + ("DOGEUSD",)
 FETCH = ("5m", "15m", "1h", "1d")
 _EXTRA = {"XRPUSD": ("xrpusd", "XRP", "USD"), "DOGEUSD": ("dogeusd", "DOGE", "USD")}
 _CACHE: dict = {}

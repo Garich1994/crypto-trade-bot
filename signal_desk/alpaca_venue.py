@@ -35,8 +35,6 @@ SYMBOLS = tuple(c + "/USD" for c in COINS)
 HISTORY_BARS = 420                      # глубина загрузки по каждому таймфрейму (анализ берёт последние 400)
 BACKFILL_PER_TICK = 3                   # монет за минуту при первой загрузке (≈ 13 запросов на монету)
 MAX_SPREAD_BPS = 100.0
-#: демоисполнение Alpaca только на 4H/1D (сценарии 1H и младше — только анализ, демозаявок нет)
-EXEC_TFS = ("4h", "1d")
 ACTIVE = ("pending", "unknown", "open", "closing", "closing_unknown")
 #: правило распределения R4 (signal_desk.trend_r4): свой бюджет и учёт; без стопа и цели — сканер его позиции не трогает
 R4_STRATEGY = "trend_btc_eth_w28"
@@ -255,6 +253,8 @@ class AlpacaTerminal(Terminal):
                     self._books = self.data.orderbooks(todo)
                 except Exception as e:                                # noqa: BLE001 — без стакана: спред — предположение
                     self._book_err = {"quote": f"{type(e).__name__}: {e}"[:200]}
+            from signal_desk import risk as RK
+            RK.refresh_alpaca_mark(self.journal, self.data)          # оценка для лимитов второго счёта
             out = {"status": "ok" if todo else "skipped", "venue": VENUE, "sync": sync, "coins": {}}
             st = settings(self.journal)
             for s in todo:
@@ -271,6 +271,11 @@ class AlpacaTerminal(Terminal):
     # ------------------------------------------------------------------ демосделки
     def _open_positions(self) -> list[dict]:
         return [p for p in self.journal.apos_list(ACTIVE) if p["strategy"] != R4_STRATEGY]
+
+    def _own_unrealized(self) -> float:
+        """Нереализованный результат всех открытых позиций Alpaca по свежим BID; нет котировки — открытие запрещено."""
+        from signal_desk import risk as RK
+        return RK.alpaca_unrealized(self.journal, RK.alpaca_open_bids(self.journal, self.data), fee_taker())
 
     def limits_reason(self, st: dict, usd: float) -> str | None:
         """Лимиты Safety Engine для площадки Alpaca (отдельно от виртуального счёта Gemini)."""
@@ -298,8 +303,10 @@ class AlpacaTerminal(Terminal):
         return None, b
 
     def gate(self, sym: str, tf: str, r: dict, a: dict, liq: float | None, st: dict) -> str | None:
-        if tf not in EXEC_TFS:
-            return f"{tf.upper()}: только анализ — демоисполнение Alpaca на 4H/1D"
+        from signal_desk import risk as RK
+        why = RK.exec_block_reason(tf, sym)                   # единая политика демоисполнения (4H/1D, BTC/ETH/SOL/XRP)
+        if why:
+            return why
         return super().gate(sym, tf, r, a, liq, st)
 
     async def execute_setup(self, sym: str, tf: str, r: dict, a: dict, liq: float | None, st: dict) -> dict:
@@ -334,7 +341,12 @@ class AlpacaTerminal(Terminal):
             self.journal.demo_set(sid, "cancelled", t, closed=True)
             return {**out, "status": "cancelled", "text": t}
         pid = position_id(sid).replace("pp_tm_", "ap_tm_")
+        from signal_desk import risk as RK
+        res_id = None
         try:
+            res_id = RK.manager(self.journal).reserve(contour="terminal", account="alpaca", symbol=sym,
+                                                      usd=float(st["usd"]), own_unrealized=self._own_unrealized(),
+                                                      position_id=pid)
             with source_policy.owner_scope(self.owner):
                 res = self.executor().open(position_id=pid, symbol=sym, usd=float(st["usd"]), stop=stop, take=take,
                                            strategy=r["strategy"], version=f"{r['version']}-{tf}", tf=tf, setup_id=sid,
@@ -342,8 +354,10 @@ class AlpacaTerminal(Terminal):
                                            reason=f"сценарий {sid}")
         except Exception as e:                                        # noqa: BLE001 — отказ фиксируется в журнале
             t = f"{getattr(e, 'code', type(e).__name__)}: {e}"[:300]
+            RK.manager(self.journal).settle(res_id, pid, t)
             self.journal.demo_set(sid, "rejected", t, closed=True)
             return {**out, "status": "rejected", "text": t}
+        RK.manager(self.journal).settle(res_id, pid, res.get("status", ""))
         if res["status"] == "rejected":
             self.journal.demo_set(sid, "rejected", res.get("text", "заявка не исполнена"), pid, closed=True)
             return {**out, "status": "rejected", "text": res.get("text", "")}
@@ -405,4 +419,5 @@ class AlpacaTerminal(Terminal):
 
     def cycle(self) -> dict:
         import asyncio
-        return asyncio.run(self.run())
+        from market_data.transport import run_io
+        return run_io(self.run())

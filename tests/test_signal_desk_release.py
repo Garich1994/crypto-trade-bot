@@ -27,6 +27,18 @@ from unittest import mock
 from tests.helpers import fresh_env  # noqa: F401
 
 from private_paper import PaperError, PrivatePaper
+
+from signal_desk import risk as _RK  # noqa: E402
+
+_TF_PATCH = mock.patch.object(_RK, "EXEC_TFS", ("15m", "4h", "1d"))  # механика исполнения на 15M; политика 4H/1D — tests/test_risk_manager.py
+
+
+def setUpModule():
+    _TF_PATCH.start()
+
+
+def tearDownModule():
+    _TF_PATCH.stop()
 from signal_desk import data, engine as E, quality as Q, strategies as S, tfview
 from signal_desk.desk import MAX_DECISION_AGE_MS, SignalDesk, planned_position_id
 from signal_desk.store import Journal
