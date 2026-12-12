@@ -1,7 +1,10 @@
-// Рынок — простой терминал: монеты Gemini (личный режим владельца), крупный график выбранной монеты и пять строк
-// анализа: тренд, уровни, паттерны, сценарий, издержки. Ручная демопозиция — виртуальный счёт, реальных заявок нет.
+// Рынок — простой терминал: монеты площадки (Gemini или Alpaca, личный режим владельца), крупный график выбранной
+// монеты и пять строк анализа: тренд, уровни, паттерны, сценарий, издержки. Ручная демопозиция: Gemini — виртуальный
+// счёт (реальных заявок нет), Alpaca — заявка на paper-счёте Alpaca (деньги демонстрационные).
 import { el, num, usd, ago, load, post, toast, invalidate, busy, empty } from "../core.js";
+import { venue, setVenue, vq, venueBar } from "../venue.js";
 
+const SYMS = { gemini: "BTCUSD", alpaca: "BTC/USD" };
 let SYM = "BTCUSD";
 let TF = "4h";
 let Q = "";
@@ -199,8 +202,10 @@ function five(d) {
     s.status === "NO DATA" ? ln("Данные", (s.quality_notes || []).join("; ") || "недостаточно") : null);
 }
 
-function manual(d) {
+function manual(d, info) {
+  const alp = d.venue === "alpaca";
   if (!d.live) return el("div", { class: "muted" }, "Демосделки — только по 20 самым торгуемым монетам (нужен поток котировок).");
+  if (alp && info && !info.configured) return el("div", { class: "muted" }, "Демосделки Alpaca: " + info.text);
   const sc = (d.summary || {}).scenario;
   const long = sc && sc.direction === "long";
   const f = (label, val) => el("label", {}, label, el("input", { type: "number", step: "any", min: "0", value: val == null ? "" : String(val) }));
@@ -208,39 +213,52 @@ function manual(d) {
   const go = el("button", { class: "primary" }, "Открыть демопозицию LONG");
   go.onclick = () => busy(go, async () => {
     const v = (x) => Number($in(x).value);
-    const body = { symbol: d.symbol, usd: v(amt), stop: v(stop), take: v(take) };
+    const body = { symbol: d.symbol, usd: v(amt), stop: v(stop), take: v(take), venue: d.venue };
     if (!(body.usd > 0 && body.stop > 0 && body.take > 0)) return toast("Заполните сумму, стоп и цель", "bad");
-    if (!window.confirm(`Открыть виртуальную позицию ${d.base} на $${body.usd} (стоп ${body.stop}, цель ${body.take})? Реальной заявки не будет.`)) return;
+    const ask = alp ? `Отправить заявку LONG ${d.base} на $${body.usd} на paper-счёт Alpaca (стоп ${body.stop}, цель ${body.take})? Деньги демонстрационные.`
+      : `Открыть виртуальную позицию ${d.base} на $${body.usd} (стоп ${body.stop}, цель ${body.take})? Реальной заявки не будет.`;
+    if (!window.confirm(ask)) return;
     try {
       const r = await post("/api/owner/terminal/open", body);
-      toast(`Открыта демопозиция ${d.base}: ${num(r.fill.qty, 6)} по ${px(r.fill.avg_price)}`, "ok");
+      toast(r.fill ? `Открыта демопозиция ${d.base}: ${num(r.fill.qty, 6)} по ${px(r.fill.avg_price)}`
+        : `Заявка ${d.base} отправлена, исполнение сверяется`, "ok");
       invalidate("/api/owner/terminal/"); rerender();
     } catch (e) { toast(e.message, "bad"); }
   });
-  return el("div", { class: "form" }, el("b", {}, "Демосделка вручную (виртуальный счёт)"),
+  return el("div", { class: "form" }, el("b", {}, alp ? "Демосделка вручную (paper-счёт Alpaca)" : "Демосделка вручную (виртуальный счёт)"),
     el("div", { class: "tfs" }, amt, stop, take), go,
-    el("small", {}, "Открытие по рынку по цене Gemini с комиссией и проскальзыванием. R:R по цене исполнения — не ниже 1,5."));
+    el("small", {}, alp ? "Заявка по рынку на paper-счёте Alpaca, комиссия по тарифу Alpaca 0,25%. R:R по текущей цене — не ниже 1,5. "
+      + "Стоп и цель проверяются раз в минуту." : "Открытие по рынку по цене Gemini с комиссией и проскальзыванием. R:R по цене исполнения — не ниже 1,5."));
 }
 const $in = (label) => label.querySelector("input");
 
 export async function render(box, { force }) {
-  const m = location.hash.match(/[?&]s=([A-Z0-9]+)/);
-  if (m) SYM = m[1];
-  const ov = await load("/api/owner/terminal/overview", 30000, force);
+  const mv = location.hash.match(/[?&]v=(gemini|alpaca)/);
+  if (mv) setVenue(mv[1]);
+  const V = venue();
+  const m = location.hash.match(/[?&]s=([A-Za-z0-9%/]+)/);
+  if (m) SYMS[V] = decodeURIComponent(m[1]);
+  const ov = await load("/api/owner/terminal/overview" + vq(V), 30000, force);
   const coins = ov.coins || [];
-  if (!coins.find((c) => c.symbol === SYM) && coins.length) SYM = coins[0].symbol;
-  if (TF === "15m" && !DETAIL.includes(SYM)) TF = "4h";
+  const hit = coins.find((c) => c.symbol === SYMS[V] || c.base === SYMS[V]);
+  if (hit) SYMS[V] = hit.symbol; else if (coins.length) SYMS[V] = coins[0].symbol;
+  SYM = SYMS[V];
+  if (TF === "15m" && (V === "alpaca" || !DETAIL.includes(SYM))) TF = "4h";
+  const vinfo = (ov.venues || {})[V];
   const longs = coins.filter((c) => ["4h", "1d"].some((t) => ((c.tfs[t] || {}).scenario || {}).status === "LONG SETUP")).length;
   const ax = ov.auto_exec || {};
   const kp = (label, val, cls) => el("div", { class: "kp " + (cls || "") }, el("b", {}, val), el("span", {}, label));
   const top = el("div", { class: "top-kpis" },
     kp("монет разобрано за этот час", `${ov.scanned_this_hour} из ${ov.total}`),
     kp("сценариев LONG на 4H/1D", String(longs), longs ? "ok" : ""),
-    kp(`демосчёт · открыто ${ov.demo.open}`, usd(ov.demo.cash_usd, 0)),
+    V === "alpaca" ? kp(`Alpaca Paper · открыто ${ov.demo.open} · результат`, usd(ov.demo.realized_pnl_usd), "")
+      : kp(`демосчёт · открыто ${ov.demo.open}`, usd(ov.demo.cash_usd, 0)),
     kp("автоторговля", ax.enabled ? "включена" : "выключена", ax.enabled ? "ok" : "warn"));
+  const vb = venueBar(V, ov.venues);
   if (!coins.length) {
-    box.replaceChildren(el("div", { class: "tm" }, top, empty("Первый обход монет ещё идёт: каждую минуту разбираются 8 монет, "
-      + "полный круг — около 10 минут после начала часа.")));
+    box.replaceChildren(el("div", { class: "tm" }, vb, top, empty(V === "alpaca"
+      ? "Первый обход монет Alpaca ещё идёт: история свечей загружается по 3 монеты в минуту, затем каждую минуту разбираются 8 монет."
+      : "Первый обход монет ещё идёт: каждую минуту разбираются 8 монет, полный круг — около 10 минут после начала часа.")));
     return null;
   }
   const list = el("div", { class: "list" });
@@ -250,13 +268,13 @@ export async function render(box, { force }) {
       title: c.thin ? "тонкий рынок: демосделок нет" : "" },
       el("b", {}, c.base), el("span", { class: "px" }, px(c.price)),
       el("small", { class: cls }, "4H: " + t + (c.thin ? " · тонкий рынок" : "")), el("small", { class: "px" }, chg(c.chg24h_pct)));
-    b.onclick = () => { SYM = c.symbol; history.replaceState(null, "", "#/market"); rerender(); };
+    b.onclick = () => { SYMS[V] = c.symbol; history.replaceState(null, "", "#/market"); rerender(); };
     return b;
   }));
   const search = el("input", { type: "search", placeholder: "Поиск монеты", value: Q, "aria-label": "Поиск монеты" });
   search.oninput = () => { Q = search.value.trim(); fill(); };
   fill();
-  const d = await load(`/api/owner/terminal/chart?symbol=${SYM}&tf=${TF}`, 30000, force);
+  const d = await load(`/api/owner/terminal/chart?symbol=${encodeURIComponent(SYM)}&tf=${TF}` + vq(V, "&"), 30000, force);
   const cur = coins.find((c) => c.symbol === SYM) || {};
   const tfs = el("div", { class: "tfs" }, el("b", { style: "font-size:var(--fs-6)" }, cur.base || SYM), el("span", { class: "px" }, px(cur.price)),
     chg(cur.chg24h_pct), el("span", { class: "grow" }),
@@ -270,8 +288,8 @@ export async function render(box, { force }) {
   const right = el("div", { class: "card", style: "display:grid;gap:var(--sp-4)" }, tfs, chartBox,
     LC ? legend(LC, chartBox) : null, five(d),
     el("div", { class: "muted" }, `${d.source} · оборот ${usd(cur.liq_usd, 0)}/сутки · обновлено ${ago(cur.updated_at_ms)}`),
-    manual(d));
-  box.replaceChildren(el("div", { class: "tm" }, top, el("div", { class: "split" }, el("div", { class: "coins" }, search, list), right)));
+    manual(d, vinfo));
+  box.replaceChildren(el("div", { class: "tm" }, vb, top, el("div", { class: "split" }, el("div", { class: "coins" }, search, list), right)));
   LAST = d;
   if (LC && d.rows && d.rows.length) draw(LC, chartBox, d); else chartBox.replaceChildren(empty("График недоступен: нет закрытых свечей"));
   return () => { if (CHART) { try { CHART.remove(); } catch { /* уже удалён */ } CHART = null; } };

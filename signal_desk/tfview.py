@@ -76,21 +76,23 @@ def scenario(direction_: str, rows: list[dict], lv: dict, price: float) -> dict:
 
 
 def analyze(symbol: str, tf: str, rows: list, *, now_ms: int, spread_bps: float | None = None,
-            spread_source: str = "assumption", tradable: bool = False) -> dict:
+            spread_source: str = "assumption", tradable: bool = False, fee: float | None = None,
+            venue: str | None = None, source: str | None = None) -> dict:
+    """Разбор таймфрейма. `fee`/`venue`/`source` — для другой площадки (по умолчанию Gemini)."""
     q = quality.assess(rows, tf, now_ms, min_bars=strategies.MIN_BARS)
     out = {"symbol": symbol, "tf": tf, "analyzed_at_ms": int(now_ms), "quality": q, "status": "NO DATA",
            "direction": None, "structure": None, "trend": None, "levels": None, "patterns": [], "scenarios": [],
            "strategies": [], "baseline": [], "costs": None, "validation": strategies.VALIDATION_TEXT,
            "execution": {"allowed": False, "text": EXECUTION_TEXT, "short": SHORT_TEXT},
-           "source": "Gemini spot · личный режим владельца · только закрытые свечи" +
-                     (" · 4H собрано из закрытых 1H" if tf == "4h" else "")}
+           "source": source or ("Gemini spot · личный режим владельца · только закрытые свечи" +
+                                (" · 4H собрано из закрытых 1H" if tf == "4h" else ""))}
     if q["status"] == "bad":
         out["reasons"] = q["notes"]
         return out
     df = engine.frame(rows[-400:])
     s = engine.summary(df, tf)
     t = strategies.table(df)
-    cst = engine.costs(spread_bps)
+    cst = engine.costs(spread_bps, fee=fee, venue=venue)
     cst["spread_source"] = spread_source
     cost_side = cst["fee_side"] + cst["slip_side"]
     rows_ = strategies.evaluate_last(t, cost_side)

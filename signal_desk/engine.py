@@ -188,10 +188,12 @@ def summary(df: pd.DataFrame, tf: str) -> dict:
             "structure_dir": sdir, "structure": slabel, "patterns": patterns}
 
 
-def costs(spread_bps: float | None, spread_source: str | None = None) -> dict:
-    """Издержки круга. Спред: `live` — котировка Gemini в момент решения; без котировки или в истории —
-    ПРЕДПОЛОЖЕНИЕ (DEFAULT_SPREAD_BPS), исторического спреда у нас нет, и текущий спред за исторический не выдаётся."""
-    fee = taker_fee()
+def costs(spread_bps: float | None, spread_source: str | None = None, *, fee: float | None = None,
+          venue: str | None = None) -> dict:
+    """Издержки круга. Спред: `live` — котировка площадки в момент решения; без котировки или в истории —
+    ПРЕДПОЛОЖЕНИЕ (DEFAULT_SPREAD_BPS), исторического спреда у нас нет, и текущий спред за исторический не выдаётся.
+    `fee`/`venue` — комиссия taker и название другой площадки (по умолчанию Gemini ActiveTrader, базовый уровень)."""
+    fee = taker_fee() if fee is None else float(fee)
     known = spread_bps is not None and math.isfinite(spread_bps)
     sp = max(0.0, float(spread_bps)) if known else DEFAULT_SPREAD_BPS
     src = spread_source or ("live" if known else "assumption")
@@ -199,7 +201,7 @@ def costs(spread_bps: float | None, spread_source: str | None = None) -> dict:
     return {"fee_side": fee, "slip_side": round(slip, 6), "round_trip": round(2 * (fee + slip), 6),
             "spread_bps": round(sp, 2), "spread_known": known and src == "live", "spread_source": src,
             "assumption": src != "live",
-            "source": "Gemini ActiveTrader, базовый уровень (taker); проскальзывание = ½ спреда + задержка 2 б.п." +
+            "source": (venue or "Gemini ActiveTrader") + ", базовый уровень (taker); проскальзывание = ½ спреда + задержка 2 б.п." +
                       ("" if src == "live" else f"; спред {sp:g} б.п. — ПРЕДПОЛОЖЕНИЕ (исторического спреда нет)")}
 
 

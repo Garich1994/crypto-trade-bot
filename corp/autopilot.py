@@ -7,7 +7,9 @@
 - после закрытия каждой свечи 15M анализирует BTC, ETH, SOL, XRP, DOGE (Signal Desk) и исполняет решения LONG
   по BTC/ETH/SOL в отдельном демоконтуре `signals` (симулятор, реальных заявок нет);
 - каждую минуту (`market_scan`) разбирает монеты Gemini (1H/4H/1D) для терминала и исполняет зарегистрированные
-  сценарии 4H/1D в том же контуре `signals` (docs/DEMO_FORWARD_PREREG.md); поток котировок — 20 самых торгуемых.
+  сценарии 4H/1D в том же контуре `signals` (docs/DEMO_FORWARD_PREREG.md); поток котировок — 20 самых торгуемых;
+- каждую минуту (`alpaca_scan`) — то же для монет Alpaca (вторая площадка): свечи и стакан Alpaca Crypto, демосделки —
+  заявками на paper-счёте Alpaca (только paper-api; без ключей в .env — только анализ), стоп/цель/срок, сверка заявок.
 
 Расписание хранится в SQLite и переживает перезапуск; запуск под арендой и с ключом слота (без дублей).
 Ошибка одного задания не останавливает другие. Реальных ордеров, ключей и торговых разрешений нет.
@@ -25,7 +27,8 @@ logger = logging.getLogger(__name__)
 #: имя → (интервал, с; лимит запусков в сутки)
 JOBS = {"market_review": (3600, 30), "trading_research": (24 * 3600, 2), "paper_exits": (60, 1500),
         "news_scan": (12 * 3600, 2), "director_review": (24 * 3600, 2), "global_markets": (12 * 3600, 2),
-        "onchain_review": (6 * 3600, 4), "signal_desk": (60, 1500), "market_scan": (60, 1500)}
+        "onchain_review": (6 * 3600, 4), "signal_desk": (60, 1500), "market_scan": (60, 1500),
+        "alpaca_scan": (60, 1500)}
 
 
 def enabled() -> bool:
@@ -86,11 +89,21 @@ class OwnerAutopilot:
     def functions(self) -> dict:
         """Каждое задание расписания JOBS получает исполнителя: workflow от имени владельца, кроме проверки уровней."""
         out = {k: (lambda k=k: self.run_workflow(k)) for k in JOBS
-               if k not in ("paper_exits", "signal_desk", "market_scan")}
+               if k not in ("paper_exits", "signal_desk", "market_scan", "alpaca_scan")}
         out["paper_exits"] = self.check_exits
         out["signal_desk"] = self.signal_cycle
         out["market_scan"] = self.market_scan
+        out["alpaca_scan"] = self.alpaca_scan
         return out
+
+    def alpaca_scan(self) -> dict:
+        """Терминал, вторая площадка: монеты Alpaca (1H/4H/1D), сценарии, демосделки на paper-счёте Alpaca."""
+        from signal_desk.alpaca_venue import AlpacaTerminal
+        term = AlpacaTerminal(self.owner)
+        try:
+            return term.cycle()
+        finally:
+            term.close()
 
     def market_scan(self) -> dict:
         """Терминал: обход монет Gemini (1H/4H/1D), сценарии, демосделки по зарегистрированным правилам."""

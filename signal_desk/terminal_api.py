@@ -1,4 +1,8 @@
-"""HTTP API простого терминала — только владелец (личный режим, данные Gemini), без кэширования в браузере.
+"""HTTP API простого терминала — только владелец (личный режим), без кэширования в браузере.
+
+Две площадки (параметр `venue`, по умолчанию gemini): `gemini` — виртуальный счёт (симулятор private_paper, цены и
+комиссия Gemini, реальных заявок нет); `alpaca` — paper-счёт Alpaca (настоящие заявки ТОЛЬКО на paper-api, деньги
+демонстрационные; signal_desk.alpaca_venue).
 
 GET  /api/owner/terminal/overview          все монеты: цена, изменение за сутки, тренд и сценарии 1H/4H/1D, ликвидность
 GET  /api/owner/terminal/chart?symbol&tf    свечи и анализ одной монеты (1H/4H/1D; 15M — для BTC, ETH, SOL, XRP, DOGE)
@@ -8,7 +12,7 @@ GET  /api/owner/terminal/settings           настройки демоторг�
 POST /api/owner/terminal/settings {..}      изменить настройки (лимиты — только в пределах утверждённых)
 POST /api/owner/terminal/open {symbol, usd, stop, take}   открыть демопозицию вручную (LONG, по рынку)
 POST /api/owner/terminal/close {position_id}              закрыть демопозицию по рынку
-Реальных заявок нет: все сделки — виртуальные (симулятор private_paper, контур `signals`).
+Реальных денег нет: Gemini — виртуальные сделки симулятора (контур `signals`), Alpaca — paper-счёт.
 """
 from __future__ import annotations
 
@@ -19,6 +23,7 @@ from aiohttp import web
 
 from market_data import source_policy
 from miniapp.security import ApiError, audit, client_ip, json_resp
+from signal_desk import alpaca_venue as AV
 from signal_desk import data, engine, overlay, scanner, strategies, tfview, universe
 from signal_desk.api import NO_STORE, _adapter, _owner
 from signal_desk.store import Journal
@@ -28,6 +33,31 @@ STATUS_TEXT = {"LONG SETUP": "LONG", "SHORT SETUP": "SHORT (только наб�
                "не окупает комиссию", "BLOCKED BY RISK": "риск вне правил", "WAIT": "ждать", "NO DATA": "нет данных"}
 NEWS_TEXT = ("Новости по монетам: источник не подключён — права CoinDesk и Cointelegraph не подтверждены (Source "
              "Policy), решение владельца. В решениях новости не учитываются.")
+
+
+VENUES = ("gemini", "alpaca")
+
+
+def _venue(raw) -> str:
+    v = str(raw or "gemini").lower()
+    if v not in VENUES:
+        raise ApiError(400, "площадка: gemini или alpaca", "bad_request")
+    return v
+
+
+def venue_info() -> dict:
+    """Площадки терминала для экрана: название, комиссия, готовность исполнения (без сетевых запросов)."""
+    from brokers.alpaca import crypto as AC
+    from economics.fees import ALPACA_CRYPTO, GEMINI
+    return {"gemini": {"name": "Gemini", "kind": "виртуальный счёт (симулятор, реальных заявок нет)",
+                       "taker_pct": round(GEMINI.base.taker * 100, 3), "coins": len(universe.SYMBOLS),
+                       "configured": True, "text": "цены и стакан Gemini, комиссия Gemini, проскальзывание"},
+            "alpaca": {"name": "Alpaca Paper", "kind": "paper-счёт Alpaca (демо-деньги, заявки только на paper-api)",
+                       "taker_pct": round(ALPACA_CRYPTO.base.taker * 100, 3), "coins": len(AV.SYMBOLS),
+                       "ready": len(AV.STORE.ready()), **AC.status(),
+                       "fee_note": AC.FEE_NOTE, "exit_note": AV.EXIT_NOTE,
+                       "fee_source": f"тариф Alpaca Crypto, проверен {ALPACA_CRYPTO.checked_on}: базовый уровень "
+                                     f"{ALPACA_CRYPTO.base.maker * 100:.2f}% maker / {ALPACA_CRYPTO.base.taker * 100:.2f}% taker"}}
 
 
 def _num(v, name: str) -> float:
@@ -52,6 +82,8 @@ def _b1h(now_ms: int) -> int:
 
 async def api_overview(request: web.Request) -> web.Response:
     uid = _owner(request)
+    if _venue(request.query.get("venue")) == "alpaca":
+        return await _alpaca_overview(uid)
     j = Journal()
     try:
         st, sett = j.coins(), scanner.settings(j)
@@ -73,11 +105,33 @@ async def api_overview(request: web.Request) -> web.Response:
                                "realized_pnl_usd": led["realized_pnl_usd"], "today_usd": led["today_realized_usd"],
                                "fees_usd": led["fees_paid_usd"], "open": len(led["open_positions"])},
                       "auto_exec": ax, "cost_filter": sett["cost_filter"], "min_liq_usd": universe.MIN_LIQ_USD,
+                      "venue": "gemini", "venues": venue_info(),
                       "source": "Gemini spot · личный режим владельца · только закрытые свечи"}, headers=NO_STORE)
+
+
+async def _alpaca_overview(uid: int) -> web.Response:
+    j = Journal()
+    try:
+        st, sett = j.coins(), scanner.settings(j)
+        from signal_desk.desk import SignalDesk
+        ax = SignalDesk(uid, journal=j).auto_exec()
+        led = AV.ledger_summary(j, int(time.time() * 1000))
+    finally:
+        j.close()
+    b1h = _b1h(int(time.time() * 1000))
+    coins = [st[s] for s in AV.SYMBOLS if s in st]
+    return json_resp({"ok": True, "coins": coins, "total": len(AV.SYMBOLS),
+                      "scanned_this_hour": sum(1 for c in coins if c["bar_1h_ms"] >= b1h),
+                      "demo": {"cash_usd": None, "realized_pnl_usd": led["realized_usd"], "today_usd": led["today_usd"],
+                               "fees_usd": led["fees_usd"], "open": len(led["open"])},
+                      "auto_exec": ax, "cost_filter": sett["cost_filter"], "min_liq_usd": universe.MIN_LIQ_USD,
+                      "venue": "alpaca", "venues": venue_info(), "source": AV.SOURCE_TEXT}, headers=NO_STORE)
 
 
 async def api_chart(request: web.Request) -> web.Response:
     uid = _owner(request)
+    if _venue(request.query.get("venue")) == "alpaca":
+        return await _alpaca_chart(request, uid)
     try:
         sym = universe.symbol(request.query.get("symbol") or "BTC")
     except ValueError as exc:
@@ -114,8 +168,63 @@ async def api_chart(request: web.Request) -> web.Response:
                       "summary": scanner.tf_summary(an), "levels": levels, "positions": pos, "ta": ta,
                       "quote": snap.get("quote"), "spread_bps": sp, "errors": snap.get("errors"),
                       "tfs": [t for t in CHART_TFS if t != "15m" or sym in data.ANALYSIS],
-                      "live": sym in universe.LIVE_SYMBOLS,
+                      "live": sym in universe.LIVE_SYMBOLS, "venue": "gemini",
                       "source": "Gemini spot · только закрытые свечи" + (" · 4H собрано из 1H" if tf == "4h" else "")},
+                     headers=NO_STORE)
+
+
+def _alpaca_data():
+    from brokers.alpaca.crypto import CryptoData
+    return CryptoData()
+
+
+def _alpaca_prepare(uid: int, sym: str, now: int) -> dict:
+    """Свечи монеты для графика: если история ещё не загружена обходом — загрузить сейчас; стакан — для спреда."""
+    d, errors = _alpaca_data(), {}
+    with source_policy.owner_scope(uid):
+        if not AV.STORE.rows(sym, "1d"):
+            AV.STORE.refresh(d, now, backfill=0)
+        if not AV.STORE.is_ready(sym):
+            AV.STORE.backfill(d, sym, now)
+        try:
+            book = d.orderbooks([sym]).get(sym)
+        except Exception as e:                                        # noqa: BLE001 — без стакана: спред — предположение
+            book, errors["quote"] = None, f"{type(e).__name__}: {e}"[:200]
+    return AV.snapshot_from(AV.STORE, sym, book, now, errors)
+
+
+async def _alpaca_chart(request: web.Request, uid: int) -> web.Response:
+    import asyncio
+    try:
+        sym = AV.symbol(request.query.get("symbol") or "BTC")
+    except ValueError as exc:
+        raise ApiError(400, str(exc), "bad_request") from None
+    tf = request.query.get("tf", "4h")
+    if tf not in ("1h", "4h", "1d"):
+        raise ApiError(400, "таймфрейм Alpaca: 1h, 4h, 1d", "bad_request")
+    now = int(time.time() * 1000)
+    try:
+        snap = await asyncio.to_thread(_alpaca_prepare, uid, sym, now)
+    except Exception as e:                                            # noqa: BLE001 — площадка недоступна
+        raise ApiError(503, f"данные Alpaca недоступны: {type(e).__name__}", "unavailable") from None
+    rows, sp = snap["rows"].get(tf, []), snap.get("spread_bps")
+    an = AV.analyze_tf(sym, tf, rows, now, sp)
+    fr = engine.frame(rows[-400:])
+    levels = engine.chart_levels(engine.summary(fr, tf)) if len(fr) and an["status"] != "NO DATA" else []
+    j = Journal()
+    try:
+        pos = [{"position_id": p["position_id"], "symbol": sym, "entry_price": p["entry_price"],
+                "stop_price": p["stop"], "take_price": p["take"], "qty": p["qty"], "status": p["status"]}
+               for p in j.apos_list(AV.ACTIVE) if p["symbol"] == sym]
+        past = j.setups(300, symbol=sym, tf=tf)
+    finally:
+        j.close()
+    ta = overlay.build(rows, tf, setups=past, shown=overlay.SHOWN) if rows else {"ok": False, "reason": "нет свечей"}
+    return json_resp({"ok": True, "symbol": sym, "base": AV.base(sym), "tf": tf, "rows": rows[-overlay.SHOWN:],
+                      "summary": scanner.tf_summary(an), "levels": levels, "positions": pos, "ta": ta,
+                      "quote": snap.get("quote"), "spread_bps": sp, "errors": snap.get("errors"),
+                      "tfs": ["1h", "4h", "1d"], "live": True, "venue": "alpaca",
+                      "source": AV.SOURCE_TEXT + (" · 4H — свечи Alpaca 4Hour" if tf == "4h" else "")},
                      headers=NO_STORE)
 
 
@@ -123,7 +232,7 @@ def _money(v) -> str:
     return f"${v:,.0f}" if v is not None else "—"
 
 
-def agent_card(c: dict, sett: dict, auto: bool) -> dict:
+def agent_card(c: dict, sett: dict, auto: bool, venue: str = "Gemini") -> dict:
     """Решение по монете в пять строк: что видит каждый агент и итог (правила и расчёты, не языковая модель)."""
     t4, t1d, t1h = (c["tfs"].get(k) or {} for k in ("4h", "1d", "1h"))
     pats = sorted({p for t in (t1h, t4, t1d) for p in t.get("patterns") or []})
@@ -153,7 +262,7 @@ def agent_card(c: dict, sett: dict, auto: bool) -> dict:
         if acted and acted[0]["status"] == "opened":
             final, kind = f"LONG — демопозиция открыта ({acted[0]['text']})", "long"
         elif s["status"] == "BLOCKED BY COSTS" and sett["cost_filter"] == "gemini":
-            final, kind = "не окупает комиссию Gemini — не открываем", "cost"
+            final, kind = f"не окупает комиссию {venue} — не открываем", "cost"
         elif acted:
             final, kind = f"LONG по анализу, демосделка не открыта: {acted[0]['text']}", "long"
         elif (s["strategy"], tf) not in scanner.DEMO_RULES:
@@ -165,13 +274,15 @@ def agent_card(c: dict, sett: dict, auto: bool) -> dict:
     else:
         final, kind = "ждать", "wait"
     return {"symbol": c["symbol"], "base": c["base"], "price": c.get("price"), "chg24h_pct": c.get("chg24h_pct"),
-            "kind": kind, "lines": [{"agent": "График", "text": chart}, {"agent": "Сценарий", "text": scen},
+            "kind": kind, "venue": c.get("venue") or "gemini", "lines": [{"agent": "График", "text": chart}, {"agent": "Сценарий", "text": scen},
                                     {"agent": "Риск", "text": risk}, {"agent": "Новости", "text": "источник не подключён"},
                                     {"agent": "Итог", "text": final}], "updated_at_ms": c.get("updated_at_ms")}
 
 
 async def api_agents(request: web.Request) -> web.Response:
     uid = _owner(request)
+    venue = _venue(request.query.get("venue"))
+    syms, name = (AV.SYMBOLS, AV.NAME) if venue == "alpaca" else (universe.SYMBOLS, "Gemini")
     j = Journal()
     try:
         st, sett = j.coins(), scanner.settings(j)
@@ -180,10 +291,10 @@ async def api_agents(request: web.Request) -> web.Response:
     finally:
         j.close()
     order = {"long": 0, "cost": 1, "watch": 2, "wait": 3}
-    cards = [agent_card(st[s], sett, auto) for s in universe.SYMBOLS if s in st]
-    rank = {s: i for i, s in enumerate(universe.SYMBOLS)}
+    cards = [agent_card(st[s], sett, auto, name) for s in syms if s in st]
+    rank = {s: i for i, s in enumerate(syms)}
     cards.sort(key=lambda c: (order[c["kind"]], rank[c["symbol"]]))
-    return json_resp({"ok": True, "cards": cards, "news": NEWS_TEXT,
+    return json_resp({"ok": True, "cards": cards, "news": NEWS_TEXT, "venue": venue,
                       "note": "Агенты — правила и расчёты (без языковой модели): анализ графика, сценарии стратегий, "
                               "риск и издержки. Решение о демосделке — по правилам docs/DEMO_FORWARD_PREREG.md."},
                      headers=NO_STORE)
@@ -205,10 +316,13 @@ def _trade(p: dict, link: dict | None) -> dict:
 
 async def api_demo(request: web.Request) -> web.Response:
     uid = _owner(request)
+    if _venue(request.query.get("venue")) == "alpaca":
+        return await _alpaca_demo(uid)
     from private_paper import PrivatePaper
     j = Journal()
     try:
-        links, attempts, acc = j.demo_by_position(), j.demo_trades(limit=60), j.setup_stats_tf()
+        links, attempts = j.demo_by_position(), j.demo_trades(limit=60, venue="gemini")
+        acc = j.setup_stats_tf(venue="gemini")
         sett = scanner.settings(j)
         from signal_desk.desk import SignalDesk
         ax = SignalDesk(uid, journal=j).auto_exec()
@@ -265,10 +379,101 @@ async def api_demo(request: web.Request) -> web.Response:
                                               "realized_usd": led["realized_pnl_usd"], "today_usd": led["today_realized_usd"],
                                               "max_drawdown_pct": led["max_drawdown_pct"], "unmarked": missing},
                       "open": open_, "closed": trades[:50], "totals": tot, "by_strategy": list(by.values()),
-                      "accuracy": acc, "attempts": attempts, "auto_exec": ax, "settings": sett,
+                      "accuracy": acc, "attempts": attempts, "auto_exec": ax, "settings": sett, "venue": "gemini",
+                      "venues": venue_info(),
                       "note": "Виртуальный счёт: цены и стакан Gemini, комиссия Gemini, проскальзывание. Реальных "
                               "заявок нет. «До комиссий» — качество анализа, «после» — результат счёта."},
                      headers=NO_STORE)
+
+
+def _atrade(p: dict, link: dict | None) -> dict:
+    qty = float(p["qty"] or 0)
+    e, x = p["entry_price"], p["exit_price"]
+    fees = float(p["entry_fee"] or 0) + float(p["exit_fee"] or 0)
+    r = ((float(x) - float(e)) / (float(e) - float(p["stop"])) if x is not None and e and float(e) > float(p["stop"])
+         else None)
+    return {"position_id": p["position_id"], "symbol": p["symbol"], "base": AV.base(p["symbol"]),
+            "strategy": p["strategy"], "version": p["version"], "manual": p["strategy"] == "manual", "tf": p["tf"],
+            "qty": qty, "entry": e, "exit": x, "stop": p["stop"], "take": p["take"], "opened_at": p["opened_at_ms"],
+            "closed_at": p["closed_at_ms"], "fees_usd": round(fees, 4), "gross_usd": p["gross_usd"],
+            "net_usd": p["net_usd"], "r_gross": r, "reason": p.get("exit_reason") or p.get("reason"),
+            "status": p["status"], "detail": p["detail"], "fee_source": p["fee_source"],
+            "cost_filter": (link or {}).get("cost_filter")}
+
+
+def _alpaca_account(uid: int) -> tuple[dict | None, str | None]:
+    j = Journal()
+    try:
+        ex = AV.executor(j)
+        if ex is None:
+            from brokers.alpaca import crypto as AC
+            return None, AC.status()["text"]
+        with source_policy.owner_scope(uid):
+            return ex.account(), None
+    except Exception as e:                                            # noqa: BLE001 — счёт недоступен, журнал есть
+        return None, f"счёт Alpaca недоступен: {type(e).__name__}"
+    finally:
+        j.close()
+
+
+async def _alpaca_demo(uid: int) -> web.Response:
+    import asyncio
+    now = int(time.time() * 1000)
+    j = Journal()
+    try:
+        led = AV.ledger_summary(j, now)
+        links, attempts = j.demo_by_position(), j.demo_trades(limit=60, venue="alpaca")
+        acc, sett = j.setup_stats_tf(venue="alpaca"), scanner.settings(j)
+        from signal_desk.desk import SignalDesk
+        ax = SignalDesk(uid, journal=j).auto_exec()
+    finally:
+        j.close()
+    account, acc_err = await asyncio.to_thread(_alpaca_account, uid)
+    books, missing = {}, []
+    held = [p for p in led["open"] if p["status"] == "open"]
+    if held:
+        try:
+            with source_policy.owner_scope(uid):
+                books = await asyncio.to_thread(_alpaca_data().orderbooks, sorted({p["symbol"] for p in held}))
+        except Exception:                                             # noqa: BLE001 — без оценки по рынку
+            books = {}
+    fee = AV.fee_taker()
+    open_ = []
+    for p in led["open"]:
+        t = _atrade(p, links.get(p["position_id"]))
+        b = books.get(p["symbol"])
+        if b and p["status"] == "open" and p["qty"]:
+            q = float(p["qty"])
+            t.update(mark_bid=b["bid"], unrealized_usd=round(q * (b["bid"] - float(p["entry_price"]))
+                                                             - float(p["entry_fee"] or 0) - q * b["bid"] * fee, 2))
+        else:
+            t.update(mark_bid=None, unrealized_usd=None)
+            if p["status"] == "open":
+                missing.append(AV.base(p["symbol"]))
+        open_.append(t)
+    trades = [_atrade(p, links.get(p["position_id"])) for p in led["closed"]]
+    tot = {"trades": len(trades), "wins": sum(1 for t in trades if (t["net_usd"] or 0) > 0),
+           "wins_gross": sum(1 for t in trades if (t["gross_usd"] or 0) > 0), "gross_usd": led["gross_usd"],
+           "net_usd": led["realized_usd"], "fees_usd": led["fees_usd"]}
+    by = {}
+    for t in trades:
+        k = ("вручную" if t["manual"] else t["strategy"]) + (f" {t['tf'].upper()}" if t["tf"] else "") + \
+            (" · проверка анализа" if t["cost_filter"] == "analysis" else "")
+        b = by.setdefault(k, {"name": k, "trades": 0, "wins_gross": 0, "gross_usd": 0.0, "net_usd": 0.0})
+        b["trades"] += 1
+        b["wins_gross"] += int((t["gross_usd"] or 0) > 0)
+        b["gross_usd"] = round(b["gross_usd"] + (t["gross_usd"] or 0), 2)
+        b["net_usd"] = round(b["net_usd"] + (t["net_usd"] or 0), 2)
+    unreal = sum(t["unrealized_usd"] for t in open_ if t["unrealized_usd"] is not None)
+    return json_resp({"ok": True, "venue": "alpaca", "venues": venue_info(),
+                      "account": {"broker": account, "broker_error": acc_err, "unrealized_usd": round(unreal, 2),
+                                  "realized_usd": led["realized_usd"], "today_usd": led["today_usd"],
+                                  "unmarked": missing},
+                      "open": open_, "closed": trades[:50], "totals": tot, "by_strategy": list(by.values()),
+                      "accuracy": acc, "attempts": attempts, "auto_exec": ax, "settings": sett,
+                      "note": "Paper-счёт Alpaca: заявки настоящие, деньги демонстрационные. " + AV.EXIT_NOTE + ". "
+                              + "Демо Alpaca не моделирует влияние на рынок и размер заявки. «До комиссий» — качество "
+                                "анализа, «после» — результат счёта."}, headers=NO_STORE)
 
 
 async def api_settings(request: web.Request) -> web.Response:
@@ -280,6 +485,7 @@ async def api_settings(request: web.Request) -> web.Response:
         sett["auto_exec"] = SignalDesk(uid, journal=j).auto_exec()
     finally:
         j.close()
+    sett["venues"] = venue_info()
     return json_resp({"ok": True, "settings": sett}, headers=NO_STORE)
 
 
@@ -303,6 +509,8 @@ async def api_settings_set(request: web.Request) -> web.Response:
 async def api_open(request: web.Request) -> web.Response:
     uid = _owner(request, "corp.manage")
     body = await request.json() if request.can_read_body else {}
+    if _venue((body or {}).get("venue")) == "alpaca":
+        return await _alpaca_open(request, uid, body)
     try:
         sym = universe.symbol((body or {}).get("symbol"))
     except ValueError as exc:
@@ -350,6 +558,19 @@ async def api_close(request: web.Request) -> web.Response:
     uid = _owner(request, "corp.manage")
     body = await request.json() if request.can_read_body else {}
     pid = str((body or {}).get("position_id") or "")
+    if _venue((body or {}).get("venue")) == "alpaca" or pid.startswith("ap_"):
+        import asyncio
+        try:
+            r = await asyncio.to_thread(_alpaca_close_sync, uid, pid)
+        except ApiError:
+            raise
+        except Exception as e:                                        # noqa: BLE001
+            raise ApiError(409, f"не закрыто: {e}"[:300], getattr(e, "code", "rejected")) from None
+        audit("owner.terminal_close", actor_id=uid, channel="web", target=r["symbol"], result=r["status"],
+              ip=client_ip(request))
+        return json_resp({"ok": True, "venue": "alpaca", "status": r["status"], "pnl_usd": r.get("net_usd"),
+                          "partial": r["status"] != "closed", "fill": {"qty": r.get("qty"), "avg_price": r.get("price")}},
+                         headers=NO_STORE)
     from private_paper import PrivatePaper
     ro = PrivatePaper(market=None)
     try:
@@ -378,6 +599,89 @@ async def api_close(request: web.Request) -> web.Response:
           ip=client_ip(request))
     return json_resp({"ok": True, "pnl_usd": r["pnl_usd"], "partial": r["partial"], "fill": r["fill"]},
                      headers=NO_STORE)
+
+
+def _alpaca_open_sync(uid: int, sym: str, usd: float, stop: float, take: float) -> dict:
+    import hashlib
+    j = Journal()
+    try:
+        term = AV.AlpacaTerminal(uid, journal=j)
+        if term.executor() is None:
+            raise ApiError(503, "Alpaca Paper " + term.can_execute(), "unavailable")
+        st = scanner.settings(j)
+        if any(p["symbol"] == sym for p in term._open_positions()):
+            raise ApiError(409, "по монете уже есть открытая демопозиция Alpaca", "duplicate")
+        why = term.limits_reason(st, usd)
+        if why:
+            raise ApiError(409, f"не открыто: {why}", "limits")
+        with source_policy.owner_scope(uid):
+            term._books = term.data.orderbooks([sym])
+        why, book = term.book_reason(sym)
+        if why:
+            raise ApiError(409, f"не открыто: {why}", "quote")
+        ask = float(book["ask"])
+        rr = (take - ask) / (ask - stop) if ask > stop else 0.0
+        if rr < engine.min_rr():
+            raise ApiError(409, f"не открыто: по текущей цене {ask:.6g} R:R {rr:.2f} ниже {engine.min_rr():.1f}",
+                           "BLOCKED_BY_RISK")
+        pid = "ap_man_" + hashlib.sha256(f"{uid}:{sym}:{time.time_ns()}".encode()).hexdigest()[:20]
+        with source_policy.owner_scope(uid):
+            r = term.executor().open(position_id=pid, symbol=sym, usd=usd, stop=stop, take=take, strategy="manual",
+                                     version="owner", reason="открыта владельцем вручную")
+        return {**r, "rr": round(rr, 2)}
+    finally:
+        j.close()
+
+
+async def _alpaca_open(request: web.Request, uid: int, body: dict) -> web.Response:
+    import asyncio
+    try:
+        sym = AV.symbol((body or {}).get("symbol"))
+    except ValueError as exc:
+        raise ApiError(400, str(exc), "bad_request") from None
+    usd, stop, take = (_num((body or {}).get(k), k) for k in ("usd", "stop", "take"))
+    if not stop < take:
+        raise ApiError(400, "LONG: стоп ниже цели", "bad_request")
+    j = Journal()
+    try:
+        lim = scanner.book_limits(j)
+    finally:
+        j.close()
+    if usd < scanner.MIN_USD or usd > lim.max_position_usd:
+        raise ApiError(400, f"сумма: от ${scanner.MIN_USD:g} до ${lim.max_position_usd:g}", "bad_request")
+    try:
+        r = await asyncio.to_thread(_alpaca_open_sync, uid, sym, usd, stop, take)
+    except ApiError:
+        audit("owner.terminal_open", actor_id=uid, channel="web", target=sym, result="rejected", ip=client_ip(request))
+        raise
+    except Exception as e:                                            # noqa: BLE001 — причина отказа — владельцу
+        audit("owner.terminal_open", actor_id=uid, channel="web", target=sym, result="rejected", ip=client_ip(request))
+        raise ApiError(409, f"не открыто: {e}"[:300], getattr(e, "code", "rejected")) from None
+    audit("owner.terminal_open", actor_id=uid, channel="web", target=sym, result=r["status"], ip=client_ip(request))
+    fill = {"qty": r.get("qty"), "avg_price": r.get("price"), "fee": r.get("fee")} if r["status"] == "open" else None
+    return json_resp({"ok": True, "venue": "alpaca", "position_id": r["position_id"], "status": r["status"],
+                      "fill": fill, "rr": r.get("rr")}, headers=NO_STORE)
+
+
+def _alpaca_close_sync(uid: int, pid: str) -> dict:
+    j = Journal()
+    try:
+        p = j.apos_get(pid)
+        if p is None or p["status"] not in ("open", "closing"):
+            raise ApiError(404, "открытой демопозиции Alpaca с таким id нет", "not_found")
+        ex = AV.executor(j)
+        if ex is None:
+            from brokers.alpaca import crypto as AC
+            raise ApiError(503, "Alpaca Paper " + AC.status()["text"], "unavailable")
+        with source_policy.owner_scope(uid):
+            r = ex.close(pid, "закрыта владельцем вручную")
+        if r["status"] == "closed":
+            link = j.demo_by_position().get(pid)
+            if link:
+                j.demo_set(link["setup_id"], "closed", "закрыта владельцем вручную", closed=True)
+        return {**r, "symbol": p["symbol"]}
+    finally:
+        j.close()
 
 
 def routes(app: web.Application) -> None:

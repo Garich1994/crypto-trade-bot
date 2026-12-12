@@ -332,6 +332,29 @@ register(SourcePolicy(
 ))
 
 
+#: Вторая демоплощадка терминала (2026-12-11): криптовалюты Alpaca на paper-счёте владельца.
+ALPACA_CRYPTO_HOSTS = ("https://data.alpaca.markets", "https://paper-api.alpaca.markets")
+register(SourcePolicy(
+    source="alpaca_crypto", status="approved", private_only=True,
+    permissions=frozenset({"collect", "diagnostic", "private_research", "private_reference"}),
+    markets=frozenset({"spot"}), hosts=ALPACA_CRYPTO_HOSTS,
+    basis=("Собственный счёт владельца в Alpaca (paper, крипто: статус ACTIVE). Свечи и стакан Alpaca Crypto "
+           "(data.alpaca.markets, v1beta3/crypto/us — площадка Alpaca) используются только для личной демоторговли "
+           "владельца на его paper-счёте и личного показа владельцу; без распространения, без показа другим "
+           "пользователям, без коммерческого использования. То же основание, что уже принято для данных IEX "
+           "в контуре Alpaca Paper (брокерские данные клиента для его собственной торговли)."),
+    terms=("https://docs.alpaca.markets/us/docs/crypto-trading", "https://docs.alpaca.markets/docs/paper-trading",
+           "https://alpaca.markets/disclosures"),
+    reviewed="2026-12-11",
+    decided_by="Владелец (полное одобрение действий по платформе 2026-12-11): вторая демоплощадка с комиссией ниже "
+               "Gemini; владелец может сузить через MDE_POLICY_DENY=alpaca_crypto",
+    notes=("цены — площадка Alpaca Crypto (оборот заметно ниже крупных бирж: в замере 2026-12-11 больше $25 тыс. "
+           "за сутки только у BTC, ETH, SOL, XRP); свечи есть только за интервалы со сделками",
+           "доступ к крипто на счёте подтверждён статусом ACTIVE; список штатов Alpaca не уточняет Флориду",
+           "хранение сырых данных не включено: свечи держатся в памяти процесса"),
+))
+
+
 def _denied_by_env() -> set[tuple[str, str]]:
     raw = os.environ.get("MDE_POLICY_DENY", "")
     out = set()

@@ -142,6 +142,19 @@ BITSTAMP = FeeSchedule(
     notes=("Стейблкоин-пары дешевле (1/5, RLUSD 1/10, USDT 1/20 от стандартной ставки).",
            "Клиентов из США обслуживает Bitstamp USA, Inc."))
 
+ALPACA_CRYPTO = FeeSchedule(
+    exchange="alpaca_crypto", product="Alpaca Crypto spot (пары к USD)",
+    tiers=(_t(0, 0.15, 0.25),),
+    url="https://docs.alpaca.markets/us/docs/crypto-trading", checked_on="2026-12-11", effective_from=None,
+    volume_definition="30-дневный оборот по крипто на счёте Alpaca",
+    balance_criteria="нет",
+    verified=True,
+    notes=("Проверен только базовый уровень (оборот $0–100K): 0,15% maker / 0,25% taker. Уровни выше $100K не "
+           "проверены — не используются.",
+           "Демосчёт Alpaca (paper) исполняет заявки по живой котировке, без влияния на рынок; размер заявки не "
+           "сверяется с ликвидностью — результат демо не равен результату реального счёта.",
+           "Тариф ≠ разрешение: торговля только на демосчёте владельца (paper-api.alpaca.markets)."))
+
 #: Не проверено по официальной странице (страница недоступна для чтения) — в расчётах не участвует.
 NOT_VERIFIED = {
     "coinbase": "Coinbase Advanced: все страницы coinbase.com вернули HTTP 403 при проверке 2026-12-08",
@@ -149,7 +162,7 @@ NOT_VERIFIED = {
     "okx_us": "OKX US: не проверялась",
 }
 
-SCHEDULES: dict[str, FeeSchedule] = {s.exchange: s for s in (GEMINI, KRAKEN, BINANCE_US, BITSTAMP)}
+SCHEDULES: dict[str, FeeSchedule] = {s.exchange: s for s in (GEMINI, KRAKEN, BINANCE_US, BITSTAMP, ALPACA_CRYPTO)}
 
 
 def register(schedule: FeeSchedule) -> None:

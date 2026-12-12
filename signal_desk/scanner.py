@@ -39,7 +39,8 @@ START_DELAY_MS = 60_000                # после закрытия часа �
 MAX_ATTEMPTS = 3                       # повтор, если площадка ещё не отдала свечу
 
 K_USD, K_OPEN, K_LOSS, K_COST, K_COINS = "demo:usd", "demo:max_open", "demo:daily_loss", "demo:cost_filter", "demo:coins"
-COST_FILTERS = {"gemini": "сценарий должен окупать комиссию Gemini",
+K_ACOINS = "demo:alpaca_coins"
+COST_FILTERS = {"gemini": "сценарий должен окупать комиссию площадки (Gemini 1,20%, Alpaca 0,25% за сторону)",
                 "analysis": "комиссия считается, но не запрещает открытие сделки"}
 MIN_USD, MIN_OPEN, MIN_LOSS = 50.0, 1, 10.0
 
@@ -68,9 +69,12 @@ def settings(journal: Journal) -> dict:
         except (TypeError, ValueError):
             v = default
         return min(max(v, lo), hi)
+    from signal_desk import alpaca_venue as AV
     cf = (journal.get_setting(K_COST) or {}).get("value") or "gemini"
     raw = (journal.get_setting(K_COINS) or {}).get("value")
     coins = [c for c in (json.loads(raw) if raw else list(universe.LIVE)) if c in universe.LIVE]
+    raw = (journal.get_setting(K_ACOINS) or {}).get("value")
+    acoins = [c for c in (json.loads(raw) if raw else list(AV.COINS)) if c in AV.COINS]
     return {"usd": num(K_USD, min(1000.0, lim.max_position_usd), MIN_USD, lim.max_position_usd),
             "max_open": num(K_OPEN, lim.max_open, MIN_OPEN, lim.max_open, int),
             "daily_loss": num(K_LOSS, lim.daily_loss_usd, MIN_LOSS, lim.daily_loss_usd),
@@ -78,7 +82,8 @@ def settings(journal: Journal) -> dict:
             "approved": {"usd": lim.max_position_usd, "max_open": lim.max_open, "daily_loss": lim.daily_loss_usd,
                          "capital": lim.capital_usd},
             "rules": [{"strategy": s, "tf": tf, "title": strategies.STRATEGIES[s]["title"]} for s, tf in DEMO_RULES],
-            "live_coins": list(universe.LIVE), "cost_filters": COST_FILTERS}
+            "live_coins": list(universe.LIVE), "cost_filters": COST_FILTERS,
+            "alpaca_coins": acoins, "alpaca_all_coins": list(AV.COINS)}
 
 
 def set_settings(journal: Journal, patch: dict, by: str) -> dict:
@@ -104,6 +109,12 @@ def set_settings(journal: Journal, patch: dict, by: str) -> dict:
         if not isinstance(cs, list) or any(c not in universe.LIVE for c in cs):
             raise ValueError("coins: монеты из списка " + ", ".join(universe.LIVE))
         todo.append((K_COINS, json.dumps(sorted(set(cs), key=universe.LIVE.index))))
+    if "alpaca_coins" in patch:
+        from signal_desk import alpaca_venue as AV
+        cs = patch["alpaca_coins"]
+        if not isinstance(cs, list) or any(c not in AV.COINS for c in cs):
+            raise ValueError("alpaca_coins: монеты из списка " + ", ".join(AV.COINS))
+        todo.append((K_ACOINS, json.dumps(sorted(set(cs), key=AV.COINS.index))))
     for k, v in todo:
         journal.set_setting(k, v, by)
     return settings(journal)
@@ -140,6 +151,9 @@ def tf_summary(a: dict) -> dict:
 
 
 class Terminal:
+    """Площадка Gemini (виртуальный счёт private_paper). Другие площадки — подклассы (alpaca_venue.AlpacaTerminal)."""
+    VENUE, NAME = "gemini", "Gemini"
+
     def __init__(self, owner: int, *, journal: Journal | None = None, adapter=None, paper_factory=None,
                  clock=time.time):
         if not source_policy.owner_scope_allowed(owner):
@@ -174,6 +188,23 @@ class Terminal:
         from signal_desk.desk import SignalDesk
         return SignalDesk(self.owner, journal=self.journal).auto_exec()
 
+    # ------------------------------------------------------------------ площадка
+    def symbols(self) -> tuple:
+        return universe.SYMBOLS
+
+    def is_live(self, sym: str) -> bool:
+        return sym in universe.LIVE_SYMBOLS
+
+    def base(self, sym: str) -> str:
+        return universe.base(sym)
+
+    def demo_coins(self, st: dict) -> list:
+        return st["coins"]
+
+    def can_execute(self) -> str | None:
+        """Причина, по которой исполнение невозможно (None — можно)."""
+        return None if self.paper_factory is not None else "нет потока котировок — исполнение невозможно"
+
     # ------------------------------------------------------------------ обход
     def due(self, now_ms: int) -> list[str]:
         """Монеты, у которых не разобрана последняя закрытая свеча 1H (порядок — оборот, самые торгуемые первыми)."""
@@ -182,7 +213,7 @@ class Terminal:
             b1h -= engine.TF_MS["1h"]
         st = self.journal.coins()
         out = []
-        for s in universe.SYMBOLS:
+        for s in self.symbols():
             c = st.get(s)
             if c is None or c["bar_1h_ms"] < b1h or (c.get("lagging") and c.get("attempts", 0) < MAX_ATTEMPTS
                                                      and c["bar_1h_ms"] == b1h):
@@ -233,7 +264,8 @@ class Terminal:
             for r in a["strategies"] + a.get("baseline", []):
                 if r["fired"] and r.get("entry") is not None and r["status"] != "BLOCKED BY RISK":
                     new += self.journal.record_setup({**r, "symbol": sym, "tf": tf, "cost_side": cost_side,
-                                                      "bar_close_ms": a["last_close_ms"], "created_at_ms": now})
+                                                      "bar_close_ms": a["last_close_ms"], "created_at_ms": now,
+                                                      "venue": self.VENUE})
         outcomes = 0
         for s in self.journal.pending_setups(sym):
             if s["tf"] not in SCAN_TFS:
@@ -260,44 +292,50 @@ class Terminal:
                 if (r["strategy"], tf) in DEMO_RULES and r["direction"] == "long" and r["fired"] \
                         and r.get("entry") is not None:
                     demo.append(await self.execute_setup(sym, tf, r, a, liq, st))
-        body = {"symbol": sym, "base": universe.base(sym), "price": price,
+        body = {"symbol": sym, "base": self.base(sym), "venue": self.VENUE, "price": price,
                 "chg24h_pct": round(chg, 2) if chg is not None else None, "liq_usd": liq,
-                "thin": liq is None or liq < universe.MIN_LIQ_USD, "live": sym in universe.LIVE_SYMBOLS,
-                "demo_coin": universe.base(sym) in st["coins"], "spread_bps": snap.get("spread_bps"),
+                "thin": liq is None or liq < universe.MIN_LIQ_USD, "live": self.is_live(sym),
+                "demo_coin": self.base(sym) in self.demo_coins(st), "spread_bps": snap.get("spread_bps"),
                 "tfs": {tf: tf_summary(a) for tf, a in an.items()}, "demo": demo,
                 "errors": snap.get("errors") or {}, "lagging": lag, "attempts": attempts, "last_1h_close_ms": last1h}
         self.journal.put_coin(sym, b1h, body)
         return {"new_setups": new, "outcomes": outcomes, "demo": [d.get("status") for d in demo], "lagging": lag}
 
     # ------------------------------------------------------------------ демосделки
+    def gate(self, sym: str, tf: str, r: dict, a: dict, liq: float | None, st: dict) -> str | None:
+        """Общие правила демоторговли (docs/DEMO_FORWARD_PREREG.md) для любой площадки; None — можно исполнять."""
+        allowed = {"LONG SETUP"} | ({"BLOCKED BY COSTS"} if st["cost_filter"] == "analysis" else set())
+        if r["status"] not in allowed:
+            return (f"не окупает комиссию {self.NAME}" if r["status"] == "BLOCKED BY COSTS"
+                    else r.get("why") or r["status"])
+        if self.base(sym) not in self.demo_coins(st):
+            return "монета не в списке демоторговли"
+        if liq is None or liq < universe.MIN_LIQ_USD:
+            return f"тонкий рынок: оборот ${liq or 0:,.0f}/сутки < ${universe.MIN_LIQ_USD:,.0f}"
+        if self._now_ms() - a["last_close_ms"] > FRESH_MS[tf]:
+            return "свеча закрылась давно — сценарий не догоняется"
+        if not self.auto_exec()["enabled"]:
+            return "автоторговля выключена"
+        return self.can_execute()
+
+    def claim(self, sid: str, sym: str, tf: str, r: dict, a: dict, st: dict) -> bool:
+        return self.journal.demo_claim({"setup_id": sid, "symbol": sym, "tf": tf, "strategy": r["strategy"],
+                                        "version": r["version"], "bar_close_ms": a["last_close_ms"],
+                                        "deadline_ms": a["last_close_ms"] + strategies.MAX_HOLD * engine.TF_MS[tf],
+                                        "stop": float(r["stop"]), "take": float(r["take"]),
+                                        "entry_plan": float(r["entry"]), "cost_filter": st["cost_filter"],
+                                        "venue": self.VENUE})
+
     async def execute_setup(self, sym: str, tf: str, r: dict, a: dict, liq: float | None, st: dict) -> dict:
-        now = self._now_ms()
         sid = setup_id({**r, "symbol": sym, "tf": tf, "bar_close_ms": a["last_close_ms"]})
         base = {"setup_id": sid, "strategy": r["strategy"], "tf": tf}
-        allowed = {"LONG SETUP"} | ({"BLOCKED BY COSTS"} if st["cost_filter"] == "analysis" else set())
-        why = None
-        if r["status"] not in allowed:
-            why = ("не окупает комиссию Gemini" if r["status"] == "BLOCKED BY COSTS" else r.get("why") or r["status"])
-        elif universe.base(sym) not in st["coins"]:
-            why = "монета не в списке демоторговли"
-        elif liq is None or liq < universe.MIN_LIQ_USD:
-            why = f"тонкий рынок: оборот ${liq or 0:,.0f}/сутки < ${universe.MIN_LIQ_USD:,.0f}"
-        elif now - a["last_close_ms"] > FRESH_MS[tf]:
-            why = "свеча закрылась давно — сценарий не догоняется"
-        elif not self.auto_exec()["enabled"]:
-            why = "автоторговля выключена"
-        elif self.paper_factory is None:
-            why = "нет потока котировок — исполнение невозможно"
+        why = self.gate(sym, tf, r, a, liq, st)
         if why:
             return {**base, "status": "skipped", "text": why}
         if any(p["symbol"] == sym for p in self._open_positions()):
             return {**base, "status": "skipped", "text": "по монете уже есть открытая демопозиция"}
         entry, stop, take = float(r["entry"]), float(r["stop"]), float(r["take"])
-        if not self.journal.demo_claim({"setup_id": sid, "symbol": sym, "tf": tf, "strategy": r["strategy"],
-                                        "version": r["version"], "bar_close_ms": a["last_close_ms"],
-                                        "deadline_ms": a["last_close_ms"] + strategies.MAX_HOLD * engine.TF_MS[tf],
-                                        "stop": stop, "take": take, "entry_plan": entry,
-                                        "cost_filter": st["cost_filter"]}):
+        if not self.claim(sid, sym, tf, r, a, st):
             return {**base, "status": "duplicate", "text": "сценарий уже обработан"}
         cst = a.get("costs") or engine.costs(None)
         c_exit = float(cst["fee_side"]) + float(cst["slip_side"])
@@ -352,7 +390,7 @@ class Terminal:
         """Сверка демосделок с симулятором; позиции старше MAX_HOLD свечей закрываются по рынку."""
         from private_paper import PrivatePaper
         now, done, closed = self._now_ms(), 0, []
-        opened = self.journal.demo_trades("opened")
+        opened = self.journal.demo_trades("opened", venue=self.VENUE)
         if not opened:
             return {"checked": 0}
         ro = PrivatePaper(market=None)
@@ -364,7 +402,7 @@ class Terminal:
                     done += 1
         finally:
             ro.close()
-        late = [t for t in self.journal.demo_trades("opened") if t["deadline_ms"] <= now]
+        late = [t for t in self.journal.demo_trades("opened", venue=self.VENUE) if t["deadline_ms"] <= now]
         if late and self.paper_factory is not None:
             pp = self.paper_factory()
             try:

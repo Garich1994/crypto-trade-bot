@@ -111,7 +111,7 @@ def numbers_under_price_keys(obj, path="") -> list[str]:
 
 
 AUTOPILOT_JOBS = {"market_review", "trading_research", "paper_exits", "news_scan", "director_review",
-                  "global_markets", "onchain_review", "signal_desk", "market_scan"}
+                  "global_markets", "onchain_review", "signal_desk", "market_scan", "alpaca_scan"}
 CHART_STATUSES = {"LONG SETUP", "SHORT SETUP", "WAIT", "NO DATA", "BLOCKED BY RISK", "BLOCKED BY COSTS"}
 
 
@@ -183,6 +183,27 @@ def check_terminal(own: dict, other_uid: int) -> None:
     report("OK" if rows else "FAIL", "Терминал: график ZEC 4H", f"свечей {len(rows or [])}")
     st, e = http("POST", "/api/owner/terminal/settings", headers={**own, **W}, body={"max_open": 99})
     report("OK" if st == 400 else "FAIL", "Терминал: лимит выше Safety Engine не принимается", f"{st}")
+    check_alpaca_venue(own)
+
+
+def check_alpaca_venue(own: dict) -> None:
+    """Вторая площадка (Alpaca Paper): экраны отвечают; без ключей в .env — честное «не настроено», не ошибка."""
+    for g in ("/api/owner/terminal/overview?venue=alpaca", "/api/owner/terminal/agents?venue=alpaca",
+              "/api/owner/terminal/demo?venue=alpaca"):
+        st, b = http("GET", g, headers=own, timeout=120)
+        report("OK" if st == 200 and isinstance(b, dict) and b.get("ok") else "FAIL",
+               f"Терминал Alpaca: {g.split('/')[-1]}", f"{st}")
+    _, ov = http("GET", "/api/owner/terminal/overview?venue=alpaca", headers=own)
+    ov = ov if isinstance(ov, dict) else {}
+    al = (ov.get("venues") or {}).get("alpaca") or {}
+    report("OK" if ov.get("total") == 32 else "FAIL", "Терминал Alpaca: монет в списке", f"{ov.get('total')}")
+    report("OK" if al.get("configured") else "WARN", "Терминал Alpaca: исполнение на paper-счёте",
+           al.get("text") or "нет сведений")
+    st, c = http("GET", "/api/owner/terminal/chart?symbol=BTC&tf=4h&venue=alpaca", headers=own, timeout=180)
+    rows = (c or {}).get("rows") if isinstance(c, dict) else None
+    report("OK" if st == 200 and rows else "FAIL", "Терминал Alpaca: график BTC 4H", f"{st}; свечей {len(rows or [])}")
+    st, _ = http("GET", "/api/owner/terminal/overview?venue=binance", headers=own)
+    report("OK" if st == 400 else "FAIL", "Терминал: неизвестная площадка отклоняется", f"{st}")
 
 
 def check_corporation(non_owner_uids: list[int]) -> None:

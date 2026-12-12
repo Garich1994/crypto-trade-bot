@@ -5,7 +5,7 @@ import { $, el, icon, api, post, toast, HQ_URL, ApiError } from "./core.js";
 
 export const SECTIONS = [
   { id: "market", title: "Рынок", short: "Рынок", icon: "pulse", grp: "Терминал",
-    sub: "Монеты Gemini: график, тренд, уровни, паттерны и сценарий — коротко." },
+    sub: "Монеты Gemini и Alpaca Paper: график, тренд, уровни, паттерны и сценарий — коротко." },
   { id: "agents", title: "Агенты", short: "Агенты", icon: "users", grp: "Терминал",
     sub: "Что видит каждый агент по монете и какое решение принято." },
   { id: "demo", title: "Демосчёт", short: "Демо", icon: "wallet", grp: "Терминал",

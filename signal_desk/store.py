@@ -50,7 +50,19 @@ CREATE TABLE IF NOT EXISTS demo_trades (
   take REAL NOT NULL, entry_plan REAL NOT NULL, cost_filter TEXT NOT NULL, status TEXT NOT NULL, detail TEXT,
   created_at_ms INTEGER NOT NULL, closed_at_ms INTEGER);
 CREATE INDEX IF NOT EXISTS demo_trades_status ON demo_trades(status, symbol);
+CREATE TABLE IF NOT EXISTS alpaca_positions (
+  position_id TEXT PRIMARY KEY, symbol TEXT NOT NULL, strategy TEXT NOT NULL, version TEXT NOT NULL, tf TEXT,
+  setup_id TEXT, usd REAL NOT NULL, stop REAL NOT NULL, take REAL NOT NULL, deadline_ms INTEGER,
+  status TEXT NOT NULL, entry_coid TEXT NOT NULL UNIQUE, entry_order_id TEXT, qty REAL, entry_price REAL,
+  entry_fee REAL, exit_coid TEXT, exit_order_id TEXT, exit_qty REAL, exit_price REAL, exit_fee REAL,
+  exit_attempts INTEGER NOT NULL DEFAULT 0, exit_sent_ms INTEGER, opened_at_ms INTEGER NOT NULL, closed_at_ms INTEGER, reason TEXT,
+  exit_reason TEXT, detail TEXT, gross_usd REAL, net_usd REAL, fee_source TEXT);
+CREATE INDEX IF NOT EXISTS alpaca_positions_status ON alpaca_positions(status, symbol);
 """
+#: столбцы alpaca_positions, которые меняет исполнитель (защита от подстановки имени столбца)
+APOS_COLS = ("status", "entry_order_id", "qty", "entry_price", "entry_fee", "exit_coid", "exit_order_id", "exit_qty",
+             "exit_price", "exit_fee", "exit_attempts", "exit_sent_ms", "closed_at_ms", "exit_reason", "detail", "gross_usd", "net_usd",
+             "fee_source", "opened_at_ms")
 
 
 def default_path() -> Path:
@@ -74,6 +86,9 @@ class Journal:
             for c, typ in (("auto_at_ms", "INTEGER"), ("status", "TEXT")):           # миграция журнала 43833e7
                 if c not in cols:
                     self._con.execute(f"ALTER TABLE decisions ADD COLUMN {c} {typ}")
+            for t in ("setups", "demo_trades"):                                       # вторая площадка (Alpaca)
+                if "venue" not in {r[1] for r in self._con.execute(f"PRAGMA table_info({t})")}:
+                    self._con.execute(f"ALTER TABLE {t} ADD COLUMN venue TEXT NOT NULL DEFAULT 'gemini'")
             self._con.commit()
         return self._con
 
@@ -217,10 +232,10 @@ class Journal:
             con = self._db()
             cur = con.execute(
                 "INSERT OR IGNORE INTO setups (setup_id, strategy, version, symbol, tf, bar_close_ms, direction, status,"
-                " entry, stop, take, rr, rr_net, cost_side, created_at_ms) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                " entry, stop, take, rr, rr_net, cost_side, created_at_ms, venue) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (sid, s["strategy"], s["version"], s["symbol"], s["tf"], int(s["bar_close_ms"]), s["direction"],
                  s["status"], s["entry"], s["stop"], s["take"], s.get("rr"), s.get("rr_net"), float(s["cost_side"]),
-                 int(s["created_at_ms"])))
+                 int(s["created_at_ms"]), s.get("venue") or "gemini"))
             con.commit()
             return cur.rowcount == 1
 
@@ -291,10 +306,11 @@ class Journal:
             con = self._db()
             cur = con.execute(
                 "INSERT OR IGNORE INTO demo_trades (setup_id, symbol, tf, strategy, version, bar_close_ms, deadline_ms, "
-                "stop, take, entry_plan, cost_filter, status, created_at_ms) VALUES (?,?,?,?,?,?,?,?,?,?,?, 'claimed', ?)",
+                "stop, take, entry_plan, cost_filter, status, created_at_ms, venue) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?, 'claimed', ?, ?)",
                 (t["setup_id"], t["symbol"], t["tf"], t["strategy"], t["version"], int(t["bar_close_ms"]),
                  int(t["deadline_ms"]), float(t["stop"]), float(t["take"]), float(t["entry_plan"]), t["cost_filter"],
-                 int(time.time() * 1000)))
+                 int(time.time() * 1000), t.get("venue") or "gemini"))
             con.commit()
             return cur.rowcount == 1
 
@@ -307,11 +323,14 @@ class Journal:
                         (status, detail[:500], position_id, int(closed), int(time.time() * 1000), setup_id))
             con.commit()
 
-    def demo_trades(self, status: str | None = None, limit: int = 200) -> list[dict]:
-        q, a = "SELECT * FROM demo_trades", []
+    def demo_trades(self, status: str | None = None, limit: int = 200, venue: str | None = None) -> list[dict]:
+        q, a, w = "SELECT * FROM demo_trades", [], []
         if status:
-            q += " WHERE status=?"
-            a.append(status)
+            w.append("status=?"); a.append(status)                                   # noqa: E702
+        if venue:
+            w.append("venue=?"); a.append(venue)                                     # noqa: E702
+        if w:
+            q += " WHERE " + " AND ".join(w)
         q += " ORDER BY created_at_ms DESC LIMIT ?"
         a.append(int(limit))
         with self._lock:
@@ -322,8 +341,10 @@ class Journal:
             rows = self._db().execute("SELECT * FROM demo_trades WHERE position_id IS NOT NULL").fetchall()
         return {r["position_id"]: dict(r) for r in rows}
 
-    def setup_stats_tf(self) -> list[dict]:
-        """Live forward по стратегии, направлению и таймфрейму: точность сценариев (до и после издержек)."""
+    def setup_stats_tf(self, venue: str | None = None) -> list[dict]:
+        """Live forward по стратегии, направлению и таймфрейму: точность сценариев (до и после издержек).
+        venue — только сценарии одной площадки (у каждой свои цены и комиссия)."""
+        where, args = (" WHERE venue=?", (venue,)) if venue else ("", ())
         with self._lock:
             rows = self._db().execute(
                 "SELECT strategy, version, direction, tf, COUNT(*) n, SUM(outcome='pending') pending, "
@@ -331,8 +352,48 @@ class Journal:
                 "SUM(outcome='stop') stops, SUM(CASE WHEN outcome IN ('target','stop','time') THEN r_gross END) r_gross,"
                 " SUM(CASE WHEN outcome IN ('target','stop','time') THEN r_net END) r_net, "
                 "SUM(CASE WHEN outcome IN ('target','stop','time') AND r_gross > 0 THEN 1 ELSE 0 END) wins "
-                "FROM setups GROUP BY strategy, version, direction, tf ORDER BY strategy, direction, tf").fetchall()
+                "FROM setups" + where + " GROUP BY strategy, version, direction, tf ORDER BY strategy, direction, tf",
+                args).fetchall()
         return [{k: (round(r[k], 3) if isinstance(r[k], float) else r[k]) for k in r.keys()} for r in rows]
+
+    # ------------------------------------------------------------------ Alpaca Paper: позиции демосчёта
+    def apos_insert(self, d: dict) -> bool:
+        """Намерение записывается ДО отправки заявки; повтор с тем же position_id не создаёт второй записи."""
+        cols = ("position_id", "symbol", "strategy", "version", "tf", "setup_id", "usd", "stop", "take", "deadline_ms",
+                "status", "entry_coid", "opened_at_ms", "reason")
+        with self._lock:
+            con = self._db()
+            cur = con.execute(f"INSERT OR IGNORE INTO alpaca_positions ({', '.join(cols)}) VALUES "
+                              f"({', '.join('?' * len(cols))})", tuple(d.get(c) for c in cols))
+            con.commit()
+            return cur.rowcount == 1
+
+    def apos_update(self, position_id: str, **kv) -> None:
+        bad = set(kv) - set(APOS_COLS)
+        if bad:
+            raise ValueError(f"неизвестные поля: {sorted(bad)}")
+        if not kv:
+            return
+        with self._lock:
+            con = self._db()
+            con.execute(f"UPDATE alpaca_positions SET {', '.join(k + '=?' for k in kv)} WHERE position_id=?",
+                        (*kv.values(), position_id))
+            con.commit()
+
+    def apos_get(self, position_id: str) -> dict | None:
+        with self._lock:
+            r = self._db().execute("SELECT * FROM alpaca_positions WHERE position_id=?", (position_id,)).fetchone()
+        return dict(r) if r else None
+
+    def apos_list(self, statuses=None, limit: int = 500) -> list[dict]:
+        q, a = "SELECT * FROM alpaca_positions", []
+        if statuses:
+            q += f" WHERE status IN ({', '.join('?' * len(statuses))})"
+            a.extend(statuses)
+        q += " ORDER BY opened_at_ms DESC LIMIT ?"
+        a.append(int(limit))
+        with self._lock:
+            return [dict(r) for r in self._db().execute(q, a).fetchall()]
 
     # ------------------------------------------------------------------ исторические прогоны
     def save_replay(self, run_id: str, params: dict, summary: dict, trades: list) -> None:
