@@ -331,7 +331,10 @@ function fxKpis(d) {
 
 function fxPositions(d) {
   return el("section", { class: "card" }, el("h3", {}, "Открытые позиции"), table([
-    ...fxPairCols,
+    ["Пара", fxPairCols[0][1]], ["Направление", fxPairCols[1][1]],
+    ["Чистый PnL, $", (p) => fxPnl(p.unrealized_net_usd), 1],
+    ["ROI, %", (p) => fxRoi(p.roi_pct), 1],
+    ["Плечо", fxPairCols[2][1], 1],
     ["Открыта", (p) => fxDate(p.filled_at_ms || p.created_at_ms)],
     ["Цена входа", (p) => fxP(p.entry_price), 1],
     ["Текущая цена", (p) => fxP(p.mark), 1],
@@ -339,8 +342,6 @@ function fxPositions(d) {
     ["Размер с плечом, $", (p) => usd(p.notional_usd), 1],
     ["Цена ликвидации", (p) => fxP(p.liq_price), 1],
     ["Комиссия входа, $", (p) => usd(p.entry_fee_usd), 1],
-    ["Чистый PnL, $", (p) => fxPnl(p.unrealized_net_usd), 1],
-    ["ROI, %", (p) => fxRoi(p.roi_pct), 1],
     ["", (p) => fxCloseBtn(p)],
   ], d.open || [], "Открытых позиций нет"));
 }
@@ -360,16 +361,18 @@ function fxPending(d) {
 function fxHistory(d) {
   const at = (p) => (p.closed_at_ms == null ? 0 : p.closed_at_ms);
   const list = (d.closed || []).slice().sort((a, b) => at(b) - at(a)).slice(0, 50);
-  return el("section", { class: "card" }, el("h3", {}, "История (последние 50)"), table([
-    ...fxPairCols,
-    ["Вход", (p) => fxP(p.entry_price), 1],
-    ["Выход", (p) => fxP(p.exit_price), 1],
-    ["Причина", (p) => FX_REASON[p.exit_reason] || p.exit_reason || "—"],
-    ["До комиссий, $", (p) => fxPnl(p.gross_pnl_usd), 1],
+  return el("section", { class: "card" }, el("h3", {}, "История (последние 50)"),
+    el("small", { class: "muted" }, "Комиссии — входа и выхода; чистый PnL — после обеих комиссий."), table([
+    ["Пара", fxPairCols[0][1]], ["Направление", fxPairCols[1][1]],
+    ["Чистый PnL, $", (p) => fxPnl(p.net_pnl_usd), 1],
+    ["Комиссии всего, $", (p) => usd(fxSum(p.entry_fee_usd, p.exit_fee_usd)), 1],
     ["Комиссия входа, $", (p) => usd(p.entry_fee_usd), 1],
     ["Комиссия выхода, $", (p) => usd(p.exit_fee_usd), 1],
-    ["Комиссии всего, $", (p) => usd(fxSum(p.entry_fee_usd, p.exit_fee_usd)), 1],
-    ["Чистый PnL после обеих комиссий, $", (p) => fxPnl(p.net_pnl_usd), 1],
+    ["До комиссий, $", (p) => fxPnl(p.gross_pnl_usd), 1],
+    ["Причина", (p) => FX_REASON[p.exit_reason] || p.exit_reason || "—"],
+    ["Вход", (p) => fxP(p.entry_price), 1],
+    ["Выход", (p) => fxP(p.exit_price), 1],
+    ["Плечо", fxPairCols[2][1], 1],
     ["Закрыта", (p) => fxDate(p.closed_at_ms)],
   ], list, "Закрытых сделок пока нет"));
 }
