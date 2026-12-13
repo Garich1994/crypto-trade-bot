@@ -54,7 +54,9 @@ def load_cfg(path: Path) -> dict | None:
 
 
 def _latest_report(private: Path) -> dict | None:
-    files = sorted(f for f in glob.glob(str(private / "research" / "report-*.json")) if "scratch" not in f)
+    # по времени записи, а не по имени: «report-htf-…» и «report-xinst-…» иначе всегда «новее» обычного отчёта
+    files = sorted((f for f in glob.glob(str(private / "research" / "report-*.json")) if "scratch" not in Path(f).name),
+                   key=lambda f: (os.path.getmtime(f), f))
     return json.loads(Path(files[-1]).read_text(encoding="utf-8")) if files else None
 
 
@@ -73,12 +75,28 @@ def _forward(private: Path) -> list[dict]:
     return list({h: json.loads(b) for h, b in rows}.values())
 
 
-def export(private: Path, store: D.DeskStore, status: dict | None, *, connection: dict | None = None) -> Path:
+def export(private: Path, store: D.DeskStore, status: dict | None, *, connection: dict | None = None,
+           ledger_path: Path | None = None, lab_path: Path | None = None, shadow_path: Path | None = None,
+           status_age_s: int | None = None, alpaca_root: Path | None = None) -> Path:
+    """Сводка для сервера. Контуры раздельно: исследование (исторические тесты), внешняя демо-торговля MT5
+    (desk.trades — позиции и результаты по журналу исполнения), MT5 Shadow (shadow — виртуальные позиции по версиям
+    модели), Alpaca Paper и Alpaca Shadow (alpaca.paper / alpaca.shadow); активность агентов. Все личные базы и файлы —
+    только чтение, сети здесь нет (снимок paper-счёта обновляет `main export`); новые разделы при ошибке дают
+    «нет данных» и не мешают выгрузке остального."""
+    from brokers.alpaca import owner_results as ALP
+    from brokers.mt5 import owner_results as R
     cyc = dict(status or {})
     if cyc:
         cyc["status"] = cyc.get("stopped") or cyc.get("idle_reason") or "ok"
+    view = D.owner_view(store, status)
+    if ledger_path is not None:
+        view["trades"] = R.safe(R.desk_trades, ledger_path, store, status)
+    shadow = R.safe(R.shadow_view, shadow_path or Path(private) / "shadow.db")
+    alpaca = ALP.section(Path(alpaca_root) if alpaca_root is not None else Path(private).parent)
+    agents = R.safe(R.agents_activity, Path(private), store, status, shadow=shadow, status_age_s=status_age_s,
+                    lab_path=lab_path or Path(private) / "strategy_lab_mt5.db", alpaca_shadow=alpaca.get("shadow"))
     s = summary.build(_latest_report(private), cyc or None, _forward(private), connection,
-                      desk=D.owner_view(store, status))
+                      desk=view, shadow=shadow, agents_activity=agents, alpaca=alpaca)
     s["exported_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     out = private / "research_summary.json"
     tmp = out.with_suffix(".tmp")
@@ -123,14 +141,16 @@ def export_offline(private: Path, paths: dict) -> Path:
     if paths["status"].exists():
         status = json.loads(paths["status"].read_text(encoding="utf-8"))
     conn = {"status": "unknown", "detail": "торговый цикл не запущен или давно не обновлял статус"}
+    age = None
     if status:
-        age = time.time() - paths["status"].stat().st_mtime
+        age = round(time.time() - paths["status"].stat().st_mtime)
         if age <= 600 and (status.get("account") or {}).get("mode") == "demo":
-            conn = {"status": "connected", "server": (status.get("account") or {}).get("server")}
-        conn["status_age_s"] = round(age)
+            conn = {"status": "connected"}                       # имя сервера и номер счёта не выгружаются
+        conn["status_age_s"] = age
     store = D.DeskStore(paths["desk"])
     try:
-        return export(private, store, status, connection=conn)
+        return export(private, store, status, connection=conn, ledger_path=paths.get("ledger"),
+                      lab_path=paths.get("lab"), status_age_s=age)
     finally:
         store.close()
 
@@ -150,6 +170,9 @@ def main(argv=None) -> int:
         if st is not None and hasattr(st, "reconfigure"):
             st.reconfigure(encoding="utf-8", errors="replace")
     if a.cmd == "export":
+        from brokers.alpaca import owner_results as ALP
+        snap = ALP.refresh_from_private(PRIVATE)              # paper-счёт Alpaca: только чтение; нет ключей — «нет данных»
+        print(f"[i] Alpaca Paper: {snap.get('status')}")
         out = export_offline(PRIVATE / "mt5", paths(os.environ))
         print(f"[ok] сводка: {out}")
         if a.push:

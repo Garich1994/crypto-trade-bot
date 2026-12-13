@@ -48,7 +48,8 @@ export function contourState(c, ctx = {}) {
     // последний записанный режим сам по себе не значит, что отдел работает
     else if (live && d.mode && d.mode !== "not_running") work = mk("working");
     else work = vac("цикл не запущен", d.mode ? `торговый цикл на ПК сейчас не работает; последний шаг — режим ${d.mode}` : "торговый цикл на ПК не запускался");
-    const exec = d.execution_setting === "on" ? mk("exec_on") : vac("исполнение не разрешено");
+    // владелец включает эксперимент командой activate-experimental — значение настройки «experimental_on»
+    const exec = ["on", "experimental_on"].includes(d.execution_setting) ? mk("exec_on") : vac("исполнение не разрешено");
     return { conn, work, exec };
   }
   // прочие внешние (Alpaca Paper): журнал контура на сервере

@@ -26,6 +26,12 @@ from brokers.alpaca.paper import _money  # noqa: E402
 from brokers.alpaca.data import PAPER_BASE  # noqa: E402
 
 
+def default_env_file() -> Path:
+    """alpaca.env; Проводник Windows по умолчанию прячет расширение, поэтому принимается и alpaca.env.txt."""
+    base = Path.home() / "cp-private"
+    return base / "alpaca.env" if (base / "alpaca.env").exists() or not (base / "alpaca.env.txt").exists()         else base / "alpaca.env.txt"
+
+
 def read_env_file(path: Path) -> dict:
     env = {}
     if path.exists():
@@ -37,8 +43,11 @@ def read_env_file(path: Path) -> dict:
 
 
 def main() -> int:
+    for st in (sys.stdout, sys.stderr):                  # консоль Windows может быть не UTF-8
+        if hasattr(st, "reconfigure"):
+            st.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser()
-    ap.add_argument("--env-file", default=str(Path.home() / "cp-private" / "alpaca.env"))
+    ap.add_argument("--env-file", default=str(default_env_file()))
     ap.add_argument("--out", default=str(Path.home() / "cp-private" / "alpaca"))
     a = ap.parse_args()
     import os
