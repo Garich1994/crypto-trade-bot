@@ -36,7 +36,7 @@ class FuturesApi(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(env.stop)
         for p in (mock.patch.object(FA, "Journal", lambda: Journal(path)),
                   mock.patch.object(FA, "_owner", lambda request, perm="corp.read": 1),
-                  mock.patch.object(FA, "_quotes_sync", lambda syms: dict(QUOTES))):
+                  mock.patch.object(FA, "_quotes_sync", lambda syms, owner=None: dict(QUOTES))):
             p.start()
             self.addCleanup(p.stop)
         app = web.Application(middlewares=[_errors])
@@ -87,6 +87,56 @@ class FuturesApi(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(r.status, 400)
         r = await self.client.post("/api/owner/terminal/futures/settings", json={"profile": "binance"})
         self.assertEqual(r.status, 400)
+
+
+class QuoteOwnerScope(unittest.TestCase):
+    """Котировки фьючерсов — источник «только для владельца»: запрос обязан идти внутри owner_scope."""
+
+    def _fake_crypto(self, seen):
+        from market_data import source_policy
+
+        class FakeCrypto:
+            def orderbooks(self_inner, symbols):
+                seen.append(source_policy.in_owner_scope())
+                return {s: {"bid": 1.0, "ask": 1.1} for s in symbols}
+        return FakeCrypto
+
+    def test_quotes_fetched_inside_owner_scope(self):
+        from brokers.alpaca import crypto as C
+        seen = []
+        with mock.patch.object(C, "CryptoData", self._fake_crypto(seen)), \
+             mock.patch("core.roles.owner_ids", return_value={424242}):
+            out = FA._quotes_sync(["BTC/USD"], 424242)
+        self.assertEqual(seen, [True])
+        self.assertEqual(out, {"BTC/USD": {"bid": 1.0, "ask": 1.1}})
+
+    def test_background_loop_uses_configured_owner(self):
+        from brokers.alpaca import crypto as C
+        seen = []
+        with mock.patch.object(C, "CryptoData", self._fake_crypto(seen)), \
+             mock.patch("core.roles.owner_ids", return_value={424242}):
+            out = FA._quotes_sync(["ETH/USD"])
+        self.assertEqual(seen, [True])
+        self.assertIn("ETH/USD", out)
+
+    def test_no_owner_configured_means_no_quotes(self):
+        from brokers.alpaca import crypto as C
+        seen = []
+        with mock.patch.object(C, "CryptoData", self._fake_crypto(seen)), \
+             mock.patch("core.roles.owner_ids", return_value=set()):
+            out = FA._quotes_sync(["BTC/USD"])
+        self.assertEqual(out, {})
+        self.assertEqual(seen, [])
+
+    def test_policy_denial_returns_empty_not_error(self):
+        from brokers.alpaca import crypto as C
+
+        class Denied:
+            def orderbooks(self_inner, symbols):
+                raise PermissionError("PolicyDenied alpaca_crypto")
+        with mock.patch.object(C, "CryptoData", Denied), \
+             mock.patch("core.roles.owner_ids", return_value={424242}):
+            self.assertEqual(FA._quotes_sync(["BTC/USD"], 424242), {})
 
 
 if __name__ == "__main__":

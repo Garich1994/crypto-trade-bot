@@ -19,11 +19,24 @@ from signal_desk.api import NO_STORE, _owner
 from signal_desk.store import Journal
 
 
-def _quotes_sync(symbols) -> dict:
-    """Котировки Alpaca (только чтение). Ошибка сети — пустой словарь: оценки нет, новых позиций нет."""
+def _system_owner() -> int | None:
+    """Владелец для фоновых запросов (без HTTP-сессии). Берётся из OWNER_TELEGRAM_IDS, а не из запроса."""
+    from core import roles
+    ids = sorted(roles.owner_ids())
+    return ids[0] if ids else None
+
+
+def _quotes_sync(symbols, owner: int | None = None) -> dict:
+    """Котировки Alpaca (только чтение). Источник «только для владельца»: запрос идёт внутри owner_scope.
+    Ошибка или отказ политики — пустой словарь: оценки нет, новых позиций нет (это честное состояние)."""
     from brokers.alpaca.crypto import CryptoData
+    from market_data import source_policy
+    uid = owner if owner is not None else _system_owner()
+    if uid is None:
+        return {}
     try:
-        books = CryptoData().orderbooks(list(symbols))
+        with source_policy.owner_scope(uid):
+            books = CryptoData().orderbooks(list(symbols))
     except Exception:                                    # noqa: BLE001 — без котировок счёт честно не оценивается
         return {}
     out = {}
@@ -47,8 +60,8 @@ def _profiles() -> list[dict]:
 
 
 async def api_futures(request: web.Request) -> web.Response:
-    _owner(request)
-    quotes = await asyncio.to_thread(_quotes_sync, F.SYMBOLS)
+    uid = _owner(request)
+    quotes = await asyncio.to_thread(_quotes_sync, F.SYMBOLS, uid)
 
     def work(sim: F.FuturesSim, j: Journal) -> dict:
         ticked = sim.tick(quotes)
@@ -82,7 +95,7 @@ def _fail(exc: Exception):
 async def api_futures_open(request: web.Request) -> web.Response:
     uid = _owner(request, "corp.manage")
     b = await _body(request)
-    quotes = await asyncio.to_thread(_quotes_sync, F.SYMBOLS)
+    quotes = await asyncio.to_thread(_quotes_sync, F.SYMBOLS, uid)
 
     def work(sim: F.FuturesSim, _j) -> dict:
         return sim.open(symbol=b.get("symbol"), side=b.get("side"), leverage=b.get("leverage"),
@@ -108,7 +121,7 @@ async def _position_action(request: web.Request, action: str) -> web.Response:
     pid = str(b.get("position_id") or "")
     if not pid.startswith("fut_"):
         raise ApiError(400, "нужен идентификатор позиции", "bad_request")
-    quotes = await asyncio.to_thread(_quotes_sync, F.SYMBOLS)
+    quotes = await asyncio.to_thread(_quotes_sync, F.SYMBOLS, uid)
 
     def work(sim: F.FuturesSim, _j) -> dict:
         if action == "close":
