@@ -433,7 +433,7 @@ AI-сотрудников, 3D-штаб. **Реальных денег, торг�
 `.github/workflows/uptime.yml` (включается переменной `UPTIME_ENABLED=true` после деплоя), `docs/MONITORING.md`.
 
 **Paper Trading:** настройки владельца **утверждены владельцем и внесены 2026-12-07** (см. «Production после Phase 02.2»):
-`OWNER_TELEGRAM_IDS=6503025330`, дневной убыток 100, позиция 1000, ≤ 3 позиции, возраст котировки 60 с; виртуальный
+`OWNER_TELEGRAM_IDS=<OWNER_TELEGRAM_ID>`, дневной убыток 100, позиция 1000, ≤ 3 позиции, возраст котировки 60 с; виртуальный
 баланс новых пользователей — 10 000 USDT (значение в коде, существующие балансы не менялись).
 
 Не проверено на проде (нет доступа): всё, что требует сервера — Docker/Compose на сервере, env-файл, база, место, контейнеры,
@@ -633,11 +633,11 @@ AI-сотрудников, 3D-штаб. **Реальных денег, торг�
 - Прод `pilot.soario.ai` обновлён до `2970841` (версия `2970841-20261207-045228`), деплой через `deploy.sh --commit` (проверка CI), перед ним проверенная копия БД (`predeploy-…`, sha256) + копия вне сервера.
 - Внешняя проверка `scripts/uptime_check.py`: `/healthz` 200, личные эндпоинты `/api/paper|journal|alerts/1` → 401, POST без входа → 401, CSP/HSTS есть, скан свежий.
 - На сервере: контейнеры healthy, 0 перезапусков после деплоя, polling бота `@tradepilot_crypto_bot` работает, `BROKER_MODE=paper`, ключей Binance и testnet нет.
-- **Настройки владельца (2026-12-07, после явного подтверждения):** в `/opt/cryptopilot/.env` добавлены `OWNER_TELEGRAM_IDS=6503025330`,
+- **Настройки владельца (2026-12-07, после явного подтверждения):** в `/opt/cryptopilot/.env` добавлены `OWNER_TELEGRAM_IDS=<OWNER_TELEGRAM_ID>`,
   `SAFETY_MAX_DAILY_LOSS_USDT=100`, `SAFETY_MAX_POSITION_USDT=1000`, `SAFETY_MAX_OPEN_POSITIONS=3`, `SAFETY_MAX_DATA_AGE_SEC=60`
   (ключи, токены, пароли не менялись; копия прежнего файла `.env.bak-20261207-140840`, копия БД `predeploy-20261207T140841Z.db`).
   Контейнер `bot` пересоздан из того же образа с той же версией `2970841-20261207-045228`, состояние healthy.
-  В контейнере: `limits_configured=True`, роль `6503025330` = owner, брокер `paper`, live выключен, killswitch выключен.
+  В контейнере: `limits_configured=True`, роль `<OWNER_TELEGRAM_ID>` = owner, брокер `paper`, live выключен, killswitch выключен.
   Данные пользователей до/после совпали побайтно по SHA-256 (paper_balance 3 польз./30 000, paper_positions, paper_orders,
   trades, alerts, broker_state). Функциональная проверка на **копии** базы в одноразовом контейнере: позиция 1500 USDT →
   `POSITION_SIZE`, три позиции по 200 USDT открыты, четвёртая → `MAX_OPEN_POSITIONS`, повтор одинакового билета → `DUPLICATE`;
