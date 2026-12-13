@@ -15,8 +15,33 @@ function coinChecks(all, chosen) {
 }
 const picked = (labels) => labels.map((l) => l.querySelector("input")).filter((i) => i.checked).map((i) => i.value);
 
+// Виртуальные фьючерсы: профиль комиссий и таймаут лимитных заявок по умолчанию (те же настройки сервера, что в форме демо).
+function futuresSettings(f) {
+  if (!f || !f.settings) return el("section", { class: "card" }, el("h3", {}, "Виртуальные фьючерсы: по умолчанию"),
+    el("div", { class: "m-na" }, "настройки недоступны: раздел виртуальных фьючерсов не ответил"));
+  const s = f.settings;
+  const prof = el("select", {}, ...(f.profiles || []).map((p) => el("option", { value: p.key }, p.label)));
+  prof.value = s.profile;
+  const tmo = el("input", { type: "number", step: "1", min: "1", max: "1440", value: String(s.timeout_min) });
+  const save = el("button", { class: "primary" }, "Сохранить");
+  save.onclick = () => busy(save, async () => {
+    try {
+      await post("/api/owner/terminal/futures/settings", { profile: prof.value, timeout_min: Number(tmo.value) });
+      toast("Настройки виртуальных фьючерсов сохранены", "ok");
+      invalidate("/api/owner/terminal/"); rerender();
+    } catch (e) { toast(e.message, "bad"); }
+  });
+  return el("section", { class: "card form" }, el("h3", {}, "Виртуальные фьючерсы: по умолчанию"),
+    el("label", {}, "Комиссии (профиль)", prof),
+    el("label", {}, "Таймаут лимитной заявки, мин", tmo),
+    el("small", {}, "Профиль задаёт комиссии maker и taker для новых виртуальных позиций. Таймаут — сколько минут ждать исполнения лимитной заявки по умолчанию."),
+    el("div", {}, save));
+}
+
 export async function render(box, { force }) {
+  const fut = load("/api/owner/terminal/futures", 15000, force).catch(() => null);
   const d = (await load("/api/owner/terminal/settings", 15000, force)).settings;
+  const futCard = futuresSettings(await fut);
   const ap = d.approved;
   const vs = d.venues || {};
   const numIn = (label, val, max, min, hint) => {
@@ -63,6 +88,7 @@ export async function render(box, { force }) {
     el("section", { class: "card form" }, el("h3", {}, "Монеты демоторговли: Alpaca Paper"), el("div", { class: "checks" }, ...aChecks),
       el("small", {}, "Оборот площадки Alpaca невелик: правило «тонкий рынок» (оборот меньше $25 тыс. за сутки) оставляет для сделок в основном BTC, ETH, SOL, XRP.")),
     el("div", {}, save),
+    futCard,
     el("section", { class: "card" }, el("h3", {}, "Правила демоторговли (зафиксированы заранее)"),
       el("ul", {}, ...d.rules.map((r) => el("li", {}, `${r.title} · ${r.tf.toUpperCase()} · LONG`)),
         el("li", {}, "mtf15_pullback v1 · 15M · LONG (BTC, ETH, SOL — только Gemini)")),

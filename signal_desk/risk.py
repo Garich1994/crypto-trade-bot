@@ -28,7 +28,8 @@ RESERVE_TTL_MS = 10 * 60_000          # резерв без позиции ст�
 MARK_TTL_S = 180                      # оценка нереализованного результата чужого счёта должна быть не старше
 GEMINI_BOOKS = ("signals", "trend", "main", "experimental")
 ACTIVE_ALPACA = ("pending", "unknown", "open", "closing", "closing_unknown")
-ACCOUNTS = ("gemini", "alpaca")
+ACCOUNTS = ("gemini", "alpaca", "futures")
+ACTIVE_FUTURES = ("pending_limit", "open")     # виртуальные фьючерсы: лимитная заявка тоже занимает место
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS risk_reservations (
@@ -104,10 +105,27 @@ class RiskManager:
         return self.journal._db().execute(  # noqa: SLF001
             "SELECT 1 FROM alpaca_positions WHERE position_id=?", (position_id,)).fetchone() is not None
 
+    def _futures_rows(self) -> list[dict]:
+        try:
+            cur = self.journal._db().execute("SELECT * FROM futures_positions")  # noqa: SLF001
+        except sqlite3.OperationalError:          # таблица создаётся симулятором; до его запуска позиций нет
+            return []
+        return [dict(r) for r in cur.fetchall()]
+
+    def _futures_exists(self, position_id: str) -> bool:
+        try:
+            return self.journal._db().execute(  # noqa: SLF001
+                "SELECT 1 FROM futures_positions WHERE position_id=?", (position_id,)).fetchone() is not None
+        except sqlite3.OperationalError:
+            return False
+
+    def _position_exists(self, position_id: str) -> bool:
+        return self._alpaca_exists(position_id) or self._gemini_exists(position_id) or self._futures_exists(position_id)
+
     def _expire_stale(self, now_ms: int) -> None:
         db = self.journal._db()  # noqa: SLF001
         for r in db.execute("SELECT res_id, position_id, created_at_ms FROM risk_reservations WHERE status='reserved'").fetchall():
-            if r["position_id"] and (self._alpaca_exists(r["position_id"]) or self._gemini_exists(r["position_id"])):
+            if r["position_id"] and self._position_exists(r["position_id"]):
                 db.execute("UPDATE risk_reservations SET status='committed', closed_at_ms=? WHERE res_id=?",
                            (now_ms, r["res_id"]))
             elif now_ms - int(r["created_at_ms"]) > RESERVE_TTL_MS:
@@ -134,6 +152,13 @@ class RiskManager:
                               "source": f"gemini:{g['book']}", "position_id": g["position_id"]})
             elif g["status"] == "closed" and g["pnl_usd"] is not None and (g["closed_at"] or 0) * 1000 >= day:
                 realized += float(g["pnl_usd"])
+        for f in self._futures_rows():
+            # экспозиция фьючерсов — номинал позиции с плечом (лимиты владельца в $ считаются по номиналу)
+            if f["status"] in ACTIVE_FUTURES:
+                items.append({"account": "futures", "symbol": f["symbol"], "usd": float(f["notional_usd"] or 0),
+                              "source": f"futures:{f['status']}", "position_id": f["position_id"]})
+            elif f["status"] == "closed" and f["net_pnl_usd"] is not None and (f["closed_at_ms"] or 0) >= day:
+                realized += float(f["net_pnl_usd"])
         db = self.journal._db()  # noqa: SLF001
         for r in db.execute("SELECT * FROM risk_reservations WHERE status='reserved'").fetchall():
             items.append({"account": r["account"], "symbol": r["symbol"], "usd": float(r["usd"]),
@@ -143,14 +168,15 @@ class RiskManager:
 
     # ------------------------------------------------------------------ оценка чужого счёта
     def _other_unrealized(self, account: str, snap: dict, now_ms: int) -> float:
-        other = "gemini" if account == "alpaca" else "alpaca"
-        if not any(i["account"] == other for i in snap["items"]):
-            return 0.0
-        row = self.journal._db().execute(  # noqa: SLF001
-            "SELECT unrealized_usd, at_ms FROM risk_marks WHERE account=?", (other,)).fetchone()
-        if row is None or now_ms - int(row["at_ms"]) > MARK_TTL_S * 1000:
-            raise RiskBlocked(f"нет свежей оценки открытых демопозиций {other} — новые позиции не открываются")
-        return float(row["unrealized_usd"])
+        """Сумма оценок всех ДРУГИХ счетов, у которых есть открытые обязательства. Нет свежей оценки — отказ."""
+        total = 0.0
+        for other in sorted({i["account"] for i in snap["items"] if i["account"] != account}):
+            row = self.journal._db().execute(  # noqa: SLF001
+                "SELECT unrealized_usd, at_ms FROM risk_marks WHERE account=?", (other,)).fetchone()
+            if row is None or now_ms - int(row["at_ms"]) > MARK_TTL_S * 1000:
+                raise RiskBlocked(f"нет свежей оценки открытых демопозиций {other} — новые позиции не открываются")
+            total += float(row["unrealized_usd"])
+        return total
 
     def _write_mark(self, account: str, unrealized: float, now_ms: int) -> None:
         db = self.journal._db()  # noqa: SLF001
@@ -199,7 +225,7 @@ class RiskManager:
             return
         db = self.journal._db()  # noqa: SLF001
         with _LOCK, self.journal._lock:  # noqa: SLF001
-            exists = bool(position_id) and (self._alpaca_exists(position_id) or self._gemini_exists(position_id))
+            exists = bool(position_id) and self._position_exists(position_id)
             db.execute("UPDATE risk_reservations SET status=?, position_id=COALESCE(?, position_id), closed_at_ms=?, "
                        "detail=? WHERE res_id=? AND status='reserved'",
                        ("committed" if exists else "released", position_id, self._now_ms(), (detail or "")[:300], res_id))

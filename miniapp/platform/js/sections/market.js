@@ -16,7 +16,9 @@ const ST = { "LONG SETUP": ["up", "LONG"], "SHORT SETUP": ["down", "SHORT · т�
   "BLOCKED BY COSTS": ["muted", "не окупает комиссию"], "BLOCKED BY RISK": ["muted", "риск вне правил"],
   WAIT: ["muted", "ждать"], "NO DATA": ["muted", "нет данных"] };
 const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
-const px = (x) => (x == null ? "—" : num(x, Math.abs(x) >= 100 ? 2 : 6));
+// Цены: до 2 знаков у крупных, до 8 значащих у мелких (PEPE 3,65e-06 — полностью), запись без экспоненты.
+const px = (x) => (x == null || !Number.isFinite(Number(x)) ? "—"
+  : Number(x).toLocaleString("ru-RU", Math.abs(x) >= 100 ? { maximumFractionDigits: 2 } : { maximumSignificantDigits: 8 }));
 const chg = (x) => (x == null ? el("span", { class: "muted" }, "—")
   : el("span", { class: x >= 0 ? "up" : "down" }, (x > 0 ? "+" : "") + num(x, 2) + "%"));
 const stText = (s) => ST[s] || ["muted", s || "—"];
@@ -272,10 +274,12 @@ export async function render(box, { force }) {
   const list = el("div", { class: "list" });
   const fill = () => list.replaceChildren(...coins.filter((c) => !Q || c.base.includes(Q.toUpperCase())).map((c) => {
     const [cls, t] = stText((c.tfs["4h"] || {}).status);
+    // Название монеты переносится, а не обрезается: колонка имени — minmax(0, 1fr), без nowrap и без обрезки.
+    const wrap = "min-width:0;white-space:normal;overflow-wrap:anywhere";
     const b = el("button", { class: "coin" + (c.thin ? " thin" : ""), "aria-current": String(c.symbol === SYM),
-      title: c.thin ? "тонкий рынок: демосделок нет" : "" },
-      el("b", {}, c.base), el("span", { class: "px" }, px(c.price)),
-      el("small", { class: cls }, "4H: " + t + (c.thin ? " · тонкий рынок" : "")), el("small", { class: "px" }, chg(c.chg24h_pct)));
+      title: c.thin ? "тонкий рынок: демосделок нет" : "", style: `${wrap};grid-template-columns:minmax(0,1fr) auto` },
+      el("b", { style: wrap }, c.base), el("span", { class: "px" }, px(c.price)),
+      el("small", { class: cls, style: wrap }, "4H: " + t + (c.thin ? " · тонкий рынок" : "")), el("small", { class: "px" }, chg(c.chg24h_pct)));
     b.onclick = () => { SYMS[V] = c.symbol; history.replaceState(null, "", "#/market"); rerender(); };
     return b;
   }));

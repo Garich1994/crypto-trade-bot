@@ -134,6 +134,12 @@ def levels_at(t: pd.DataFrame, i: int, strategy: str, direction: str) -> tuple[f
         take = float(t["rr_mid"].iat[i])
     else:
         take = entry + 2 * risk if direction == "long" else entry - 2 * risk
+    # цель и стоп обязаны быть положительными и по нужную сторону от входа; иначе сценария нет
+    # (короткая позиция с широким стопом давала отрицательную цель, например TRUMP −0.569)
+    if stop <= 0 or not math.isfinite(take) or take <= 0:
+        return None
+    if (take <= entry) if direction == "long" else (take >= entry):
+        return None
     return entry, stop, take
 
 
@@ -195,7 +201,8 @@ def evaluate_last(t: pd.DataFrame, cost_side: float, strategies=SCENARIO_STRATEG
             if fired:
                 lv = levels_at(t, i, s, d)
                 if lv is None:
-                    row.update(status="BLOCKED BY RISK", why="уровни не построены (стоп по другую сторону входа)")
+                    row.update(status="BLOCKED BY RISK",
+                               why="уровни не построены: стоп или цель не с той стороны входа либо не положительны")
                 else:
                     e, st, tk = _px(lv[0]), _px(lv[1]), _px(lv[2])     # уровни округляются до того, что сохраняется
                     row.update(entry=e, stop=st, take=tk, **assess(e, st, tk, atr, d, cost_side))

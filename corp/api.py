@@ -617,6 +617,8 @@ def setup(app: web.Application, runtime=None) -> None:
     signal_desk_api.routes(app)
     from signal_desk import terminal_api                           # простой терминал владельца (демосчёт, монеты Gemini)
     terminal_api.routes(app)
+    from signal_desk import futures_api                            # виртуальные фьючерсы владельца (демо, без заявок)
+    futures_api.routes(app)
     app.router.add_get("/api/3d/finance", api_3d_finance)
     app.router.add_get("/owner/vendor/{name}", vendor_file)
     app.on_startup.append(_startup)

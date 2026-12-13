@@ -174,6 +174,47 @@ async def _metrics_loop() -> None:
         await asyncio.sleep(core_metrics.SAMPLE_INTERVAL_SEC)
 
 
+FUTURES_TICK_SEC = 15
+
+
+async def _futures_loop() -> None:
+    """Раз в 15 секунд проверяет стопы, цели, ликвидации и лимитные заявки виртуальных фьючерсов.
+    Без этого стоп срабатывал бы только при открытом экране. Котировки запрашиваются, только если есть
+    активные позиции или заявки. Сбой не роняет бота."""
+    from signal_desk import futures as _F
+    from signal_desk import futures_api as _fa
+    from signal_desk.store import Journal
+
+    def _active() -> bool:
+        j = Journal()
+        try:
+            return bool(j._db().execute(  # noqa: SLF001
+                "SELECT 1 FROM futures_positions WHERE status IN ('open','pending_limit') LIMIT 1").fetchone())
+        except Exception:                                   # noqa: BLE001 — таблицы ещё нет: активных нет
+            return False
+        finally:
+            j.close()
+
+    def _tick(quotes: dict) -> list:
+        j = Journal()
+        try:
+            return _F.FuturesSim(j).tick(quotes)["events"]
+        finally:
+            j.close()
+
+    await asyncio.sleep(20)
+    while True:
+        try:
+            if await asyncio.to_thread(_active):
+                quotes = await asyncio.to_thread(_fa._quotes_sync, _F.SYMBOLS)  # noqa: SLF001
+                if quotes:
+                    for e in await asyncio.to_thread(_tick, quotes):
+                        logging.info("Виртуальные фьючерсы: %s", e)
+        except Exception:
+            logging.exception("Ошибка проверки виртуальных фьючерсов")
+        await asyncio.sleep(FUTURES_TICK_SEC)
+
+
 async def _polling_beat(polling_task: "asyncio.Task") -> None:
     """Пульс «приём сообщений жив» — только пока задача polling не завершилась."""
     while not polling_task.done():
@@ -205,6 +246,7 @@ async def main() -> None:
     push_task = asyncio.create_task(_push_loop(bot))      # Автопуш наблюдений
     maint_task = asyncio.create_task(_maintenance_loop())  # Копии БД, ограничение журналов
     metrics_task = asyncio.create_task(_metrics_loop())    # Метрики для 7-дневного наблюдения
+    futures_task = asyncio.create_task(_futures_loop())    # Стопы и лимитки виртуальных фьючерсов
 
     miniapp_runner = None
     try:
@@ -224,6 +266,7 @@ async def main() -> None:
         push_task.cancel()
         maint_task.cancel()
         metrics_task.cancel()
+        futures_task.cancel()
         if miniapp_runner is not None:
             await miniapp_runner.cleanup()
         await bot.session.close()

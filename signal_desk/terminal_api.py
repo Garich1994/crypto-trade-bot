@@ -232,56 +232,163 @@ def _money(v) -> str:
     return f"${v:,.0f}" if v is not None else "—"
 
 
+#: агенты: по умолчанию — основные монеты и только активные решения (LONG и «не окупает комиссию»)
+AGENT_SCOPES = ("main", "all")
+AGENT_STATUSES = ("active", "all")
+MAIN_BASES = ("BTC", "ETH", "SOL", "XRP")
+ACTIVE_KINDS = ("long", "cost")
+KIND_ORDER = {"long": 0, "cost": 1, "watch": 2, "wait": 3}
+
+
+def _fin(x) -> float | None:
+    """Конечное число или None (нет значения, строка, NaN, бесконечность)."""
+    if isinstance(x, bool):
+        return None
+    try:
+        v = float(x)
+    except (TypeError, ValueError):
+        return None
+    return v if math.isfinite(v) else None
+
+
+def fmt_price(x) -> str:
+    """Цена обычной десятичной записью без экспоненты, до 8 значащих цифр: 4e-06 → 0.000004, 2400.5 → 2400.5."""
+    v = _fin(x)
+    if v is None:
+        return "—"
+    if v == 0:
+        return "0"
+    r = float(f"{v:.8g}")
+    exp = math.floor(math.log10(abs(r)))
+    if exp >= 7:                                            # крупные числа: без хвоста двоичной записи
+        step = 10 ** (exp - 7)
+        return str(int(round(r / step)) * step)
+    s = f"{r:.{7 - exp}f}"
+    return s.rstrip("0").rstrip(".") if "." in s else s
+
+
+def _main_symbols(venue: str) -> frozenset:
+    """Основные монеты площадки (BTC, ETH, SOL, XRP): пересечение с её списком монет."""
+    if venue == "alpaca":
+        return frozenset(s for s in AV.SYMBOLS if AV.base(s) in MAIN_BASES)
+    return frozenset(s for s in universe.SYMBOLS if universe.base(s) in MAIN_BASES)
+
+
+def _query_choice(request: web.Request, name: str, allowed: tuple, default: str) -> str:
+    v = str(request.query.get(name) or default).lower()
+    if v not in allowed:
+        raise ApiError(400, f"{name}: " + " или ".join(allowed), "bad_request")
+    return v
+
+
+def _select_cards(cards: list, syms: tuple, main: frozenset, scope: str, status: str) -> tuple:
+    """Карточки по фильтрам (монеты main/all, решения active/all) и число скрытых; порядок: LONG, комиссия, наблюдение, ждать."""
+    rank = {s: i for i, s in enumerate(syms)}
+    kept = [c for c in cards if (scope == "all" or c["symbol"] in main) and (status == "all" or c["kind"] in ACTIVE_KINDS)]
+    kept.sort(key=lambda c: (KIND_ORDER[c["kind"]], rank.get(c["symbol"], len(rank))))
+    return kept, len(cards) - len(kept)
+
+
+def _level_ok(price, entry: float, direction: str, role: str) -> bool:
+    """Стоп и цель: положительные и по нужную сторону от входа (LONG: стоп ниже, цель выше; SHORT — наоборот)."""
+    p = _fin(price)
+    if p is None or p <= 0:
+        return False
+    above = (role == "take") == (direction == "long")
+    return p > entry if above else p < entry
+
+
+def _quality(s: dict | None, ok: bool) -> str:
+    """R:R до издержек и после — из расчёта сценария; без корректных уровней или R:R — «—»."""
+    rr = _fin((s or {}).get("rr"))
+    rr_net = _fin((s or {}).get("rr_net"))
+    if not ok or rr is None:
+        return "—"
+    if rr_net is None:
+        return f"R:R {rr:.2f} до издержек"
+    return f"R:R {rr:.2f} до издержек, {rr_net:.2f} после"
+
+
 def agent_card(c: dict, sett: dict, auto: bool, venue: str = "Gemini") -> dict:
-    """Решение по монете в пять строк: что видит каждый агент и итог (правила и расчёты, не языковая модель)."""
+    """Карточка монеты: направление, вход, стоп, цель, качество и одна фраза-причина (правила и расчёты, без языковой модели).
+
+    Стоп или цель ≤ 0 либо не с той стороны от входа — показываются как «—», такой сценарий не активен.
+    """
     t4, t1d, t1h = (c["tfs"].get(k) or {} for k in ("4h", "1d", "1h"))
     pats = sorted({p for t in (t1h, t4, t1d) for p in t.get("patterns") or []})
-    chart = (f"4H: {t4.get('trend') or 'нет данных'}; 1D: {t1d.get('trend') or 'нет данных'}"
-             + (f"; паттерны: {', '.join(pats[:3])}" if pats else ""))
+    chart = (f"4H {t4.get('trend') or 'нет данных'}, 1D {t1d.get('trend') or 'нет данных'}"
+             + (f", {', '.join(pats[:2])}" if pats else ""))
     best = None
     for tf in ("4h", "1d", "1h"):
         s = (c["tfs"].get(tf) or {}).get("scenario")
         if s and (best is None or (s["status"] == "LONG SETUP" and best[1]["status"] != "LONG SETUP")):
             best = (tf, s)
-    if best:
-        tf, s = best
-        scen = (f"{s['title']} {tf.upper()} {s['direction'].upper()}: точка входа {s['entry']:.6g}, стоп {s['stop']:.6g}, "
-                f"цель {s['take']:.6g} (R:R {s['rr']}, после комиссии {s['rr_net']})")
-    else:
-        scen = "условия стратегий не выполнены на последних закрытых свечах"
-    cost = t4.get("costs_round_trip_pct")
+    tf, s = best or (None, None)
+    direction, entry, stop, take = "—", None, None, None
+    entry_ok = stop_ok = take_ok = True
+    if s:
+        direction = s["direction"].upper()
+        e = _fin(s.get("entry"))
+        entry_ok = e is not None and e > 0
+        if entry_ok:
+            stop_ok = _level_ok(s.get("stop"), e, s["direction"], "stop")
+            take_ok = _level_ok(s.get("take"), e, s["direction"], "take")
+            entry = fmt_price(e)
+            stop = fmt_price(s["stop"]) if stop_ok else None
+            take = fmt_price(s["take"]) if take_ok else None
+        else:
+            stop_ok = take_ok = False
+    ok = entry_ok and stop_ok and take_ok
+    entry_mode = "рынок" if entry is not None else "—"    # вход по рынку: исполнение на открытии следующей свечи
+    liq = _money(c.get("liq_usd"))
+    cost = _fin(t4.get("costs_round_trip_pct"))
     if c.get("thin"):
-        risk = f"тонкий рынок: оборот {_money(c.get('liq_usd'))}/сутки — сделки не открываются"
+        risk = f"тонкий рынок, оборот {liq}/сутки, сделок нет"
     else:
-        risk = (f"оборот {_money(c.get('liq_usd'))}/сутки"
-                + (f", спред {c['spread_bps'] / 100:.2f}%" if c.get("spread_bps") is not None else "")
-                + (f", комиссия и проскальзывание за круг {cost:.2f}%" if cost is not None else ""))
-    if best and best[1]["direction"] == "long" and best[1]["status"] in ("LONG SETUP", "BLOCKED BY COSTS"):
-        tf, s = best
+        risk = f"оборот {liq}/сутки" + (f", издержки {cost:.2f}% за круг" if cost is not None else "")
+    if s is None:
+        kind, final, reason = "wait", "ждать", "условия стратегий не выполнены на закрытых свечах"
+    elif not ok:
+        bad = "Вход" if not entry_ok else "Стоп" if not stop_ok else "Цель"
+        kind, final = "wait", "ждать"
+        reason = f"{bad} сценария не годится: ≤ 0 или не с той стороны от входа, сценарий не учитывается"
+    elif s["direction"] == "long" and s["status"] in ("LONG SETUP", "BLOCKED BY COSTS"):
         acted = [d for d in c.get("demo") or [] if d.get("tf") == tf]
         if acted and acted[0]["status"] == "opened":
-            final, kind = f"LONG — демопозиция открыта ({acted[0]['text']})", "long"
+            kind, final, reason = "long", "LONG — демопозиция открыта", "демопозиция открыта по правилу"
         elif s["status"] == "BLOCKED BY COSTS" and sett["cost_filter"] == "gemini":
-            final, kind = f"не окупает комиссию {venue} — не открываем", "cost"
+            kind, final = "cost", f"не окупает комиссию {venue}"
+            reason = "после издержек сделка не окупает комиссию, не открывается"
         elif acted:
-            final, kind = f"LONG по анализу, демосделка не открыта: {acted[0]['text']}", "long"
+            kind, final, reason = "long", "LONG по анализу", f"демосделка не открыта: {acted[0]['text']}"
         elif (s["strategy"], tf) not in scanner.DEMO_RULES:
-            final, kind = f"LONG по анализу {tf.upper()} — правило не участвует в демоторговле (только наблюдение)", "watch"
+            kind, final = "watch", f"LONG {tf.upper()} — наблюдение"
+            reason = "правила демоторговли для этого сценария нет"
         else:
-            final, kind = ("LONG — " + ("ждёт исполнения" if auto else "автоторговля выключена")), "long"
-    elif best and best[1]["direction"] == "short":
-        final, kind = "SHORT по анализу — на споте только наблюдение", "watch"
+            kind = "long"
+            final = "LONG — ждёт исполнения" if auto else "LONG — автоторговля выключена"
+            reason = "правило демоторговли, автоторговля включена" if auto else "правило демоторговли, автоторговля выключена"
+    elif s["direction"] == "short":
+        kind, final, reason = "watch", "SHORT — только наблюдение", "на споте короткая позиция не исполняется"
     else:
-        final, kind = "ждать", "wait"
+        kind, final = "wait", "ждать"
+        reason = "риск вне правил" if s["status"] == "BLOCKED BY RISK" else "условия стратегии не выполнены"
+    lines = [{"agent": "График", "text": chart},
+             {"agent": "Сценарий", "text": f"{s['title']} {tf.upper()} {direction}" if s else "нет сценария"},
+             {"agent": "Риск", "text": risk},
+             {"agent": "Новости", "text": "источник не подключён"},
+             {"agent": "Итог", "text": final}]
     return {"symbol": c["symbol"], "base": c["base"], "price": c.get("price"), "chg24h_pct": c.get("chg24h_pct"),
-            "kind": kind, "venue": c.get("venue") or "gemini", "lines": [{"agent": "График", "text": chart}, {"agent": "Сценарий", "text": scen},
-                                    {"agent": "Риск", "text": risk}, {"agent": "Новости", "text": "источник не подключён"},
-                                    {"agent": "Итог", "text": final}], "updated_at_ms": c.get("updated_at_ms")}
+            "kind": kind, "venue": c.get("venue") or "gemini", "tf": tf, "direction": direction, "entry_mode": entry_mode,
+            "entry": entry, "stop": stop, "take": take, "quality": _quality(s, ok), "reason": reason, "lines": lines,
+            "updated_at_ms": c.get("updated_at_ms")}
 
 
 async def api_agents(request: web.Request) -> web.Response:
     uid = _owner(request)
     venue = _venue(request.query.get("venue"))
+    scope = _query_choice(request, "scope", AGENT_SCOPES, "main")
+    status = _query_choice(request, "status", AGENT_STATUSES, "active")
     syms, name = (AV.SYMBOLS, AV.NAME) if venue == "alpaca" else (universe.SYMBOLS, "Gemini")
     j = Journal()
     try:
@@ -290,11 +397,9 @@ async def api_agents(request: web.Request) -> web.Response:
         auto = SignalDesk(uid, journal=j).auto_exec()["enabled"]
     finally:
         j.close()
-    order = {"long": 0, "cost": 1, "watch": 2, "wait": 3}
     cards = [agent_card(st[s], sett, auto, name) for s in syms if s in st]
-    rank = {s: i for i, s in enumerate(syms)}
-    cards.sort(key=lambda c: (order[c["kind"]], rank[c["symbol"]]))
-    return json_resp({"ok": True, "cards": cards, "news": NEWS_TEXT, "venue": venue,
+    shown, hidden = _select_cards(cards, syms, _main_symbols(venue), scope, status)
+    return json_resp({"ok": True, "cards": shown, "news": NEWS_TEXT, "venue": venue, "hidden_count": hidden,
                       "note": "Агенты — правила и расчёты (без языковой модели): анализ графика, сценарии стратегий, "
                               "риск и издержки. Решение о демосделке — по правилам docs/DEMO_FORWARD_PREREG.md."},
                      headers=NO_STORE)
@@ -569,7 +674,7 @@ async def api_open(request: web.Request) -> web.Response:
         rr = (take - avg) / (avg - stop) if avg > stop else 0.0
         check.update(fill=avg, rr=round(rr, 2))
         if rr < engine.min_rr():
-            raise PaperError("BLOCKED_BY_RISK", f"по цене исполнения {avg:.6g} R:R {rr:.2f} ниже {engine.min_rr():.1f}")
+            raise PaperError("BLOCKED_BY_RISK", f"по цене исполнения {fmt_price(avg)} R:R {rr:.2f} ниже {engine.min_rr():.1f}")
 
     pp = _paper(request)
     pp.limits = lim
@@ -655,7 +760,7 @@ def _alpaca_open_sync(uid: int, sym: str, usd: float, stop: float, take: float) 
         ask = float(book["ask"])
         rr = (take - ask) / (ask - stop) if ask > stop else 0.0
         if rr < engine.min_rr():
-            raise ApiError(409, f"не открыто: по текущей цене {ask:.6g} R:R {rr:.2f} ниже {engine.min_rr():.1f}",
+            raise ApiError(409, f"не открыто: по текущей цене {fmt_price(ask)} R:R {rr:.2f} ниже {engine.min_rr():.1f}",
                            "BLOCKED_BY_RISK")
         pid = "ap_man_" + hashlib.sha256(f"{uid}:{sym}:{time.time_ns()}".encode()).hexdigest()[:20]
         with source_policy.owner_scope(uid):

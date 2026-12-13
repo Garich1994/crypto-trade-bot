@@ -1,0 +1,156 @@
+"""HTTP-интерфейс виртуальных фьючерсов (демосчёт). Только владелец. Заявки брокеру не отправляются.
+
+GET  /api/owner/terminal/futures            — счёт, открытые позиции, лимитные заявки, история, статистика, настройки
+POST /api/owner/terminal/futures/open       — открыть позицию (рынок или лимит)
+POST /api/owner/terminal/futures/close      — закрыть открытую позицию по рынку (виртуально)
+POST /api/owner/terminal/futures/cancel     — отменить лимитную заявку до исполнения
+POST /api/owner/terminal/futures/settings   — профиль комиссий и таймаут лимитных заявок
+"""
+from __future__ import annotations
+
+import asyncio
+
+from aiohttp import web
+
+from miniapp.security import ApiError, audit, client_ip, json_resp
+from signal_desk import futures as F
+from signal_desk import risk as RK
+from signal_desk.api import NO_STORE, _owner
+from signal_desk.store import Journal
+
+
+def _quotes_sync(symbols) -> dict:
+    """Котировки Alpaca (только чтение). Ошибка сети — пустой словарь: оценки нет, новых позиций нет."""
+    from brokers.alpaca.crypto import CryptoData
+    try:
+        books = CryptoData().orderbooks(list(symbols))
+    except Exception:                                    # noqa: BLE001 — без котировок счёт честно не оценивается
+        return {}
+    out = {}
+    for sym, b in (books or {}).items():
+        if b and b.get("bid") is not None and b.get("ask") is not None:
+            out[sym] = {"bid": float(b["bid"]), "ask": float(b["ask"])}
+    return out
+
+
+def _with_sim(fn):
+    j = Journal()
+    try:
+        return fn(F.FuturesSim(j), j)
+    finally:
+        j.close()
+
+
+def _profiles() -> list[dict]:
+    return [{"key": p.key, "label": p.label, "maker_pct": round(p.maker * 100, 4), "taker_pct": round(p.taker * 100, 4)}
+            for p in F.fee_profiles().values()]
+
+
+async def api_futures(request: web.Request) -> web.Response:
+    _owner(request)
+    quotes = await asyncio.to_thread(_quotes_sync, F.SYMBOLS)
+
+    def work(sim: F.FuturesSim, j: Journal) -> dict:
+        ticked = sim.tick(quotes)
+        return {"view": sim.view(quotes), "stats": sim.stats(), "settings": sim.settings(),
+                "risk": RK.manager(j).status(), "events": ticked["events"]}
+
+    data = await asyncio.to_thread(_with_sim, work)
+    v = data["view"]
+    return json_resp({"ok": True, "quotes_ok": bool(quotes), **v, "stats": data["stats"],
+                      "settings": data["settings"], "events": data["events"], "risk": data["risk"],
+                      "profiles": _profiles(), "leverages": list(F.LEVERAGES), "symbols": list(F.SYMBOLS),
+                      "note": ("Виртуальные фьючерсы: заявки брокеру не отправляются. Стоп и цель проверяются "
+                               "при каждом обновлении котировок; между проверками движение цены не моделируется.")},
+                     headers=NO_STORE)
+
+
+async def _body(request: web.Request) -> dict:
+    try:
+        body = await request.json() if request.can_read_body else {}
+    except Exception:                                    # noqa: BLE001
+        raise ApiError(400, "нужен JSON", "bad_request") from None
+    return body or {}
+
+
+def _fail(exc: Exception):
+    if isinstance(exc, RK.RiskBlocked):
+        raise ApiError(409, f"не открыто: {exc}"[:300], "risk_blocked") from None
+    raise ApiError(400, str(exc)[:300], "bad_request") from None
+
+
+async def api_futures_open(request: web.Request) -> web.Response:
+    uid = _owner(request, "corp.manage")
+    b = await _body(request)
+    quotes = await asyncio.to_thread(_quotes_sync, F.SYMBOLS)
+
+    def work(sim: F.FuturesSim, _j) -> dict:
+        return sim.open(symbol=b.get("symbol"), side=b.get("side"), leverage=b.get("leverage"),
+                        size_mode=b.get("size_mode", "usd"), size=b.get("size"), stop=b.get("stop"),
+                        take=b.get("take"), entry_mode=b.get("entry_mode", "market"),
+                        limit_price=b.get("limit_price"), timeout_min=b.get("timeout_min"),
+                        profile=b.get("profile"), quotes=quotes)
+
+    try:
+        r = await asyncio.to_thread(_with_sim, work)
+    except (RK.RiskBlocked, F.FuturesError) as exc:
+        audit("owner.futures_open", actor_id=uid, channel="web", target=str(b.get("symbol"))[:20],
+              result="rejected", ip=client_ip(request))
+        _fail(exc)
+    audit("owner.futures_open", actor_id=uid, channel="web", target=str(b.get("symbol"))[:20],
+          result="opened", ip=client_ip(request))
+    return json_resp({"ok": True, **r}, headers=NO_STORE)
+
+
+async def _position_action(request: web.Request, action: str) -> web.Response:
+    uid = _owner(request, "corp.manage")
+    b = await _body(request)
+    pid = str(b.get("position_id") or "")
+    if not pid.startswith("fut_"):
+        raise ApiError(400, "нужен идентификатор позиции", "bad_request")
+    quotes = await asyncio.to_thread(_quotes_sync, F.SYMBOLS)
+
+    def work(sim: F.FuturesSim, _j) -> dict:
+        if action == "close":
+            return sim.close(pid, quotes)
+        return sim.cancel(pid)
+
+    try:
+        r = await asyncio.to_thread(_with_sim, work)
+    except F.FuturesError as exc:
+        _fail(exc)
+    audit(f"owner.futures_{action}", actor_id=uid, channel="web", target=pid[:24], result="done",
+          ip=client_ip(request))
+    return json_resp({"ok": True, **r}, headers=NO_STORE)
+
+
+async def api_futures_close(request: web.Request) -> web.Response:
+    return await _position_action(request, "close")
+
+
+async def api_futures_cancel(request: web.Request) -> web.Response:
+    return await _position_action(request, "cancel")
+
+
+async def api_futures_settings(request: web.Request) -> web.Response:
+    uid = _owner(request, "corp.manage")
+    b = await _body(request)
+
+    def work(sim: F.FuturesSim, _j) -> dict:
+        return sim.set_settings(profile=b.get("profile"), timeout_min=b.get("timeout_min"), by="owner")
+
+    try:
+        s = await asyncio.to_thread(_with_sim, work)
+    except F.FuturesError as exc:
+        _fail(exc)
+    audit("owner.futures_settings", actor_id=uid, channel="web", target="futures", result="saved",
+          ip=client_ip(request))
+    return json_resp({"ok": True, "settings": s}, headers=NO_STORE)
+
+
+def routes(app: web.Application) -> None:
+    app.router.add_get("/api/owner/terminal/futures", api_futures)
+    app.router.add_post("/api/owner/terminal/futures/open", api_futures_open)
+    app.router.add_post("/api/owner/terminal/futures/close", api_futures_close)
+    app.router.add_post("/api/owner/terminal/futures/cancel", api_futures_cancel)
+    app.router.add_post("/api/owner/terminal/futures/settings", api_futures_settings)

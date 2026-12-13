@@ -372,6 +372,21 @@ class TerminalHttp(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ov["total"], 71)
         self.assertFalse(ov["auto_exec"]["enabled"])                          # по умолчанию выключено
 
+    async def test_agents_filters_and_shape(self):
+        from tests.test_http import OWNER as HO, bearer
+        to = await self.base.login(HO)
+        ag = await (await self.client.get("/api/owner/terminal/agents", headers=bearer(to))).json()
+        self.assertEqual(set(ag), {"ok", "cards", "news", "venue", "hidden_count", "note"})       # форма ответа сохранена
+        self.assertEqual((ag["venue"], ag["hidden_count"], ag["cards"]), ("gemini", 0, []))     # пустой журнал
+        ag = await (await self.client.get("/api/owner/terminal/agents?scope=all&status=all", headers=bearer(to))).json()
+        self.assertEqual(ag["hidden_count"], 0)
+        for q in ("scope=some", "status=wait"):
+            r = await self.client.get(f"/api/owner/terminal/agents?{q}", headers=bearer(to))
+            self.assertEqual(r.status, 400, q)
+        r = await self.client.get("/api/owner/terminal/agents?venue=alpaca&scope=main", headers=bearer(to))
+        self.assertEqual(r.status, 200, await r.text())
+        self.assertEqual((await r.json())["venue"], "alpaca")
+
 
 if __name__ == "__main__":
     unittest.main()

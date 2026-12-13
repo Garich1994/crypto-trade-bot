@@ -1,7 +1,7 @@
 // Демосчёт выбранной площадки: позиции, сделки, результат до и после комиссий, точность сценариев.
 // Gemini — виртуальный счёт контура `signals` (цены и стакан Gemini, комиссия Gemini, проскальзывание, реальных заявок
 // нет). Alpaca — paper-счёт Alpaca: заявки настоящие, деньги демонстрационные, комиссия по тарифу Alpaca.
-import { el, num, usd, ts, load, post, toast, invalidate, busy, table, empty } from "../core.js";
+import { el, num, usd, ts, api, load, post, toast, invalidate, busy, table, empty, row, rows } from "../core.js";
 import { venue, vq, venueBar } from "../venue.js";
 
 const px = (x) => (x == null ? "—" : num(x, Math.abs(x) >= 100 ? 2 : 6));
@@ -86,6 +86,354 @@ function trendCard(tr, V) {
     el("h4", {}, "Решения по неделям"), dec);
 }
 
+// ------------------------------------------------------------------ виртуальные фьючерсы (демо, только владелец)
+// Внутренний симулятор сервера: позиции и заявки живут только в журнале, брокеру ничего не отправляется. Проверки формы
+// повторяют правила сервера (signal_desk/futures.py) заранее; окончательно заявку проверяет сервер при отправке.
+const FX_REFRESH_MS = 20000;
+const FX_MMR = 0.005;                                    // поддерживающая маржа модели (как на сервере)
+const FX_SIDE = { long: "LONG", short: "SHORT" };
+const FX_REASON = { stop: "стоп", take: "цель", liquidation: "ликвидация", "вручную": "вручную" };
+const FX_PRESET = { usd: [10, 100], pct: [1, 5, 10] };
+const FX = { seq: 0, timer: 0, draft: null, ui: null, data: null, root: null, status: null, note: null, top: null, formBox: null, bottom: null };
+
+const fxNum = (v) => {                                   // поле ввода → число; пусто или не число → null («нет данных»)
+  const s = String(v == null ? "" : v).trim().replace(",", ".");
+  const x = s === "" ? NaN : Number(s);
+  return Number.isFinite(x) ? x : null;
+};
+const fxLiq = (side, entry, lev) => (side === "long" ? entry * (1 - 1 / lev + FX_MMR) : entry * (1 + 1 / lev - FX_MMR));
+const fxP = (x) => (x == null ? "—" : "$" + px(x));
+const fxN = (x) => (x == null ? "—" : String(x));
+const fxSigned = (x) => (x > 0 ? "+" : "") + usd(x);
+const fxSum = (...xs) => (xs.some((x) => x == null) ? null : xs.reduce((a, b) => a + b, 0));
+const fxDate = (ms) => {
+  const d = ms == null ? null : new Date(Number(ms));
+  return d && Number.isFinite(d.getTime()) ? d.toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "—";
+};
+const fxTone = (x, text) => el("span", { class: x > 0 ? "up" : x < 0 ? "down" : "" }, text);
+const fxPnl = (x) => (x == null ? el("span", { class: "muted" }, "—") : fxTone(x, fxSigned(x)));
+const fxRoi = (x) => (x == null ? el("span", { class: "muted" }, "—") : fxTone(x, (x > 0 ? "+" : "") + num(x, 2) + "%"));
+const fxSideChip = (side) => el("span", { class: "chip " + (side === "long" ? "ok" : "bad") }, FX_SIDE[side] || String(side));
+const fxPairCols = [["Пара", (p) => el("b", {}, p.symbol)], ["Направление", (p) => fxSideChip(p.side)], ["Плечо", (p) => p.leverage + "x", 1]];
+
+/** Текст ошибки для владельца: общий смысл по коду HTTP и, если сервер прислал причину, сама причина. */
+function fxErr(e) {
+  const base = e.status === 409 ? "не открыто: проверьте параметры и лимиты" : e.status === 400 ? "проверьте параметры" : "";
+  const reason = String(e.message || "").replace(/^не открыто:\s*/, "");
+  const extra = reason && !/^ошибка \d+$/.test(reason) ? reason : "";
+  return [base, extra].filter(Boolean).join(": ") || "действие не выполнено";
+}
+
+/** Сегментный переключатель: набор кнопок с aria-pressed; set() переставляет выбор без перерисовки. */
+function fxSeg(items, current, onpick) {
+  const btns = items.map(([v, text]) => el("button", { "aria-pressed": String(v === current) }, text));
+  btns.forEach((b, i) => { b.onclick = () => onpick(items[i][0]); });
+  return { wrap: el("div", { class: "seg" }, ...btns), set: (v) => btns.forEach((b, i) => b.setAttribute("aria-pressed", String(items[i][0] === v))) };
+}
+
+/** Проверка формы: те же правила, что на сервере; для рынка цена входа неизвестна, поэтому ликвидация и вход не считаются. */
+function fxCheck() {
+  const dr = FX.draft, a = (FX.data && FX.data.account) || {}, probs = [], L = dr.side === "long";
+  const lev = Number(dr.leverage), sz = fxNum(dr.size);
+  let margin = null, entry = null;
+  if (sz == null) probs.push(dr.sizeMode === "pct" ? "введите процент от депозита" : "введите сумму входа, $");
+  else if (dr.sizeMode === "pct") {
+    if (!(sz > 0 && sz <= 100)) probs.push("процент от депозита: от 0 до 100");
+    else if (a.equity_usd != null) margin = a.equity_usd * sz / 100;
+  } else margin = sz;
+  if (margin != null && margin < 1) probs.push("сумма маржи — не меньше $1");
+  if (margin != null && a.free_margin_usd != null && margin > a.free_margin_usd) probs.push("маржи не хватает: свободно " + usd(a.free_margin_usd));
+  if (FX.data && FX.data.quotes_ok === false) probs.push("котировки сейчас недоступны: открыть позицию нельзя");
+  if (dr.entryMode === "limit") {
+    entry = fxNum(dr.limit);
+    if (entry == null) probs.push("введите цену лимитной заявки, $");
+    else if (!(entry > 0)) probs.push("цена лимитной заявки должна быть положительной");
+    const t = fxNum(dr.timeout);
+    if (t == null || !Number.isInteger(t) || t < 1 || t > 1440) probs.push("таймаут заявки: целое число минут от 1 до 1440");
+  }
+  const liq = entry != null && entry > 0 ? fxLiq(dr.side, entry, lev) : null;
+  const notional = margin != null ? margin * lev : null;
+  const stop = fxNum(dr.stop), take = fxNum(dr.take);
+  if (stop == null) probs.push("введите стоп-цену, $");
+  else if (!(stop > 0)) probs.push("стоп: цена должна быть положительной");
+  if (take == null) probs.push("введите цель, $");
+  else if (!(take > 0)) probs.push("цель: цена должна быть положительной");
+  if (stop != null && take != null && stop > 0 && take > 0) {
+    if (entry != null && entry > 0) {
+      if (L ? !(stop < entry) : !(entry < stop)) probs.push(L ? "LONG: стоп должен быть ниже входа" : "SHORT: стоп должен быть выше входа");
+      if (L ? !(entry < take) : !(take < entry)) probs.push(L ? "LONG: цель должна быть выше входа" : "SHORT: цель должна быть ниже входа");
+    } else if (L ? !(stop < take) : !(take < stop)) probs.push(L ? "LONG: стоп должен быть ниже цели" : "SHORT: стоп должен быть выше цели");
+  }
+  if (liq != null && stop != null && (L ? !(stop > liq) : !(stop < liq)))
+    probs.push(`стоп должен быть ${L ? "выше" : "ниже"} цены ликвидации ${fxP(liq)}: уменьшите плечо или отодвиньте стоп`);
+  return { probs, entry, liq, margin, notional };
+}
+
+function fxPaintCheck() {
+  const u = FX.ui;
+  if (!u) return;
+  const dr = FX.draft, c = fxCheck(), est = dr.sizeMode === "pct" ? "≈ " : "";
+  u.pv.entry.textContent = dr.entryMode === "limit" ? fxP(c.entry) : "по рынку";
+  u.pv.liq.textContent = c.liq != null ? fxP(c.liq) : dr.entryMode === "limit" ? "—" : "станет известна после входа";
+  u.pv.margin.textContent = c.margin != null ? est + usd(c.margin) : "—";
+  u.pv.notional.textContent = c.notional != null ? est + usd(c.notional) : "—";
+  u.probs.replaceChildren(...(c.probs.length ? c.probs.map((t) => el("div", { class: "note warn" }, t))
+    : [el("small", { class: "muted" }, dr.entryMode === "market"
+      ? "Поля заполнены. Цена входа по рынку известна только при исполнении: сервер проверит стоп, цель и ликвидацию."
+      : "Поля заполнены. Сервер проверит заявку при отправке.")]));
+}
+
+function fxBuildForm(d) {
+  const dr = FX.draft, u = {};
+  const field = (cap, node) => el("div", {}, el("span", { class: "muted" }, cap), node);
+  const numInput = (val, onin, attrs) => {
+    const i = el("input", { type: "number", step: "any", min: "0", inputmode: "decimal", ...(attrs || {}) });
+    i.value = val;
+    i.oninput = () => { onin(i.value); fxPaintCheck(); };
+    return i;
+  };
+  u.sideSeg = fxSeg([["long", "LONG — ставка на рост"], ["short", "SHORT — ставка на падение"]], dr.side, (v) => {
+    dr.side = v; u.sideSeg.set(v); fxPaintCheck();
+  });
+  u.symbol = el("select", {}, ...(d.symbols || []).map((s) => el("option", { value: s }, s)));
+  u.symbol.value = dr.symbol;
+  u.symbol.onchange = () => { dr.symbol = u.symbol.value; fxPaintCheck(); };
+  u.lev = el("select", {}, ...(d.leverages || []).map((x) => el("option", { value: String(x) }, x + "x")));
+  u.lev.value = String(dr.leverage);
+  u.lev.onchange = () => { dr.leverage = Number(u.lev.value); fxPaintCheck(); };
+  u.sizeCap = el("span", {}, "");
+  u.sizeIn = numInput(dr.size, (v) => { dr.size = v; });
+  u.presets = el("div", { class: "btnrow" });
+  const fxSizeUi = () => {
+    u.sizeSeg.set(dr.sizeMode);
+    u.sizeCap.textContent = dr.sizeMode === "usd" ? "Сумма входа (маржа), $" : "Процент от депозита, %";
+    u.presets.replaceChildren(...FX_PRESET[dr.sizeMode].map((n) => el("button", { class: "sm", onclick: () => {
+      dr.size = String(n); u.sizeIn.value = dr.size; fxPaintCheck();
+    } }, dr.sizeMode === "usd" ? "$" + n : n + "%")));
+  };
+  u.sizeSeg = fxSeg([["usd", "Сумма в $"], ["pct", "% от депозита"]], dr.sizeMode, (v) => {
+    dr.sizeMode = v; dr.size = String(FX_PRESET[v][0]); u.sizeIn.value = dr.size; fxSizeUi(); fxPaintCheck();
+  });
+  u.entrySeg = fxSeg([["market", "Рынок"], ["limit", "Лимит"]], dr.entryMode, (v) => {
+    dr.entryMode = v; u.entrySeg.set(v); u.limitBox.hidden = v !== "limit"; fxPaintCheck();
+  });
+  u.limIn = numInput(dr.limit, (v) => { dr.limit = v; });
+  u.tmoIn = numInput(dr.timeout, (v) => { dr.timeout = v; }, { step: "1", min: "1", max: "1440" });
+  u.limitBox = el("div", {}, el("label", {}, "Цена лимита, $", u.limIn),
+    el("label", {}, "Таймаут заявки, мин (по умолчанию из настроек)", u.tmoIn),
+    el("small", {}, "Лимит исполняется только тогда, когда цена дошла до этого уровня; иначе заявка отменяется по таймауту."));
+  u.limitBox.hidden = dr.entryMode !== "limit";
+  u.stopIn = numInput(dr.stop, (v) => { dr.stop = v; });
+  u.takeIn = numInput(dr.take, (v) => { dr.take = v; });
+  u.pv = { entry: el("span", {}, "—"), liq: el("span", {}, "—"), margin: el("span", {}, "—"), notional: el("span", {}, "—") };
+  u.probs = el("div", {});
+  u.profile = el("select", {}, ...(d.profiles || []).map((p) => el("option", { value: p.key }, p.label)));
+  u.profile.value = dr.profile;
+  u.profile.onchange = () => fxSaveProfile(u.profile);
+  u.submit = el("button", { class: "primary", onclick: () => fxOpen(u.submit) }, "Открыть");
+  FX.ui = u;
+  fxSizeUi();
+  FX.formBox.replaceChildren(
+    el("h3", {}, "Открыть позицию"),
+    field("Направление", u.sideSeg.wrap),
+    el("label", {}, "Монета", u.symbol),
+    el("label", {}, "Плечо", u.lev),
+    el("small", {}, "Плечо увеличивает и прибыль, и убыток: чем выше плечо, тем ближе цена ликвидации."),
+    field("Размер входа", u.sizeSeg.wrap),
+    u.presets,
+    el("label", {}, u.sizeCap, u.sizeIn),
+    el("small", {}, "Маржа — сумма, которую блокирует позиция. Размер с плечом = маржа × плечо. В режиме «% от депозита» маржа считается от equity по последнему обновлению."),
+    field("Вход", u.entrySeg.wrap),
+    u.limitBox,
+    el("label", {}, "Стоп-цена, $", u.stopIn),
+    el("label", {}, "Цель, $", u.takeIn),
+    el("small", {}, "LONG: стоп ниже входа, цель выше входа. SHORT: цель ниже входа, стоп выше входа. Стоп должен срабатывать раньше ликвидации: для LONG — стоп выше цены ликвидации, для SHORT — стоп ниже неё."),
+    field("Расчёт", rows(row("Вход", u.pv.entry), row("Цена ликвидации (модель)", u.pv.liq), row("Маржа", u.pv.margin),
+      row("Размер с плечом", u.pv.notional))),
+    u.probs,
+    el("label", {}, "Комиссии (профиль)", u.profile),
+    el("small", {}, "Выбор сохраняется сразу и применяется к новым виртуальным позициям."),
+    el("div", { class: "btnrow" }, u.submit),
+    el("small", { class: "muted" }, "Демо. Заявки брокеру не отправляются. Не финансовый совет."));
+  fxPaintCheck();
+}
+
+function fxSaveProfile(sel) {
+  const prev = FX.draft.profile;
+  return busy(sel, async () => {
+    try {
+      await post("/api/owner/terminal/futures/settings", { profile: sel.value });
+      FX.draft.profile = sel.value;
+      toast("Профиль комиссий сохранён", "ok");
+      await fxRefresh();
+    } catch (e) { sel.value = prev; toast(fxErr(e), "bad"); }
+  });
+}
+
+function fxOpen(btn) {
+  const dr = FX.draft, c = fxCheck();
+  if (c.probs.length) { toast("Заявка не отправлена: исправьте поля под формой", "bad"); return null; }
+  const body = { symbol: dr.symbol, side: dr.side, leverage: Number(dr.leverage), size_mode: dr.sizeMode, size: fxNum(dr.size),
+    stop: fxNum(dr.stop), take: fxNum(dr.take), entry_mode: dr.entryMode, profile: dr.profile };
+  if (dr.entryMode === "limit") { body.limit_price = fxNum(dr.limit); body.timeout_min = fxNum(dr.timeout); }
+  return busy(btn, async () => {
+    try {
+      const r = await post("/api/owner/terminal/futures/open", body);
+      const head = `${FX_SIDE[body.side]} ${body.symbol}`;
+      toast(r.status === "pending_limit"
+        ? `${head}: лимитная заявка создана, исполнится при цене ${fxP(r.entry_price)}; иначе отменится по таймауту`
+        : `${head}: позиция открыта, вход ${fxP(r.entry_price)}, ликвидация ${fxP(r.liq_price)}, маржа ${usd(r.margin_usd)}, размер с плечом ${usd(r.notional_usd)}`, "ok");
+      await fxRefresh();
+    } catch (e) { toast(fxErr(e), "bad"); }
+  });
+}
+
+function fxCloseBtn(p) {
+  const b = el("button", { class: "sm" }, "Закрыть");
+  b.onclick = () => busy(b, async () => {
+    if (!window.confirm(`Закрыть ${FX_SIDE[p.side]} ${p.symbol} по рынку? Это виртуальная сделка, брокеру ничего не уходит.`)) return;
+    try {
+      const r = await post("/api/owner/terminal/futures/close", { position_id: p.position_id });
+      toast(`Позиция ${p.symbol} закрыта: результат после комиссий ${fxSigned(r.net_pnl_usd)}`, r.net_pnl_usd < 0 ? "bad" : "ok");
+      await fxRefresh();
+    } catch (e) { toast(fxErr(e), "bad"); }
+  });
+  return b;
+}
+
+function fxCancelBtn(p) {
+  const b = el("button", { class: "sm" }, "Отменить");
+  b.onclick = () => busy(b, async () => {
+    if (!window.confirm(`Отменить лимитную заявку ${FX_SIDE[p.side]} ${p.symbol}? Комиссий не будет.`)) return;
+    try {
+      await post("/api/owner/terminal/futures/cancel", { position_id: p.position_id });
+      toast("Лимитная заявка отменена", "ok");
+      await fxRefresh();
+    } catch (e) { toast(fxErr(e), "bad"); }
+  });
+  return b;
+}
+
+function fxKpis(d) {
+  const a = d.account || {};
+  const kp = (label, val, cls) => el("div", { class: "kp " + (cls || "") }, el("b", {}, val), el("span", {}, label));
+  const sg = (x) => (x == null ? "" : x > 0 ? "ok" : x < 0 ? "bad" : "");
+  return el("div", {}, el("div", { class: "top-kpis" },
+    kp("капитал демо-счёта", usd(a.capital_usd)),
+    kp("маржа в работе", usd(a.margin_used_usd)),
+    kp("свободная маржа", usd(a.free_margin_usd)),
+    kp("реализованный результат, после комиссий", fxSigned(a.realized_net_usd), sg(a.realized_net_usd)),
+    kp("нереализованный результат, после комиссий", fxSigned(a.unrealized_net_usd), sg(a.unrealized_net_usd)),
+    kp("equity (капитал с результатами)", usd(a.equity_usd))),
+  a.unmarked && a.unmarked.length ? el("div", { class: "note warn" }, "нет котировки для: " + a.unmarked.join(", ")) : null,
+  d.quotes_ok === false ? el("div", { class: "note warn" }, "Котировки сейчас недоступны: новые позиции не открываются, оценка открытых не обновляется.") : null);
+}
+
+function fxPositions(d) {
+  return el("section", { class: "card" }, el("h3", {}, "Открытые позиции"), table([
+    ...fxPairCols,
+    ["Открыта", (p) => fxDate(p.filled_at_ms || p.created_at_ms)],
+    ["Цена входа", (p) => fxP(p.entry_price), 1],
+    ["Текущая цена", (p) => fxP(p.mark), 1],
+    ["Маржа, $", (p) => usd(p.margin_usd), 1],
+    ["Размер с плечом, $", (p) => usd(p.notional_usd), 1],
+    ["Цена ликвидации", (p) => fxP(p.liq_price), 1],
+    ["Комиссия входа, $", (p) => usd(p.entry_fee_usd), 1],
+    ["Чистый PnL, $", (p) => fxPnl(p.unrealized_net_usd), 1],
+    ["ROI, %", (p) => fxRoi(p.roi_pct), 1],
+    ["", (p) => fxCloseBtn(p)],
+  ], d.open || [], "Открытых позиций нет"));
+}
+
+function fxPending(d) {
+  return el("section", { class: "card" }, el("h3", {}, "Лимитные заявки"), table([
+    ...fxPairCols,
+    ["Цена лимита, $", (p) => fxP(p.limit_price), 1],
+    ["Маржа, $", (p) => usd(p.margin_usd), 1],
+    ["Размер с плечом, $", (p) => usd(p.notional_usd), 1],
+    ["Создана", (p) => fxDate(p.created_at_ms)],
+    ["Истекает", (p) => fxDate(p.expires_at_ms)],
+    ["", (p) => fxCancelBtn(p)],
+  ], d.pending || [], "Лимитных заявок нет. Заявка исполняется только тогда, когда цена дошла до уровня."));
+}
+
+function fxHistory(d) {
+  const at = (p) => (p.closed_at_ms == null ? 0 : p.closed_at_ms);
+  const list = (d.closed || []).slice().sort((a, b) => at(b) - at(a)).slice(0, 50);
+  return el("section", { class: "card" }, el("h3", {}, "История (последние 50)"), table([
+    ...fxPairCols,
+    ["Вход", (p) => fxP(p.entry_price), 1],
+    ["Выход", (p) => fxP(p.exit_price), 1],
+    ["Причина", (p) => FX_REASON[p.exit_reason] || p.exit_reason || "—"],
+    ["До комиссий, $", (p) => fxPnl(p.gross_pnl_usd), 1],
+    ["Комиссия входа, $", (p) => usd(p.entry_fee_usd), 1],
+    ["Комиссия выхода, $", (p) => usd(p.exit_fee_usd), 1],
+    ["Комиссии всего, $", (p) => usd(fxSum(p.entry_fee_usd, p.exit_fee_usd)), 1],
+    ["Чистый PnL после обеих комиссий, $", (p) => fxPnl(p.net_pnl_usd), 1],
+    ["Закрыта", (p) => fxDate(p.closed_at_ms)],
+  ], list, "Закрытых сделок пока нет"));
+}
+
+function fxStats(d) {
+  const s = d.stats || {}, lim = s.limit || {};
+  const sg = (x) => (x == null ? "" : x > 0 ? "ok" : x < 0 ? "bad" : "");
+  const kp = (label, val, cls) => el("div", { class: "kp " + (cls || "") }, el("b", {}, val), el("span", {}, label));
+  return el("section", { class: "card" }, el("h3", {}, "Виртуальные фьючерсы — не Alpaca Paper"),
+    el("div", { class: "top-kpis" },
+      kp("закрытых сделок", fxN(s.closed)),
+      kp("результат до комиссий", fxSigned(s.gross_usd), sg(s.gross_usd)),
+      kp("комиссии", usd(s.fees_usd)),
+      kp("результат после комиссий", fxSigned(s.net_usd), sg(s.net_usd)),
+      kp("исполнение лимитных заявок", lim.fill_rate_pct == null ? "—" : num(lim.fill_rate_pct, 1) + "%")),
+    el("div", { class: "muted" }, "Площадка: " + fxN(s.venue) + ". Внутренний симулятор: заявки брокеру не отправляются."),
+    el("div", { class: "muted" }, `Лимитные заявки: всего ${fxN(lim.orders)}, исполнено ${fxN(lim.filled)}, истекло ${fxN(lim.expired)}, отменено ${fxN(lim.cancelled)}, ждут исполнения ${fxN(lim.pending)}.`));
+}
+
+function fxPaint(d) {
+  FX.data = d;
+  if (!FX.draft) FX.draft = { side: "long", symbol: (d.symbols || [])[0], leverage: 1, sizeMode: "usd", size: String(FX_PRESET.usd[0]),
+    entryMode: "market", limit: "", timeout: String(d.settings.timeout_min), stop: "", take: "", profile: d.settings.profile };
+  if (!FX.ui) fxBuildForm(d);
+  FX.status.classList.remove("bad");
+  FX.status.textContent = "обновлено " + new Date().toLocaleTimeString("ru-RU") + " · каждые " + FX_REFRESH_MS / 1000 + " с";
+  FX.note.textContent = d.note || "";
+  FX.top.replaceChildren(fxKpis(d));
+  FX.bottom.replaceChildren(fxPositions(d), fxPending(d), fxHistory(d), fxStats(d));
+  fxPaintCheck();
+}
+
+async function fxRefresh() {
+  const my = ++FX.seq;
+  try {
+    const d = await api("/api/owner/terminal/futures");
+    if (my === FX.seq) fxPaint(d);
+  } catch (e) {
+    if (my === FX.seq) { FX.status.textContent = "ошибка: " + e.message; FX.status.classList.add("bad"); }
+  }
+}
+
+function fxRoot() {
+  if (FX.root) return FX.root;
+  FX.status = el("span", { class: "status-line" }, "загрузка…");
+  FX.note = el("div", { class: "muted" });
+  FX.top = el("div", {});
+  FX.formBox = el("section", { class: "card form" }, el("div", { class: "m-na" }, "загрузка…"));
+  FX.bottom = el("div", {});
+  FX.root = el("div", { class: "fx-panel" },
+    el("section", { class: "card" }, el("h3", {}, "Виртуальные фьючерсы (демо)"),
+      el("div", { class: "note warn" }, "Демо. Заявки брокеру не отправляются. Не финансовый совет."), FX.note, FX.status),
+    FX.top, FX.formBox, FX.bottom);
+  return FX.root;
+}
+
+/** Панель живёт внутри «Демосчёта»: GET сразу и далее каждые 20 с, пока раздел открыт и вкладка видима. */
+function fxMount() {
+  clearInterval(FX.timer);
+  FX.timer = setInterval(() => { if (document.visibilityState === "visible") fxRefresh(); }, FX_REFRESH_MS);
+  fxRefresh();
+  return () => { clearInterval(FX.timer); FX.timer = 0; FX.seq++; };
+}
+
 export async function render(box, { force }) {
   const V = venue();
   const d = await load("/api/owner/terminal/demo" + vq(V), 30000, force);
@@ -129,6 +477,7 @@ export async function render(box, { force }) {
     el("div", { class: "muted" }, info.fee_source || ""), el("div", { class: "muted" }, info.fee_note || ""),
     a.broker_error ? el("div", { class: "muted" }, a.broker_error) : null) : null;
   box.replaceChildren(el("div", { class: "tm" }, venueBar(V, d.venues), kpis, autoSwitch(d.auto_exec), venueNote,
+    fxRoot(),
     trendCard(d.trend, V),
     el("section", { class: "card" }, el("h3", {}, "Открытые позиции"), open),
     el("section", { class: "card" }, el("h3", {}, "Закрытые сделки"), closed),
@@ -139,5 +488,5 @@ export async function render(box, { force }) {
     el("div", { class: "muted" }, d.note), a.unmarked && a.unmarked.length
       ? el("div", { class: "muted" }, "Без оценки по рынку (нет свежей котировки): " + a.unmarked.join(", ")) : null,
     d.open.length || d.closed.length ? null : empty("Сделок на этой площадке пока нет")));
-  return null;
+  return fxMount();
 }
