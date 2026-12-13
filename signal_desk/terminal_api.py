@@ -25,6 +25,7 @@ from market_data import source_policy
 from miniapp.security import ApiError, audit, client_ip, json_resp
 from signal_desk import alpaca_venue as AV
 from signal_desk import data, engine, overlay, scanner, strategies, tfview, trend_r4, universe
+from signal_desk import futures_auto as FA_AUTO
 from signal_desk.api import NO_STORE, _adapter, _owner
 from signal_desk.store import Journal
 
@@ -309,7 +310,7 @@ def _quality(s: dict | None, ok: bool) -> str:
     return f"R:R {rr:.2f} до издержек, {rr_net:.2f} после"
 
 
-def agent_card(c: dict, sett: dict, auto: bool, venue: str = "Gemini") -> dict:
+def agent_card(c: dict, sett: dict, auto: bool, venue: str = "Gemini", fut: dict | None = None) -> dict:
     """Карточка монеты: направление, вход, стоп, цель, качество и одна фраза-причина (правила и расчёты, без языковой модели).
 
     Стоп или цель ≤ 0 либо не с той стороны от входа — показываются как «—», такой сценарий не активен.
@@ -378,10 +379,30 @@ def agent_card(c: dict, sett: dict, auto: bool, venue: str = "Gemini") -> dict:
              {"agent": "Риск", "text": risk},
              {"agent": "Новости", "text": "источник не подключён"},
              {"agent": "Итог", "text": final}]
+    move = move_line = None
+    if ok and fut:
+        move = FA_AUTO.move_pct(e, s["stop"], s["take"], s["direction"], fut["leverage"], fut["profile"], fut["entry"])
+        if move:
+            move_line = _move_text(move)
     return {"symbol": c["symbol"], "base": c["base"], "price": c.get("price"), "chg24h_pct": c.get("chg24h_pct"),
             "kind": kind, "venue": c.get("venue") or "gemini", "tf": tf, "direction": direction, "entry_mode": entry_mode,
             "entry": entry, "stop": stop, "take": take, "quality": _quality(s, ok), "reason": reason, "lines": lines,
-            "updated_at_ms": c.get("updated_at_ms")}
+            "updated_at_ms": c.get("updated_at_ms"), "move": move, "move_text": move_line}
+
+
+def _sgn(x: float) -> str:
+    """Процент с десятичной запятой и знаком: +2,18 / −1,09."""
+    return f"{x:+.2f}".replace(".", ",").replace("-", "−")
+
+
+def _move_text(m: dict) -> str:
+    """«Цель: +1,78% (+8,90% при 5x) · Стоп: −1,59% (−7,95% при 5x) · после комиссий профиля …»"""
+    lev = m["leverage"]
+    tail = f" при {lev}x" if lev > 1 else ""
+    prof = "Alpaca" if m["profile"] == "alpaca" else "виртуальный"
+    body = (f"Цель: {_sgn(m['target_pct'])}% ({_sgn(m['target_lev_pct'])}%{tail})"
+            f" · Стоп: {_sgn(m['stop_pct'])}% ({_sgn(m['stop_lev_pct'])}%{tail})")
+    return body + f" · после комиссий профиля «{prof}»"
 
 
 async def api_agents(request: web.Request) -> web.Response:
@@ -397,7 +418,16 @@ async def api_agents(request: web.Request) -> web.Response:
         auto = SignalDesk(uid, journal=j).auto_exec()["enabled"]
     finally:
         j.close()
-    cards = [agent_card(st[s], sett, auto, name) for s in syms if s in st]
+    from signal_desk import futures as _F
+    from signal_desk import futures_auto as FA_AUTO
+    fut = None
+    j2 = Journal()
+    try:
+        cfg = FA_AUTO.settings(j2)
+        fut = {"leverage": cfg["leverage"], "entry": cfg["entry"], "profile": _F.FuturesSim(j2).settings()["profile"]}
+    finally:
+        j2.close()
+    cards = [agent_card(st[s], sett, auto, name, fut) for s in syms if s in st]
     shown, hidden = _select_cards(cards, syms, _main_symbols(venue), scope, status)
     return json_resp({"ok": True, "cards": shown, "news": NEWS_TEXT, "venue": venue, "hidden_count": hidden,
                       "note": "Агенты — правила и расчёты (без языковой модели): анализ графика, сценарии стратегий, "

@@ -14,6 +14,7 @@ from aiohttp import web
 
 from miniapp.security import ApiError, audit, client_ip, json_resp
 from signal_desk import futures as F
+from signal_desk import futures_auto as FA_AUTO
 from signal_desk import risk as RK
 from signal_desk.api import NO_STORE, _owner
 from signal_desk.store import Journal
@@ -66,12 +67,14 @@ async def api_futures(request: web.Request) -> web.Response:
     def work(sim: F.FuturesSim, j: Journal) -> dict:
         ticked = sim.tick(quotes)
         return {"view": sim.view(quotes), "stats": sim.stats(), "settings": sim.settings(),
-                "risk": RK.manager(j).status(), "events": ticked["events"]}
+                "risk": RK.manager(j).status(), "events": ticked["events"],
+                "auto": FA_AUTO.settings(j), "auto_log": FA_AUTO.recent_log(j)}
 
     data = await asyncio.to_thread(_with_sim, work)
     v = data["view"]
     return json_resp({"ok": True, "quotes_ok": bool(quotes), **v, "stats": data["stats"],
                       "settings": data["settings"], "events": data["events"], "risk": data["risk"],
+                      "auto": data["auto"], "auto_log": data["auto_log"],
                       "profiles": _profiles(), "leverages": list(F.LEVERAGES), "symbols": list(F.SYMBOLS),
                       "note": ("Виртуальные фьючерсы: заявки брокеру не отправляются. Стоп и цель проверяются "
                                "при каждом обновлении котировок; между проверками движение цены не моделируется.")},
@@ -161,7 +164,28 @@ async def api_futures_settings(request: web.Request) -> web.Response:
     return json_resp({"ok": True, "settings": s}, headers=NO_STORE)
 
 
+async def api_futures_auto(request: web.Request) -> web.Response:
+    """Автоторговля агентов на виртуальных фьючерсах: переключатель, плечо, размер, тип входа."""
+    uid = _owner(request, "corp.manage")
+    b = await _body(request)
+    allowed = {"enabled", "leverage", "size_mode", "size", "entry"}
+    if set(b) - allowed:
+        raise ApiError(400, "неизвестные поля: " + ", ".join(sorted(set(b) - allowed)), "bad_request")
+
+    def work(_sim, j: Journal) -> dict:
+        return FA_AUTO.set_settings(j, by=f"web:{uid}", **{k: b[k] for k in b})
+
+    try:
+        s = await asyncio.to_thread(_with_sim, work)
+    except F.FuturesError as exc:
+        _fail(exc)
+    audit("owner.futures_auto", actor_id=uid, channel="web", target="futures_auto",
+          result="on" if s["enabled"] else "off", ip=client_ip(request))
+    return json_resp({"ok": True, "auto": s}, headers=NO_STORE)
+
+
 def routes(app: web.Application) -> None:
+    app.router.add_post("/api/owner/terminal/futures/auto", api_futures_auto)
     app.router.add_get("/api/owner/terminal/futures", api_futures)
     app.router.add_post("/api/owner/terminal/futures/open", api_futures_open)
     app.router.add_post("/api/owner/terminal/futures/close", api_futures_close)

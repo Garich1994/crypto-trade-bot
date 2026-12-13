@@ -202,14 +202,36 @@ async def _futures_loop() -> None:
         finally:
             j.close()
 
+    def _auto_on() -> bool:
+        from signal_desk import futures_auto as _FA
+        j = Journal()
+        try:
+            return _FA.settings(j)["enabled"]
+        finally:
+            j.close()
+
+    def _auto(quotes: dict) -> dict:
+        from signal_desk import futures_auto as _FA
+        j = Journal()
+        try:
+            return _FA.run(j, quotes)
+        finally:
+            j.close()
+
     await asyncio.sleep(20)
     while True:
         try:
-            if await asyncio.to_thread(_active):
+            active = await asyncio.to_thread(_active)
+            auto = await asyncio.to_thread(_auto_on)
+            if active or auto:
                 quotes = await asyncio.to_thread(_fa._quotes_sync, _F.SYMBOLS)  # noqa: SLF001
                 if quotes:
                     for e in await asyncio.to_thread(_tick, quotes):
                         logging.info("Виртуальные фьючерсы: %s", e)
+                    if auto:
+                        res = await asyncio.to_thread(_auto, quotes)
+                        if res.get("opened") or res.get("refused"):
+                            logging.info("Автоторговля агентов (виртуальные фьючерсы): %s", res)
         except Exception:
             logging.exception("Ошибка проверки виртуальных фьючерсов")
         await asyncio.sleep(FUTURES_TICK_SEC)

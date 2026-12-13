@@ -105,11 +105,17 @@ function whenSized(box, fn) {
   ro.observe(box);
 }
 
+/** Сделка, открытая с экрана фьючерсов: её уровни рисуются на графике этой монеты. Не сохраняется между перезапусками. */
+let TRADE = null;
+export function showTrade(t) { TRADE = t ? { ...t } : null; }
+
 function draw(LC, box, d) {
   if (CHART) { try { CHART.remove(); } catch { /* уже удалён */ } CHART = null; }
   const ta = d.ta && d.ta.ok ? d.ta : null;
   const wrap = el("div", { class: "lwc" + (TA.rsi && ta ? " with-rsi" : "") + (TA.macd && ta ? " with-macd" : "") });
   box.replaceChildren(wrap);
+  if (TRADE && TRADE.symbol === SYM) box.prepend(el("div", { class: "note" }, "Сделка " + (TRADE.side === "long" ? "LONG" : "SHORT") + " " + TRADE.symbol
+    + " · линии на графике: вход, стоп, цель, ликвидация (модель)"));
   const col = { ok: css("--ok"), bad: css("--bad"), ac: css("--ac"), warn: css("--warn"), tx: css("--tx"), tx2: css("--tx2"),
     tx3: css("--tx3"), line: css("--line"), font: css("--font") };
   const ch = LC.createChart(wrap, { autoSize: true,
@@ -120,6 +126,16 @@ function draw(LC, box, d) {
     localization: { locale: "ru-RU", timeFormatter: (t) => new Date(t * 1000).toISOString().replace("T", " ").slice(0, 16) + "Z" } });
   const c = ch.addSeries(LC.CandlestickSeries, { upColor: col.ok, downColor: col.bad, borderVisible: false, wickUpColor: col.ok, wickDownColor: col.bad });
   c.setData(d.rows.map((r) => ({ time: r[0] / 1000, open: r[1], high: r[2], low: r[3], close: r[4] })));
+  if (TRADE && TRADE.symbol === SYM) {
+    const lines = [
+      TRADE.status === "pending_limit" && TRADE.limit ? { p: TRADE.limit, t: "Лимит", c: col.ac, s: 1 } : null,
+      TRADE.entry ? { p: TRADE.entry, t: "Вход", c: col.ac, s: 0 } : null,
+      TRADE.stop ? { p: TRADE.stop, t: "Стоп", c: col.bad, s: 0 } : null,
+      TRADE.take ? { p: TRADE.take, t: "Цель", c: col.ok, s: 0 } : null,
+      TRADE.liq ? { p: TRADE.liq, t: "Ликвидация", c: col.warn, s: 2 } : null,
+      TRADE.exit ? { p: TRADE.exit, t: "Выход", c: col.tx, s: 1 } : null].filter(Boolean);
+    for (const L of lines) c.createPriceLine({ price: L.p, color: L.c, lineWidth: 1, lineStyle: L.s, axisLabelVisible: true, title: L.t });
+  }
   const v = ch.addSeries(LC.HistogramSeries, { priceFormat: { type: "volume" }, priceScaleId: "vol", lastValueVisible: false, priceLineVisible: false });
   ch.priceScale("vol").applyOptions({ scaleMargins: { top: 0.86, bottom: 0 } });
   v.setData(d.rows.map((r) => ({ time: r[0] / 1000, value: r[5], color: (r[4] >= r[1] ? col.ok : col.bad) + "55" })));

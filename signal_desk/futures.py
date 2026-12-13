@@ -161,7 +161,14 @@ class FuturesSim:
         self.capital = float(capital_usd)
         self.risk = risk or RK.manager(journal)
         with self.journal._lock:  # noqa: SLF001
-            self.journal._db().executescript(SCHEMA)  # noqa: SLF001
+            db = self.journal._db()  # noqa: SLF001
+            db.executescript(SCHEMA)
+            have = {r[1] for r in db.execute("PRAGMA table_info(futures_positions)").fetchall()}
+            if "source" not in have:
+                db.execute("ALTER TABLE futures_positions ADD COLUMN source TEXT NOT NULL DEFAULT 'manual'")
+            if "scenario" not in have:
+                db.execute("ALTER TABLE futures_positions ADD COLUMN scenario TEXT")
+            db.commit()
 
     # ------------------------------------------------------------------ хранение
     def _now(self) -> int:
@@ -243,7 +250,7 @@ class FuturesSim:
     def open(self, *, symbol: str, side: str, leverage: int, size_mode: str = "usd", size: float,
              stop: float, take: float, entry_mode: str = "market", limit_price: float | None = None,
              timeout_min: int | None = None, profile: str | None = None, quotes: dict,
-             now_ms: int | None = None) -> dict:
+             now_ms: int | None = None, source: str = "manual", scenario: str | None = None) -> dict:
         now = self._now() if now_ms is None else now_ms
         if symbol not in SYMBOLS:
             raise FuturesError("монеты демофьючерсов: " + ", ".join(SYMBOLS))
@@ -315,7 +322,8 @@ class FuturesSim:
                "exit_price": None, "exit_reason": None, "gross_pnl_usd": None, "net_pnl_usd": None,
                "status": OPEN if market else PENDING, "created_at_ms": now,
                "filled_at_ms": now if market else None,
-               "expires_at_ms": None if market else now + timeout * 60_000, "closed_at_ms": None}
+               "expires_at_ms": None if market else now + timeout * 60_000, "closed_at_ms": None,
+               "source": source, "scenario": scenario}
         try:
             with self.journal._lock:  # noqa: SLF001
                 db = self.journal._db()  # noqa: SLF001

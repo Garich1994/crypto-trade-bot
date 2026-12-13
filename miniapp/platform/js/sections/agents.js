@@ -33,6 +33,7 @@ function card(c, V) {
       el("span", { class: "muted" }, where || "—")),
     el("div", { style: "display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--sp-2)" },
       kp("Вход", lvl(c.entry)), kp("Стоп", lvl(c.stop), "bad"), kp("Цель", lvl(c.take), "ok")),
+    c.move_text ? el("div", { class: "num", title: "Расчёт: уровни сценария и комиссии выбранного профиля" }, c.move_text) : null,
     el("div", { class: "muted" }, "Качество: " + (c.quality || "—")),
     el("div", {}, c.reason || "—"));
 }

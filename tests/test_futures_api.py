@@ -89,6 +89,20 @@ class FuturesApi(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(r.status, 400)
 
 
+class AutoRoute(FuturesApi):
+    async def test_auto_rejects_unknown_fields(self):
+        r = await self.client.post("/api/owner/terminal/futures/auto", json={"enabled": True, "drop_all": 1})
+        self.assertEqual(r.status, 400)
+
+    async def test_auto_sets_and_reports_state(self):
+        r = await self.client.post("/api/owner/terminal/futures/auto", json={"enabled": True, "leverage": 5})
+        self.assertEqual(r.status, 200)
+        body = await (await self.client.get("/api/owner/terminal/futures")).json()
+        self.assertTrue(body["auto"]["enabled"])
+        self.assertEqual(body["auto"]["leverage"], 5)
+        self.assertEqual(body["auto_log"], [])
+
+
 class QuoteOwnerScope(unittest.TestCase):
     """Котировки фьючерсов — источник «только для владельца»: запрос обязан идти внутри owner_scope."""
 

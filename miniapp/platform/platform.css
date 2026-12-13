@@ -173,7 +173,11 @@ main.view { min-width: 0; padding: var(--sp-5) var(--sp-5) var(--sp-6); animatio
 .side details.more[open] summary::after { content: " ▾"; }
 .side details.more a { font-size: var(--fs-3); }
 .tm { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-4); font-size: var(--fs-4); }
-.tm .top-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: var(--sp-3); }
+.tm .top-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(170px, 100%), 1fr)); gap: var(--sp-3); }
+.tm .kp { min-width: 0; }
+.tm .kp span { overflow-wrap: anywhere; }
+.tbl tr.row-link { cursor: pointer; }
+.tbl tr.row-link:hover td { background: var(--s2); }
 .tm .kp { background: var(--s1); border: 1px solid var(--line); border-radius: var(--r-3); padding: var(--sp-3) var(--sp-4); }
 .tm .kp b { display: block; font-size: var(--fs-6); color: var(--tx); font-variant-numeric: tabular-nums; }
 .tm .kp span { color: var(--tx3); font-size: var(--fs-3); }
