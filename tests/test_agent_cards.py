@@ -183,5 +183,17 @@ class AgentCardTests(unittest.TestCase):
                 self.assertNotIn(w, blob, (c["symbol"], w))
 
 
+class CardWithoutScenario(unittest.TestCase):
+    """Регрессия: монета без сценария с переданными параметрами фьючерсов не должна ронять экран «Агенты»."""
+
+    def test_no_scenario_with_futures_params_does_not_raise(self):
+        from signal_desk import terminal_api as T
+        coin = {"symbol": "BTC/USD", "base": "BTC", "price": 100.0, "tfs": {"4h": {}, "1d": {}, "1h": {}}}
+        card = T.agent_card(coin, {"cost_filter": "gemini"}, False, "Alpaca",
+                            {"leverage": 5, "entry": "limit", "profile": "virtual"})
+        self.assertIsNone(card["move"])
+        self.assertIsNone(card["move_text"])
+
+
 if __name__ == "__main__":
     unittest.main()

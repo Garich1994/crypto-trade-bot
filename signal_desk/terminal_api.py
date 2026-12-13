@@ -380,7 +380,7 @@ def agent_card(c: dict, sett: dict, auto: bool, venue: str = "Gemini", fut: dict
              {"agent": "Новости", "text": "источник не подключён"},
              {"agent": "Итог", "text": final}]
     move = move_line = None
-    if ok and fut:
+    if s and ok and fut:
         move = FA_AUTO.move_pct(e, s["stop"], s["take"], s["direction"], fut["leverage"], fut["profile"], fut["entry"])
         if move:
             move_line = _move_text(move)
