@@ -370,3 +370,114 @@ class NetRiskReward(Env):
     def test_futures_rr_matches_move_pct_for_profile(self):
         m = A.move_pct(100.0, 99.0, 102.0, "long", 1, "virtual", "market")
         self.assertAlmostEqual(m["target_pct"] / abs(m["stop_pct"]), 1.75, places=1)
+
+
+class Board(Env):
+    """Состояние автоторговли фьючерсами по монете для экрана «Агенты»: только чтение журнала и позиций."""
+
+    def board(self):
+        return A.board(self.journal, self.journal.coins())
+
+    def test_waiting_before_first_pass_and_none_without_scenario(self):
+        self.on()
+        b = self.board()
+        self.assertEqual((b["BTC/USD"]["state"], b["BTC/USD"]["text"]), ("waiting", "Ждёт условия входа"))
+        self.assertEqual((b["BTC/USD"]["side"], b["BTC/USD"]["tf"]), ("long", "4h"))
+        self.assertEqual(b["SOL/USD"]["state"], "none")         # BLOCKED BY RISK — сценария для фьючерсов нет
+        self.assertEqual(set(b), set(F.SYMBOLS))
+
+    def test_open_position_after_pass(self):
+        self.on()
+        A.run(self.journal, QUOTES, clock=self.clock_fn)
+        b = self.board()
+        self.assertEqual(b["BTC/USD"]["state"], "open")
+        self.assertEqual(b["BTC/USD"]["text"], "Позиция открыта в фьючерсах: LONG 4H")
+        self.assertEqual(b["ETH/USD"]["text"], "Позиция открыта в фьючерсах: SHORT 1D")
+
+    def test_pending_limit_order(self):
+        self.on(entry="limit")
+        quotes = dict(QUOTES, **{"BTC/USD": {"bid": 100.4, "ask": 100.5}})   # лимит LONG 100 ниже ASK — заявка ждёт
+        A.run(self.journal, quotes, clock=self.clock_fn)
+        b = self.board()
+        self.assertEqual((b["BTC/USD"]["state"], b["BTC/USD"]["text"]),
+                         ("pending", "Лимитная заявка в фьючерсах: LONG 4H"))
+
+    def test_refused_shows_reason_and_retry(self):
+        self.on(leverage=10, size=200)                          # $2000 > $1000 на позицию — отказ Risk Manager
+        A.run(self.journal, QUOTES, clock=self.clock_fn)
+        b = self.board()["BTC/USD"]
+        self.assertEqual(b["state"], "refused")
+        self.assertTrue(b["text"].startswith("Не открыта, повтор позже: "), b["text"])
+        self.assertNotIn("временный отказ", b["text"])
+
+    def test_done_after_position_closed(self):
+        self.on()
+        A.run(self.journal, QUOTES, clock=self.clock_fn)
+        sim = F.FuturesSim(self.journal, clock=self.clock_fn)
+        pid = next(p["position_id"] for p in sim.view(QUOTES)["open"] if p["symbol"] == "BTC/USD")
+        sim.close(pid, QUOTES)
+        b = self.board()["BTC/USD"]
+        self.assertEqual(b["state"], "done")
+        self.assertIn("ждёт следующей свечи", b["text"])
+
+    def test_stale_migrated_and_old_claims_are_done(self):
+        self.on()
+        key = A.candidates(COINS)[0]["key"]
+        for value in ("stale", "migrated", "claimed"):
+            self.journal.set_setting("fut_auto:" + key, value, "t")
+            self.assertEqual(self.board()["BTC/USD"]["state"], "done", value)
+
+    def test_off_keeps_positions_and_hides_candidates(self):
+        b = self.board()
+        self.assertEqual((b["BTC/USD"]["state"], b["BTC/USD"]["text"]), ("off", "автоторговля фьючерсами выключена"))
+        self.on()
+        A.run(self.journal, QUOTES, clock=self.clock_fn)
+        A.set_settings(self.journal, enabled=False, by="t")
+        self.assertEqual(self.board()["BTC/USD"]["state"], "open")   # открытая позиция видна и при выключенной
+
+    def test_manual_position_is_shown_as_manual(self):
+        sim = F.FuturesSim(self.journal, clock=self.clock_fn)
+        sim.open(symbol="SOL/USD", side="long", leverage=1, size=10, stop=19.0, take=22.0, quotes=QUOTES)
+        b = self.board()["SOL/USD"]
+        self.assertEqual((b["state"], b["text"]), ("open", "Позиция открыта в фьючерсах: LONG, вручную"))
+
+    def test_board_is_read_only(self):
+        self.on()
+        F.FuturesSim(self.journal)
+        db = self.journal._db()  # noqa: SLF001
+        before = db.execute("SELECT COUNT(*) FROM settings").fetchone()[0]
+        self.board()
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM settings").fetchone()[0], before)
+        self.assertEqual(self.positions(), [])
+        self.assertEqual(A.recent_log(self.journal), [])
+
+    def test_texts_have_no_banned_words(self):
+        self.on(leverage=10, size=200)
+        A.run(self.journal, QUOTES, clock=self.clock_fn)
+        for b in self.board().values():
+            for w in ("покупай", "продавай", "входи", "сигнал"):
+                self.assertNotIn(w, b["text"].lower())
+
+
+class ViewTfStrategy(Env):
+    """Экран «Демосчёт»: у позиции видны ТФ (из ключа сценария) и стратегия; у ручной — нет."""
+
+    def test_agent_position_has_tf_and_strategy_manual_has_none(self):
+        sc = scen("LONG SETUP", "long", 100.0, 98.0, 104.0)
+        sc["strategy"] = "trend_pullback"
+        self.journal.coins = lambda: {"BTC/USD": coin({"4h": sc})}
+        self.on()
+        A.run(self.journal, QUOTES, clock=self.clock_fn)
+        sim = F.FuturesSim(self.journal, clock=self.clock_fn)
+        sim.open(symbol="SOL/USD", side="long", leverage=1, size=10, stop=19.0, take=22.0, quotes=QUOTES)
+        rows = {p["symbol"]: p for p in sim.view(QUOTES)["open"]}
+        self.assertEqual((rows["BTC/USD"]["tf"], rows["BTC/USD"]["strategy"], rows["BTC/USD"]["source"]),
+                         ("4h", "trend_pullback", "agent"))
+        self.assertEqual((rows["SOL/USD"]["tf"], rows["SOL/USD"]["strategy"], rows["SOL/USD"]["source"]),
+                         (None, None, "manual"))
+
+    def test_tf_from_scenario_key(self):
+        self.assertEqual(F.scenario_tf("BTC/USD:4h:short:1797163200000"), "4h")
+        self.assertEqual(F.scenario_tf("BTC/USD:1d:long:1"), "1d")
+        for bad in (None, "", "manual", "BTC/USD:7h:long:1"):
+            self.assertIsNone(F.scenario_tf(bad), bad)

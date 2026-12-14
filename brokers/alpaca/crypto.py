@@ -36,7 +36,9 @@ from market_data import source_policy
 SOURCE = "alpaca_crypto"
 DATA_BASE = "https://data.alpaca.markets/v1beta3/crypto/us"
 PAPER_BASE = "https://paper-api.alpaca.markets"
-TF = {"1h": ("1Hour", 3_600_000), "4h": ("4Hour", 14_400_000), "1d": ("1Day", 86_400_000)}
+#: 5m и 15m — только для просмотра графика терминала (signal_desk.terminal_api), сканер их не загружает
+TF = {"5m": ("5Min", 300_000), "15m": ("15Min", 900_000), "1h": ("1Hour", 3_600_000), "4h": ("4Hour", 14_400_000),
+      "1d": ("1Day", 86_400_000)}
 MAX_PAGES = 60
 FINAL = ("filled", "canceled", "expired", "rejected")
 DEAD = ("canceled", "expired", "rejected", "suspended", "stopped")

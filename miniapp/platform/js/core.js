@@ -85,7 +85,7 @@ export const rows = (...items) => el("div", { class: "rows" }, ...items);
 export const note = (t, cls) => el("div", { class: "note" + (cls ? " " + cls : "") }, t);
 export function table(cols, data, empty, opts = {}) {
   if (!data || !data.length) return el("div", { class: "m-na" }, empty || "нет записей");
-  const head = el("tr", {}, ...cols.map((c) => el("th", { class: c[2] ? "r" : null }, c[0])));
+  const head = el("tr", {}, ...cols.map((c) => el("th", { class: [c[2] ? "r" : "", c[3] || ""].join(" ").trim() || null }, c[0])));
   const body = data.map((r) => el("tr", opts.onRow ? { class: "row-link", title: "Открыть график сделки",
     onclick: (ev) => { if (!ev.target.closest("button,a,input,select,textarea")) opts.onRow(r); } } : {},
     ...cols.map((c) => el("td", { class: [c[2] ? "r num" : "", c[3] || ""].join(" ").trim() || null }, c[1](r)))));

@@ -196,6 +196,8 @@ main.view { min-width: 0; padding: var(--sp-5) var(--sp-5) var(--sp-6); animatio
 .tm .coin small { color: var(--tx3); font-size: var(--fs-2); }
 .tm .coin.thin { opacity: .5; }
 .tm .up { color: var(--ok); } .tm .down { color: var(--bad); } .tm .muted { color: var(--tx3); }
+.tm .split > .card { grid-template-columns: minmax(0, 1fr); }   /* график сжимается вместе с окном, а не распирает карточку */
+.tm .chartbox { min-width: 0; }
 .tm .chartbox .lwc { height: 480px; }
 .tm .chartbox .lwc.with-rsi { height: 580px; }
 .tm .chartbox .lwc.with-macd { height: 580px; }
@@ -239,3 +241,50 @@ main.view { min-width: 0; padding: var(--sp-5) var(--sp-5) var(--sp-6); animatio
   .side details.more:not([open]) a { display: none; }
 }
 .tm .r4note { color: var(--warn); font-weight: 500; margin: 4px 0 8px; }
+/* «Агенты»: уровни Вход / Стоп / Цель одной строкой, цифры одинаковой ширины, без разрывов */
+.tm .num { font-variant-numeric: tabular-nums; }
+.tm .acard { min-width: 0; }
+.tm .acard h4 .num, .tm .work-item .num { white-space: nowrap; }
+.tm .acard .lvls { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--sp-2); }
+.tm .kp.lv { padding: var(--sp-2) var(--sp-3); }
+.tm .kp.lv b { font-size: var(--fs-5); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums; overflow-wrap: normal; word-break: keep-all; }
+.tm .kp.lv span { overflow-wrap: normal; white-space: nowrap; }
+.tm .acard.futures { box-shadow: inset 3px 0 0 var(--ac); }
+.tm .acard .fstat { font-size: var(--fs-3); }
+.tm .acard .fstat b { color: var(--tx3); font-weight: 500; }
+.tm .acard .fstat.open, .tm .acard .fstat.pending { color: var(--ac); }
+.tm .acard .fstat.refused { color: var(--warn); }
+.tm .acard h4 .px { font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* «Живой статус анализа» */
+.tm .live-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--sp-3); }
+@media (max-width: 1180px) { .tm .live-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 600px) { .tm .live-grid { grid-template-columns: 1fr; } }
+.tm .live-tile { background: var(--s2); border: 1px solid var(--line); border-radius: var(--r-3); padding: var(--sp-3);
+  display: grid; gap: 6px; min-width: 0; }
+.tm .live-tile h4 { margin: 0; font-size: var(--fs-5); display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+.tm .live-tile .ln { display: grid; grid-template-columns: 70px minmax(0, 1fr); gap: 8px; font-size: var(--fs-3); line-height: 1.4; }
+.tm .live-tile .ln b { color: var(--tx3); font-weight: 500; }
+.tm .live-tile .parts { display: flex; flex-wrap: wrap; column-gap: 6px; }
+.tm .live-tile .parts > span { white-space: nowrap; }
+/* «Сейчас в работе» */
+.tm .work-head { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+.tm .work-head h3 { margin: 0; }
+.tm .work-list { display: grid; gap: 6px; margin-top: var(--sp-3); }
+.tm .work-item { display: grid; grid-template-columns: 56px 64px minmax(0, 1fr) auto auto; gap: 10px; align-items: center;
+  padding: 8px 10px; background: var(--s2); border: 1px solid var(--line); border-radius: var(--r-2); }
+.tm .work-item > span.muted { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* «Демосчёт»: журнал попыток — свёрнутый блок внизу; кнопки строки — в одну линию */
+.tm .fx-panel, .tm .fx-stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-4); }
+.tm .fx-log > summary { cursor: pointer; font-weight: 600; color: var(--tx2); }
+.tm .fx-log[open] > summary { margin-bottom: var(--sp-3); }
+.tm .btnrow.nowrap { flex-wrap: nowrap; white-space: nowrap; }
+/* колонка действий (График, Закрыть) прижата к правому краю: видна и при горизонтальной прокрутке таблицы */
+.tm .tbl th.act, .tm .tbl td.act { position: sticky; right: 0; background: var(--s1); border-left: 1px solid var(--line); }
+.tm .tbl tr.row-link:hover td.act { background: var(--s2); }
+.tm .tbl td.nw { white-space: nowrap; }
+.tm .trade-note { display: flex; gap: var(--sp-3); align-items: center; justify-content: space-between; flex-wrap: wrap; }
+@media (max-width: 900px) {
+  .tm .work-item { grid-template-columns: 48px 56px minmax(0, 1fr); }
+  .tm .work-item > :nth-child(n+4) { grid-column: span 1; }
+}

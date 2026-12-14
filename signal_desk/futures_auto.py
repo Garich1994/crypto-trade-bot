@@ -22,7 +22,8 @@ HOUR_MS = 3_600_000
 # Свежесть сценария: сценарий актуален, пока его свеча — последняя закрытая на своём ТФ.
 # Длительность ТФ задана здесь же, с заделом под 5m/15m (следующий этап).
 TF_MS = {"5m": 5 * 60_000, "15m": 15 * 60_000, "1h": HOUR_MS, "4h": 4 * HOUR_MS, "1d": 24 * HOUR_MS}
-MIN_NET_RR = 1.0                    # R:R после комиссий фьючерсного профиля ниже этого — не открываем
+RETRY_PREFIX = "временный отказ, повтор позже: "   # начало записи журнала о временном отказе
+MIN_NET_RR = 1.0                   # R:R после комиссий фьючерсного профиля ниже этого — не открываем
 SETUP_SIDE = {"LONG SETUP": "long", "SHORT SETUP": "short"}
 KEY_ON = "futures_auto"
 KEY_LEV, KEY_MODE, KEY_SIZE, KEY_ENTRY = ("futures_auto_leverage", "futures_auto_size_mode",
@@ -162,7 +163,7 @@ def _log_retry(j, c: dict, detail: str, now_ms: int) -> None:
     if prev and prev["value"] == detail[:300]:
         return
     j.set_setting(key, detail[:300], "agent")
-    _log(j, c, "refused", "временный отказ, повтор позже: " + detail, now_ms)
+    _log(j, c, "refused", RETRY_PREFIX + detail, now_ms)
 
 
 def run(j, quotes: dict, *, clock=time.time) -> dict:
@@ -241,6 +242,69 @@ def run(j, quotes: dict, *, clock=time.time) -> dict:
         _log(j, c, "opened", f"позиция {r['position_id']}, статус {r['status']}, стратегия {c['strategy'] or '—'}, "
                              f"R:R после комиссий {rr_txt}", now)
     return {"status": "error" if counts["errors"] else "ok", **counts}
+
+
+#: значения отметки сценария (fut_auto:<ключ>) → сделка по этой свече уже была или больше не нужна
+DONE_TEXT = {"opened": "Сделка по этому сценарию уже была: ждёт следующей свечи",
+             "claimed": "Сделка по этому сценарию уже была: ждёт следующей свечи",      # отметка версии до PR #54
+             "stale": "Сценарий устарел: ждёт следующей свечи",
+             "migrated": "Сценарий учтён до обновления: ждёт следующей свечи"}
+
+
+def _side_tf(side: str, tf: str | None) -> str:
+    return side.upper() + (f" {tf.upper()}" if tf else ", вручную")
+
+
+def board(j, coins: dict) -> dict[str, dict]:
+    """Состояние автоторговли фьючерсами по каждой монете (экран «Агенты»). Только чтение: ничего не открывает,
+    отметок и журнала не пишет. Порядок: активная позиция → лимитная заявка → текущий сценарий и судьба попытки.
+
+    state: open | pending | waiting | refused | done | none | off."""
+    _ensure(j)
+    F.FuturesSim(j)                                    # таблица позиций и её миграции, если их ещё нет
+    enabled = settings(j)["enabled"]
+    with j._lock:  # noqa: SLF001
+        db = j._db()  # noqa: SLF001
+        act = db.execute("SELECT symbol, side, status, scenario FROM futures_positions "
+                         "WHERE status IN ('open','pending_limit') ORDER BY created_at_ms DESC").fetchall()
+    active: dict[str, tuple] = {}
+    for sym, side, status, scen_key in act:
+        active.setdefault(sym, (side, status, F.scenario_tf(scen_key)))
+    first: dict[str, dict] = {}
+    for c in candidates(coins):
+        first.setdefault(c["symbol"], c)               # 4H раньше 1D, как в проходе автоторговли
+    out = {}
+    for sym in F.SYMBOLS:
+        if sym in active:
+            side, status, tf = active[sym]
+            what = "Позиция открыта в фьючерсах" if status == F.OPEN else "Лимитная заявка в фьючерсах"
+            out[sym] = {"symbol": sym, "state": "open" if status == F.OPEN else "pending",
+                        "text": f"{what}: {_side_tf(side, tf)}", "side": side, "tf": tf}
+            continue
+        c = first.get(sym)
+        if not enabled:
+            out[sym] = {"symbol": sym, "state": "off", "text": "автоторговля фьючерсами выключена",
+                        "side": c["side"] if c else None, "tf": c["tf"] if c else None}
+            continue
+        if c is None:
+            out[sym] = {"symbol": sym, "state": "none", "text": "Сценария для фьючерсов нет", "side": None, "tf": None}
+            continue
+        claim = j.get_setting("fut_auto:" + c["key"])
+        with j._lock:  # noqa: SLF001
+            last = j._db().execute(  # noqa: SLF001
+                "SELECT status, detail FROM futures_auto_log WHERE scenario=? ORDER BY id DESC LIMIT 1",
+                (c["key"],)).fetchone()
+        value = claim["value"] if claim else None
+        if value in DONE_TEXT:
+            state, text = "done", DONE_TEXT[value]
+        elif value == "rejected":
+            state, text = "refused", "Не открыта: " + (last[1] if last else "сценарий отклонён")
+        elif last and last[0] == "refused":
+            state, text = "refused", "Не открыта, повтор позже: " + str(last[1]).removeprefix(RETRY_PREFIX)
+        else:
+            state, text = "waiting", "Ждёт условия входа"
+        out[sym] = {"symbol": sym, "state": state, "text": text[:200], "side": c["side"], "tf": c["tf"]}
+    return out
 
 
 def move_pct(entry: float, stop: float, take: float, side: str, leverage: int, profile: str,

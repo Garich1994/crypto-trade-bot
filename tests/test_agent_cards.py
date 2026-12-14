@@ -195,5 +195,92 @@ class CardWithoutScenario(unittest.TestCase):
         self.assertIsNone(card["move_text"])
 
 
+def fstat(state="open", text="Позиция открыта в фьючерсах: SHORT 4H", side="short", tf="4h"):
+    return {"symbol": "BTC/USD", "state": state, "text": text, "side": side, "tf": tf}
+
+
+class FuturesAwareCards(unittest.TestCase):
+    """При автоторговле фьючерсами SHORT-карточка показывает статус фьючерсов, а не «на споте не исполняется»."""
+
+    def short(self, fut):
+        return T.agent_card(coin(scen(direction="short", entry=100.0, stop=103.0, take=94.0)), SETT, True, "Gemini",
+                            None, fut)
+
+    def test_short_with_futures_status_is_active(self):
+        c = self.short(fstat())
+        self.assertEqual(c["kind"], "futures")
+        self.assertEqual(c["futures"]["text"], "Позиция открыта в фьючерсах: SHORT 4H")
+        self.assertEqual([x["text"] for x in c["lines"] if x["agent"] == "Итог"], ["Позиция открыта в фьючерсах: SHORT 4H"])
+        self.assertNotIn("на споте", c["reason"])
+
+    def test_waiting_status(self):
+        c = self.short(fstat("waiting", "Ждёт условия входа"))
+        self.assertEqual((c["kind"], c["lines"][-1]["text"]), ("futures", "Ждёт условия входа"))
+
+    def test_short_without_futures_or_off_stays_watch(self):
+        for fut in (None, fstat("off", "автоторговля фьючерсами выключена"), fstat("none", "Сценария для фьючерсов нет")):
+            c = self.short(fut)
+            self.assertEqual(c["kind"], "watch", fut)
+            self.assertIn("на споте", c["reason"])
+
+    def test_long_card_keeps_kind_and_gets_futures_line(self):
+        c = T.agent_card(coin(scen()), SETT, True, "Gemini", None, fstat("waiting", "Ждёт условия входа", "long"))
+        self.assertEqual(c["kind"], "long")
+        self.assertEqual(c["futures"]["text"], "Ждёт условия входа")
+        self.assertIn({"agent": "Фьючерсы", "text": "Ждёт условия входа"}, c["lines"])
+
+    def test_futures_kind_is_active_and_after_long(self):
+        cards = [{"symbol": "BTCUSD", "kind": "cost"}, {"symbol": "ETHUSD", "kind": "futures"},
+                 {"symbol": "SOLUSD", "kind": "long"}, {"symbol": "XRPUSD", "kind": "watch"}]
+        kept, hidden = T._select_cards(cards, U.SYMBOLS, MAIN, "main", "active")
+        self.assertEqual([c["kind"] for c in kept], ["long", "futures", "cost"])
+        self.assertEqual(hidden, 1)
+
+
+class LiveStatus(unittest.TestCase):
+    """Блок «Живой статус анализа»: цена, тренд, ближайший уровень и расстояние до него, время разбора."""
+
+    def c(self, **kw):
+        x = coin(**kw)
+        x["tfs"]["4h"].update(supports=[95.0, 90.0], resistances=[103.0, 110.0])
+        return x
+
+    def test_nearest_level_and_distance(self):
+        s = T.live_status(self.c())
+        self.assertEqual((s["base"], s["price"], s["trend"], s["updated_at_ms"]), ("BTC", 100.0, "восходящий", NOW))
+        self.assertEqual((s["level"]["kind"], s["level"]["price"]), ("resistance", 103.0))
+        self.assertAlmostEqual(s["level"]["dist_pct"], 3.0)
+        self.assertIsNone(s["scenario"])
+
+    def test_scenario_entry_distance(self):
+        s = T.live_status(self.c(scenario=scen(direction="short", entry=102.0, stop=105.0, take=96.0)))
+        self.assertEqual((s["scenario"]["direction"], s["scenario"]["tf"]), ("SHORT", "4h"))
+        self.assertAlmostEqual(s["scenario"]["dist_pct"], 2.0)
+
+    def test_no_levels_or_price(self):
+        s = T.live_status(coin())
+        self.assertIsNone(s["level"])
+        s = T.live_status(coin(price=None))
+        self.assertIsNone(s["level"])
+
+
+class ChartTfs(unittest.TestCase):
+    """5M и 15M — только просмотр графика основных монет; остальным — 1H/4H/1D."""
+
+    def test_gemini(self):
+        self.assertEqual(T.chart_tfs("gemini", "BTCUSD"), ["5m", "15m", "1h", "4h", "1d"])
+        self.assertEqual(T.chart_tfs("gemini", "DOGEUSD"), ["5m", "15m", "1h", "4h", "1d"])
+        self.assertEqual(T.chart_tfs("gemini", "ZECUSD"), ["1h", "4h", "1d"])
+
+    def test_alpaca(self):
+        for s in ("BTC/USD", "ETH/USD", "SOL/USD", "XRP/USD"):
+            self.assertEqual(T.chart_tfs("alpaca", s), ["5m", "15m", "1h", "4h", "1d"], s)
+        self.assertEqual(T.chart_tfs("alpaca", "LINK/USD"), ["1h", "4h", "1d"])
+
+    def test_auto_trading_tfs_unchanged(self):
+        from signal_desk import futures_auto as FA
+        self.assertEqual(FA.TFS, ("4h", "1d"))
+
+
 if __name__ == "__main__":
     unittest.main()
