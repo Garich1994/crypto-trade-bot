@@ -123,6 +123,15 @@ def _num(v, name: str) -> float:
     return x
 
 
+SCENARIO_TFS = ("5m", "15m", "1h", "4h", "1d")
+
+
+def scenario_tf(scenario: str | None) -> str | None:
+    """ТФ позиции агента из ключа сценария «СИМВОЛ:тф:сторона:закрытие_свечи»; у ручной позиции ключа нет — None."""
+    parts = str(scenario or "").split(":")
+    return parts[1] if len(parts) >= 3 and parts[1] in SCENARIO_TFS else None
+
+
 def _quote(quotes: dict, symbol: str):
     """(bid, ask) или None, если котировки нет или она неположительна."""
     q = quotes.get(symbol) if quotes else None
@@ -433,7 +442,8 @@ class FuturesSim:
                                       "qty", "entry_mode", "limit_price", "entry_price", "liq_price", "stop_price",
                                       "take_price", "profile", "entry_fee_usd", "exit_fee_usd", "exit_price",
                                       "exit_reason", "gross_pnl_usd", "net_pnl_usd", "status", "created_at_ms",
-                                      "filled_at_ms", "expires_at_ms", "closed_at_ms")}
+                                      "filled_at_ms", "expires_at_ms", "closed_at_ms", "source", "strategy")}
+            item["tf"] = scenario_tf(p["scenario"])
             if p["status"] == OPEN:
                 v = self._valuate(p, quotes)
                 if v is None:

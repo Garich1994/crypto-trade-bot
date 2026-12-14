@@ -5,7 +5,8 @@
 демонстрационные; signal_desk.alpaca_venue).
 
 GET  /api/owner/terminal/overview          все монеты: цена, изменение за сутки, тренд и сценарии 1H/4H/1D, ликвидность
-GET  /api/owner/terminal/chart?symbol&tf    свечи и анализ одной монеты (1H/4H/1D; 15M — для BTC, ETH, SOL, XRP, DOGE)
+GET  /api/owner/terminal/chart?symbol&tf    свечи и анализ одной монеты (1H/4H/1D; 5M/15M — только просмотр: Gemini —
+                                           BTC, ETH, SOL, XRP, DOGE; Alpaca — BTC, ETH, SOL, XRP)
 GET  /api/owner/terminal/agents             решения агентов по монетам: график, сценарий, риск, новости, итог
 GET  /api/owner/terminal/demo               демосчёт: баланс, позиции, сделки до и после комиссий, точность сценариев
 GET  /api/owner/terminal/settings           настройки демоторговли
@@ -16,6 +17,7 @@ POST /api/owner/terminal/close {position_id}              закрыть дем�
 """
 from __future__ import annotations
 
+import logging
 import math
 import time
 
@@ -29,7 +31,15 @@ from signal_desk import futures_auto as FA_AUTO
 from signal_desk.api import NO_STORE, _adapter, _owner
 from signal_desk.store import Journal
 
-CHART_TFS = ("15m", "1h", "4h", "1d")
+log = logging.getLogger(__name__)
+
+CHART_TFS = ("5m", "15m", "1h", "4h", "1d")
+#: 5M и 15M — только просмотр графика: сканер и автоторговля работают по 4H и 1D (их свечи здесь не используются)
+INTRADAY = ("5m", "15m")
+INTRADAY_NOTE = " · 5M/15M — только просмотр: автоторговля работает по 4H и 1D"
+INTRADAY_BARS = 400                                     # глубина свечей 5M/15M Alpaca для графика и разметки
+INTRADAY_CACHE_MS = {"5m": 60_000, "15m": 120_000}
+_INTRADAY: dict = {}
 STATUS_TEXT = {"LONG SETUP": "LONG", "SHORT SETUP": "SHORT (только наблюдение)", "BLOCKED BY COSTS":
                "не окупает комиссию", "BLOCKED BY RISK": "риск вне правил", "WAIT": "ждать", "NO DATA": "нет данных"}
 NEWS_TEXT = ("Новости по монетам: источник не подключён — права CoinDesk и Cointelegraph не подтверждены (Source "
@@ -129,6 +139,13 @@ async def _alpaca_overview(uid: int) -> web.Response:
                       "venue": "alpaca", "venues": venue_info(), "source": AV.SOURCE_TEXT}, headers=NO_STORE)
 
 
+def chart_tfs(venue: str, sym: str) -> list[str]:
+    """Таймфреймы графика монеты: 5M/15M — у основных монет (Gemini: BTC, ETH, SOL, XRP, DOGE; Alpaca: BTC, ETH,
+    SOL, XRP), у остальных — 1H/4H/1D."""
+    intraday = AV.base(sym) in MAIN_BASES if venue == "alpaca" else sym in data.ANALYSIS
+    return [t for t in CHART_TFS if intraday or t not in INTRADAY]
+
+
 async def api_chart(request: web.Request) -> web.Response:
     uid = _owner(request)
     if _venue(request.query.get("venue")) == "alpaca":
@@ -138,11 +155,11 @@ async def api_chart(request: web.Request) -> web.Response:
     except ValueError as exc:
         raise ApiError(400, str(exc), "bad_request") from None
     tf = request.query.get("tf", "4h")
-    if tf not in CHART_TFS or (tf == "15m" and sym not in data.ANALYSIS):
-        raise ApiError(400, "таймфрейм: 1h, 4h, 1d (15m — только BTC, ETH, SOL, XRP, DOGE)", "bad_request")
+    if tf not in chart_tfs("gemini", sym):
+        raise ApiError(400, "таймфрейм: 1h, 4h, 1d (5m и 15m — только BTC, ETH, SOL, XRP, DOGE)", "bad_request")
     now = int(time.time() * 1000)
     with source_policy.owner_scope(uid):
-        if tf == "15m":
+        if tf in INTRADAY:                                   # 5M и 15M Gemini отдаёт для пяти монет анализа
             snap = await data.fetch(_adapter(), sym, now_ms=now, use_cache=True)
         else:
             snap = await data.fetch_wide(_adapter(), sym, now_ms=now, use_cache=True,
@@ -168,9 +185,10 @@ async def api_chart(request: web.Request) -> web.Response:
     return json_resp({"ok": True, "symbol": sym, "base": universe.base(sym), "tf": tf, "rows": rows[-overlay.SHOWN:],
                       "summary": scanner.tf_summary(an), "levels": levels, "positions": pos, "ta": ta,
                       "quote": snap.get("quote"), "spread_bps": sp, "errors": snap.get("errors"),
-                      "tfs": [t for t in CHART_TFS if t != "15m" or sym in data.ANALYSIS],
+                      "tfs": chart_tfs("gemini", sym),
                       "live": sym in universe.LIVE_SYMBOLS, "venue": "gemini",
-                      "source": "Gemini spot · только закрытые свечи" + (" · 4H собрано из 1H" if tf == "4h" else "")},
+                      "source": "Gemini spot · только закрытые свечи" + (" · 4H собрано из 1H" if tf == "4h" else "")
+                      + (INTRADAY_NOTE if tf in INTRADAY else "")},
                      headers=NO_STORE)
 
 
@@ -194,6 +212,20 @@ def _alpaca_prepare(uid: int, sym: str, now: int) -> dict:
     return AV.snapshot_from(AV.STORE, sym, book, now, errors)
 
 
+def _alpaca_intraday(uid: int, sym: str, tf: str, now: int) -> list:
+    """Закрытые свечи 5M/15M Alpaca для графика (только просмотр): запрос по требованию, кэш в памяти процесса.
+    В хранилище сканера не пишутся и в анализе 4H/1D не участвуют."""
+    from brokers.alpaca import crypto as AC
+    hit = _INTRADAY.get((sym, tf))
+    if hit and now - hit[0] < INTRADAY_CACHE_MS[tf]:
+        return hit[1]
+    step = AC.TF[tf][1]
+    with source_policy.owner_scope(uid):
+        rows = _alpaca_data().bars([sym], tf, now - INTRADAY_BARS * step).get(sym, [])
+    _INTRADAY[(sym, tf)] = (now, rows)
+    return rows
+
+
 async def _alpaca_chart(request: web.Request, uid: int) -> web.Response:
     import asyncio
     try:
@@ -201,14 +233,20 @@ async def _alpaca_chart(request: web.Request, uid: int) -> web.Response:
     except ValueError as exc:
         raise ApiError(400, str(exc), "bad_request") from None
     tf = request.query.get("tf", "4h")
-    if tf not in ("1h", "4h", "1d"):
-        raise ApiError(400, "таймфрейм Alpaca: 1h, 4h, 1d", "bad_request")
+    if tf not in chart_tfs("alpaca", sym):
+        raise ApiError(400, "таймфрейм Alpaca: 1h, 4h, 1d (5m и 15m — только BTC, ETH, SOL, XRP)", "bad_request")
     now = int(time.time() * 1000)
     try:
         snap = await asyncio.to_thread(_alpaca_prepare, uid, sym, now)
     except Exception as e:                                            # noqa: BLE001 — площадка недоступна
         raise ApiError(503, f"данные Alpaca недоступны: {type(e).__name__}", "unavailable") from None
     rows, sp = snap["rows"].get(tf, []), snap.get("spread_bps")
+    if tf in INTRADAY:
+        try:
+            rows = await asyncio.to_thread(_alpaca_intraday, uid, sym, tf, now)
+        except Exception as e:                                        # noqa: BLE001 — свечи 5M/15M недоступны
+            log.warning("свечи Alpaca %s %s не получены (%s): %s", sym, tf, type(e).__name__, str(e)[:200])
+            raise ApiError(503, f"свечи Alpaca {tf.upper()} недоступны: {type(e).__name__}", "unavailable") from None
     an = AV.analyze_tf(sym, tf, rows, now, sp)
     fr = engine.frame(rows[-400:])
     levels = engine.chart_levels(engine.summary(fr, tf)) if len(fr) and an["status"] != "NO DATA" else []
@@ -224,8 +262,9 @@ async def _alpaca_chart(request: web.Request, uid: int) -> web.Response:
     return json_resp({"ok": True, "symbol": sym, "base": AV.base(sym), "tf": tf, "rows": rows[-overlay.SHOWN:],
                       "summary": scanner.tf_summary(an), "levels": levels, "positions": pos, "ta": ta,
                       "quote": snap.get("quote"), "spread_bps": sp, "errors": snap.get("errors"),
-                      "tfs": ["1h", "4h", "1d"], "live": True, "venue": "alpaca",
-                      "source": AV.SOURCE_TEXT + (" · 4H — свечи Alpaca 4Hour" if tf == "4h" else "")},
+                      "tfs": chart_tfs("alpaca", sym), "live": True, "venue": "alpaca",
+                      "source": AV.SOURCE_TEXT + (" · 4H — свечи Alpaca 4Hour" if tf == "4h" else "")
+                      + (INTRADAY_NOTE if tf in INTRADAY else "")},
                      headers=NO_STORE)
 
 
@@ -237,8 +276,8 @@ def _money(v) -> str:
 AGENT_SCOPES = ("main", "all")
 AGENT_STATUSES = ("active", "all")
 MAIN_BASES = ("BTC", "ETH", "SOL", "XRP")
-ACTIVE_KINDS = ("long", "cost")
-KIND_ORDER = {"long": 0, "cost": 1, "watch": 2, "wait": 3}
+ACTIVE_KINDS = ("long", "futures", "cost")
+KIND_ORDER = {"long": 0, "futures": 1, "cost": 2, "watch": 3, "wait": 4}
 
 
 def _fin(x) -> float | None:
@@ -310,11 +349,16 @@ def _quality(s: dict | None, ok: bool) -> str:
     return f"R:R {rr:.2f} до издержек, {rr_net:.2f} после"
 
 
-def agent_card(c: dict, sett: dict, auto: bool, venue: str = "Gemini", fut: dict | None = None) -> dict:
+def agent_card(c: dict, sett: dict, auto: bool, venue: str = "Gemini", fut: dict | None = None,
+               futures: dict | None = None) -> dict:
     """Карточка монеты: направление, вход, стоп, цель, качество и одна фраза-причина (правила и расчёты, без языковой модели).
 
     Стоп или цель ≤ 0 либо не с той стороны от входа — показываются как «—», такой сценарий не активен.
+    `futures` — состояние автоторговли виртуальными фьючерсами по монете (futures_auto.board): при включённой
+    автоторговле SHORT-карточка показывает его вместо «на споте не исполняется».
     """
+    fstat = futures if futures and futures.get("state") else None
+    fut_on = fstat is not None and fstat["state"] not in ("off", "none")   # «none» — у фьючерсов сценария нет
     t4, t1d, t1h = (c["tfs"].get(k) or {} for k in ("4h", "1d", "1h"))
     pats = sorted({p for t in (t1h, t4, t1d) for p in t.get("patterns") or []})
     chart = (f"4H {t4.get('trend') or 'нет данных'}, 1D {t1d.get('trend') or 'нет данных'}"
@@ -369,6 +413,9 @@ def agent_card(c: dict, sett: dict, auto: bool, venue: str = "Gemini", fut: dict
             kind = "long"
             final = "LONG — ждёт исполнения" if auto else "LONG — автоторговля выключена"
             reason = "правило демоторговли, автоторговля включена" if auto else "правило демоторговли, автоторговля выключена"
+    elif s["direction"] == "short" and fut_on:
+        kind, final = "futures", fstat["text"]
+        reason = "SHORT исполняется автоторговлей в виртуальных фьючерсах (демо, заявки брокеру не отправляются)"
     elif s["direction"] == "short":
         kind, final, reason = "watch", "SHORT — только наблюдение", "на споте короткая позиция не исполняется"
     else:
@@ -377,8 +424,10 @@ def agent_card(c: dict, sett: dict, auto: bool, venue: str = "Gemini", fut: dict
     lines = [{"agent": "График", "text": chart},
              {"agent": "Сценарий", "text": f"{s['title']} {tf.upper()} {direction}" if s else "нет сценария"},
              {"agent": "Риск", "text": risk},
-             {"agent": "Новости", "text": "источник не подключён"},
-             {"agent": "Итог", "text": final}]
+             {"agent": "Новости", "text": "источник не подключён"}]
+    if fstat and kind != "futures":
+        lines.append({"agent": "Фьючерсы", "text": fstat["text"]})
+    lines.append({"agent": "Итог", "text": final})
     move = move_line = None
     if s and ok and fut:
         move = FA_AUTO.move_pct(e, s["stop"], s["take"], s["direction"], fut["leverage"], fut["profile"], fut["entry"])
@@ -387,7 +436,34 @@ def agent_card(c: dict, sett: dict, auto: bool, venue: str = "Gemini", fut: dict
     return {"symbol": c["symbol"], "base": c["base"], "price": c.get("price"), "chg24h_pct": c.get("chg24h_pct"),
             "kind": kind, "venue": c.get("venue") or "gemini", "tf": tf, "direction": direction, "entry_mode": entry_mode,
             "entry": entry, "stop": stop, "take": take, "quality": _quality(s, ok), "reason": reason, "lines": lines,
-            "updated_at_ms": c.get("updated_at_ms"), "move": move, "move_text": move_line}
+            "updated_at_ms": c.get("updated_at_ms"), "move": move, "move_text": move_line, "futures": fstat}
+
+
+def live_status(c: dict) -> dict:
+    """«Живой статус анализа» монеты из последнего разбора (без запросов к бирже): цена, тренд 4H, ближайший уровень
+    4H и расстояние до него, вход текущего сценария 4H/1D и расстояние до него, время разбора."""
+    tfs = c.get("tfs") or {}
+    t4 = tfs.get("4h") or {}
+    price = _fin(c.get("price"))
+    has_price = price is not None and price > 0
+    level = None
+    if has_price:
+        near = [("support", _fin(x)) for x in t4.get("supports") or []]
+        near += [("resistance", _fin(x)) for x in t4.get("resistances") or []]
+        near = [(k, p) for k, p in near if p is not None and p > 0]
+        if near:
+            k, p = min(near, key=lambda kp: abs(kp[1] - price))
+            level = {"kind": k, "price": p, "dist_pct": round((p - price) / price * 100, 2)}
+    sc = None
+    for tf in ("4h", "1d"):
+        s = (tfs.get(tf) or {}).get("scenario")
+        e = _fin((s or {}).get("entry"))
+        if s and e is not None and e > 0 and has_price:
+            sc = {"direction": str(s.get("direction") or "").upper(), "tf": tf, "title": s.get("title"),
+                  "status": s.get("status"), "entry": e, "dist_pct": round((e - price) / price * 100, 2)}
+            break
+    return {"symbol": c.get("symbol"), "base": c.get("base"), "price": price, "chg24h_pct": c.get("chg24h_pct"),
+            "trend": t4.get("trend"), "level": level, "scenario": sc, "updated_at_ms": c.get("updated_at_ms")}
 
 
 def _sgn(x: float) -> str:
@@ -421,15 +497,26 @@ async def api_agents(request: web.Request) -> web.Response:
     from signal_desk import futures as _F
     from signal_desk import futures_auto as FA_AUTO
     fut = None
+    board: dict = {}
     j2 = Journal()
     try:
         cfg = FA_AUTO.settings(j2)
         fut = {"leverage": cfg["leverage"], "entry": cfg["entry"], "profile": _F.FuturesSim(j2).settings()["profile"]}
+        try:
+            board = FA_AUTO.board(j2, j2.coins())
+        except Exception:                                  # noqa: BLE001 — экран работает и без статуса фьючерсов
+            log.exception("Агенты: статус автоторговли фьючерсами не получен")
     finally:
         j2.close()
-    cards = [agent_card(st[s], sett, auto, name, fut) for s in syms if s in st]
-    shown, hidden = _select_cards(cards, syms, _main_symbols(venue), scope, status)
+    by_base = {AV.base(s): b for s, b in board.items()}
+    cards = [agent_card(st[s], sett, auto, name, fut, by_base.get(st[s].get("base"))) for s in syms if s in st]
+    main = _main_symbols(venue)
+    shown, hidden = _select_cards(cards, syms, main, scope, status)
+    rank = {b: i for i, b in enumerate(MAIN_BASES)}
+    live = sorted((live_status(st[s]) for s in syms if s in st and s in main),
+                  key=lambda x: rank.get(x["base"], len(rank)))
     return json_resp({"ok": True, "cards": shown, "news": NEWS_TEXT, "venue": venue, "hidden_count": hidden,
+                      "live": live, "futures_auto": bool(cfg["enabled"]),
                       "note": "Агенты — правила и расчёты (без языковой модели): анализ графика, сценарии стратегий, "
                               "риск и издержки. Решение о демосделке — по правилам docs/DEMO_FORWARD_PREREG.md."},
                      headers=NO_STORE)

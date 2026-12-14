@@ -515,8 +515,19 @@ class AlpacaHttp(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(c["rows"])
         self.assertTrue(c["ta"]["ok"])
         self.assertIn("Alpaca", c["source"])
+        self.assertEqual(c["tfs"], ["5m", "15m", "1h", "4h", "1d"])           # 5M/15M — просмотр основных монет
+        step = 900_000
+        last = int(time.time() * 1000) // step * step - step
+        self.fake.bars[("BTC/USD", "15m")] = [[last - i * step, 100.0, 101.0, 99.0, 100.5, 3.0] for i in range(399, -1, -1)]
         r = await self.client.get("/api/owner/terminal/chart?symbol=BTC&tf=15m&venue=alpaca", headers=bearer(to))
-        self.assertEqual(r.status, 400)
+        self.assertEqual(r.status, 200, await r.text())
+        c15 = await r.json()
+        self.assertEqual(c15["tf"], "15m")
+        self.assertTrue(c15["rows"])
+        self.assertIn("только просмотр", c15["source"])
+        for bad in ("symbol=LINK&tf=15m", "symbol=BTC&tf=1m"):
+            r = await self.client.get(f"/api/owner/terminal/chart?{bad}&venue=alpaca", headers=bearer(to))
+            self.assertEqual(r.status, 400, bad)
         r = await self.client.post("/api/owner/terminal/open", json={"symbol": "BTC", "usd": 100, "stop": 90, "take": 120,
                                                                      "venue": "alpaca"}, headers=bearer(to, True))
         self.assertEqual(r.status, 503)

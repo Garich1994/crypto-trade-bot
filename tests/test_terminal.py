@@ -376,8 +376,10 @@ class TerminalHttp(unittest.IsolatedAsyncioTestCase):
         from tests.test_http import OWNER as HO, bearer
         to = await self.base.login(HO)
         ag = await (await self.client.get("/api/owner/terminal/agents", headers=bearer(to))).json()
-        self.assertEqual(set(ag), {"ok", "cards", "news", "venue", "hidden_count", "note"})       # форма ответа сохранена
+        self.assertEqual(set(ag), {"ok", "cards", "news", "venue", "hidden_count", "note",       # форма ответа сохранена
+                                   "live", "futures_auto"})                                    # + живой статус и фьючерсы
         self.assertEqual((ag["venue"], ag["hidden_count"], ag["cards"]), ("gemini", 0, []))     # пустой журнал
+        self.assertEqual((ag["live"], ag["futures_auto"]), ([], False))
         ag = await (await self.client.get("/api/owner/terminal/agents?scope=all&status=all", headers=bearer(to))).json()
         self.assertEqual(ag["hidden_count"], 0)
         for q in ("scope=some", "status=wait"):

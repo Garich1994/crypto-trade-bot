@@ -10,8 +10,10 @@ let TF = "4h";
 let Q = "";
 let LWC = null;
 let CHART = null;
-const DETAIL = ["BTCUSD", "ETHUSD", "SOLUSD", "XRPUSD", "DOGEUSD"];        // для них есть 15M
-const TFL = { "15m": "15M", "1h": "1H", "4h": "4H", "1d": "1D" };
+// 5M и 15M — только просмотр графика (автоторговля — по 4H и 1D): Gemini — пять монет анализа, Alpaca — четыре основные
+const DETAIL = { gemini: ["BTCUSD", "ETHUSD", "SOLUSD", "XRPUSD", "DOGEUSD"], alpaca: ["BTC/USD", "ETH/USD", "SOL/USD", "XRP/USD"] };
+const INTRADAY = ["5m", "15m"];
+const TFL = { "5m": "5M", "15m": "15M", "1h": "1H", "4h": "4H", "1d": "1D" };
 const ST = { "LONG SETUP": ["up", "LONG"], "SHORT SETUP": ["down", "SHORT · только наблюдение"],
   "BLOCKED BY COSTS": ["muted", "не окупает комиссию"], "BLOCKED BY RISK": ["muted", "риск вне правил"],
   WAIT: ["muted", "ждать"], "NO DATA": ["muted", "нет данных"] };
@@ -105,17 +107,38 @@ function whenSized(box, fn) {
   ro.observe(box);
 }
 
-/** Сделка, открытая с экрана фьючерсов: её уровни рисуются на графике этой монеты. Не сохраняется между перезапусками. */
+/** Сделка, открытая с экрана фьючерсов: её уровни рисуются на графике этой монеты. Не сохраняется между перезапусками.
+ *  Пока включён режим сделки (FOCUS), на графике только свечи, объём и линии сделки — слои анализа временно скрыты,
+ *  сохранённый выбор слоёв не меняется. */
 let TRADE = null;
-export function showTrade(t) { TRADE = t ? { ...t } : null; }
+let FOCUS = false;
+let LEGEND = null;
+export function showTrade(t) { TRADE = t ? { ...t, fresh: true } : null; FOCUS = Boolean(t); }
+
+/** Позиция виртуальных фьючерсов → график её монеты (Alpaca) на её ТФ с линиями входа, стопа, цели и ликвидации. */
+export function openTrade(p) {
+  showTrade({ symbol: p.symbol, side: p.side, status: p.status, tf: p.tf, entry: p.entry_price, stop: p.stop_price,
+    take: p.take_price, liq: p.liq_price, limit: p.limit_price, exit: p.exit_price });
+  location.hash = "#/market?v=alpaca&s=" + encodeURIComponent(p.symbol);
+}
+
+function tradeNote(LC, box) {
+  const t = TRADE;
+  const btn = el("button", { class: "sm" }, FOCUS ? "Показать индикаторы" : "Только сделка");
+  btn.onclick = () => { FOCUS = !FOCUS; if (LEGEND) LEGEND.hidden = FOCUS; if (LAST) draw(LC, box, LAST); };
+  return el("div", { class: "note trade-note" }, el("span", {}, "Сделка " + (t.side === "long" ? "LONG" : "SHORT") + " " + t.symbol
+    + (t.tf ? " " + t.tf.toUpperCase() : "") + " · линии: вход, стоп, цель, ликвидация (модель)"
+    + (FOCUS ? " · индикаторы скрыты" : "")), btn);
+}
 
 function draw(LC, box, d) {
   if (CHART) { try { CHART.remove(); } catch { /* уже удалён */ } CHART = null; }
-  const ta = d.ta && d.ta.ok ? d.ta : null;
+  const mine = Boolean(TRADE && TRADE.symbol === SYM);
+  const focus = mine && FOCUS;
+  const ta = d.ta && d.ta.ok && !focus ? d.ta : null;
   const wrap = el("div", { class: "lwc" + (TA.rsi && ta ? " with-rsi" : "") + (TA.macd && ta ? " with-macd" : "") });
   box.replaceChildren(wrap);
-  if (TRADE && TRADE.symbol === SYM) box.prepend(el("div", { class: "note" }, "Сделка " + (TRADE.side === "long" ? "LONG" : "SHORT") + " " + TRADE.symbol
-    + " · линии на графике: вход, стоп, цель, ликвидация (модель)"));
+  if (mine) box.prepend(tradeNote(LC, box));
   const col = { ok: css("--ok"), bad: css("--bad"), ac: css("--ac"), warn: css("--warn"), tx: css("--tx"), tx2: css("--tx2"),
     tx3: css("--tx3"), line: css("--line"), font: css("--font") };
   const ch = LC.createChart(wrap, { autoSize: true,
@@ -124,7 +147,14 @@ function draw(LC, box, d) {
     grid: { vertLines: { color: col.line }, horzLines: { color: col.line } }, crosshair: { mode: LC.CrosshairMode.Normal },
     rightPriceScale: { borderColor: col.line }, timeScale: { borderColor: col.line, timeVisible: d.tf !== "1d", secondsVisible: false },
     localization: { locale: "ru-RU", timeFormatter: (t) => new Date(t * 1000).toISOString().replace("T", " ").slice(0, 16) + "Z" } });
-  const c = ch.addSeries(LC.CandlestickSeries, { upColor: col.ok, downColor: col.bad, borderVisible: false, wickUpColor: col.ok, wickDownColor: col.bad });
+  // в режиме сделки шкала включает все её линии (вход, стоп, цель, ликвидация), иначе ликвидация уходит за край графика
+  const levels = focus ? [TRADE.entry, TRADE.stop, TRADE.take, TRADE.liq, TRADE.limit].map(Number).filter((x) => Number.isFinite(x) && x > 0) : [];
+  const autoscale = levels.length ? { autoscaleInfoProvider: (orig) => {
+    const r = orig();
+    if (!r || !r.priceRange) return r;
+    return { ...r, priceRange: { minValue: Math.min(r.priceRange.minValue, ...levels), maxValue: Math.max(r.priceRange.maxValue, ...levels) } };
+  } } : {};
+  const c = ch.addSeries(LC.CandlestickSeries, { upColor: col.ok, downColor: col.bad, borderVisible: false, wickUpColor: col.ok, wickDownColor: col.bad, ...autoscale });
   c.setData(d.rows.map((r) => ({ time: r[0] / 1000, open: r[1], high: r[2], low: r[3], close: r[4] })));
   if (TRADE && TRADE.symbol === SYM) {
     const lines = [
@@ -175,14 +205,16 @@ function draw(LC, box, d) {
       line(ta.macd.line, col.ac, 1, 0, "MACD", pane); line(ta.macd.avg, col.warn, 1, 0, "", pane);
     }
     try { ch.panes().slice(1).forEach((p) => p.setHeight(96)); } catch { /* высота панели — по умолчанию */ }
-  } else {
+  } else if (!focus) {
     const s = d.summary || {};
     (s.supports || []).forEach((p, i) => pl(c, p, col.ok, "поддержка" + (i ? " 2" : ""), 3));
     (s.resistances || []).forEach((p, i) => pl(c, p, col.bad, "сопротивление" + (i ? " 2" : ""), 3));
   }
   const sc = (d.summary || {}).scenario;
-  if (sc && sc.direction === "long") { pl(c, sc.entry, col.ac, "точка входа", 0); pl(c, sc.stop, col.bad, "стоп", 0); pl(c, sc.take, col.ok, "цель", 0); }
-  for (const p of d.positions || []) { pl(c, p.entry_price, col.ac, "демо: вход", 1); pl(c, p.stop_price, col.bad, "демо: стоп", 1); pl(c, p.take_price, col.ok, "демо: цель", 1); }
+  if (!focus) {                                         // в режиме сделки — только её линии, правая шкала не перегружена
+    if (sc && sc.direction === "long") { pl(c, sc.entry, col.ac, "точка входа", 0); pl(c, sc.stop, col.bad, "стоп", 0); pl(c, sc.take, col.ok, "цель", 0); }
+    for (const p of d.positions || []) { pl(c, p.entry_price, col.ac, "демо: вход", 1); pl(c, p.stop_price, col.bad, "демо: стоп", 1); pl(c, p.take_price, col.ok, "демо: цель", 1); }
+  }
   const n = d.rows.length;
   whenSized(wrap, () => { if (n > VISIBLE) ch.timeScale().setVisibleLogicalRange({ from: n - VISIBLE, to: n + 3 }); else ch.timeScale().fitContent(); });
   CHART = ch;
@@ -269,7 +301,12 @@ export async function render(box, { force }) {
   const hit = coins.find((c) => c.symbol === SYMS[V] || c.base === SYMS[V]);
   if (hit) SYMS[V] = hit.symbol; else if (coins.length) SYMS[V] = coins[0].symbol;
   SYM = SYMS[V];
-  if (TF === "15m" && (V === "alpaca" || !DETAIL.includes(SYM))) TF = "4h";
+  if (TRADE && TRADE.fresh && TRADE.symbol === SYM) {   // график открыт по сделке — сразу её ТФ
+    TRADE.fresh = false;
+    if (TRADE.tf && TFL[TRADE.tf]) TF = TRADE.tf;
+  }
+  if (TRADE && TRADE.symbol !== SYM) FOCUS = false;      // другая монета — обычный вид
+  if (INTRADAY.includes(TF) && !(DETAIL[V] || []).includes(SYM)) TF = "4h";
   const vinfo = (ov.venues || {})[V];
   const longs = coins.filter((c) => ["4h", "1d"].some((t) => ((c.tfs[t] || {}).scenario || {}).status === "LONG SETUP")).length;
   const ax = ov.auto_exec || {};
@@ -313,8 +350,10 @@ export async function render(box, { force }) {
     }));
   const chartBox = el("div", { class: "chartbox" });
   const LC = await lib();
+  LEGEND = LC ? legend(LC, chartBox) : null;
+  if (LEGEND) LEGEND.hidden = Boolean(TRADE && TRADE.symbol === SYM && FOCUS);
   const right = el("div", { class: "card", style: "display:grid;gap:var(--sp-4)" }, tfs, chartBox,
-    LC ? legend(LC, chartBox) : null, five(d),
+    LEGEND, five(d),
     el("div", { class: "muted" }, `${d.source} · оборот ${usd(cur.liq_usd, 0)}/сутки · обновлено ${ago(cur.updated_at_ms)}`),
     manual(d, vinfo));
   box.replaceChildren(el("div", { class: "tm" }, vb, top, el("div", { class: "split" }, el("div", { class: "coins" }, search, list), right)));
