@@ -60,6 +60,10 @@ class FuturesError(ValueError):
     code = "bad_request"
 
 
+class FuturesRetry(FuturesError):
+    """Временная причина отказа (маржа занята, нет котировки, лимит исполнился бы сразу): можно повторить позже."""
+
+
 @dataclass(frozen=True)
 class FeeProfile:
     key: str
@@ -242,7 +246,7 @@ class FuturesSim:
         for p in open_:
             v = self._valuate(p, quotes)
             if v is None:
-                raise FuturesError(f"нет котировки для оценки позиции {p['symbol']}")
+                raise FuturesRetry(f"нет котировки для оценки позиции {p['symbol']}")
             unreal += v["unrealized_net_usd"]
         return self.capital + self._realized_net() + unreal
 
@@ -271,7 +275,7 @@ class FuturesSim:
         fp = fee_profiles()[profile]
         q = _quote(quotes, symbol)
         if q is None:
-            raise FuturesError(f"нет котировки {symbol}: открыть позицию нельзя")
+            raise FuturesRetry(f"нет котировки {symbol}: открыть позицию нельзя")
         bid, ask = q
         if entry_mode == "market":
             entry = ask if side == "long" else bid
@@ -281,10 +285,10 @@ class FuturesSim:
             if lim <= 0:
                 raise FuturesError("цена лимитной заявки должна быть положительной")
             if side == "long" and lim >= ask:
-                raise FuturesError("лимит лонга должен быть ниже текущего ASK; иначе заявка исполнилась бы сразу — "
+                raise FuturesRetry("лимит лонга должен быть ниже текущего ASK; иначе заявка исполнилась бы сразу — "
                                    "выберите вход по рынку")
             if side == "short" and lim <= bid:
-                raise FuturesError("лимит шорта должен быть выше текущего BID; иначе заявка исполнилась бы сразу — "
+                raise FuturesRetry("лимит шорта должен быть выше текущего BID; иначе заявка исполнилась бы сразу — "
                                    "выберите вход по рынку")
             entry = lim
         if size_mode == "usd":
@@ -293,18 +297,12 @@ class FuturesSim:
             pct = _num(size, "процент от депозита")
             if not 0 < pct <= 100:
                 raise FuturesError("процент от депозита: от 0 до 100")
-            try:
-                margin = self.equity(quotes) * pct / 100
-            except FuturesError as exc:
-                raise FuturesError(str(exc)) from None
+            margin = self.equity(quotes) * pct / 100
         else:
             raise FuturesError("размер входа: usd (сумма $) или pct (процент депозита)")
         margin = round(margin, 2)
         if margin < 1:
             raise FuturesError("сумма маржи — не меньше $1")
-        if self._margin_in_use() + margin > self.capital:
-            raise FuturesError(f"маржи не хватает: свободно ${self.capital - self._margin_in_use():,.2f}, "
-                               f"нужно ${margin:,.2f}")
         notional = round(margin * lev, 2)
         qty = notional / entry
         liq = liquidation_price(side, entry, lev)
@@ -312,8 +310,6 @@ class FuturesSim:
         check_levels(side, entry, stop, take, liq)
         own = self._open_unrealized(quotes)                 # fail-closed: без котировки позиции — отказ
         pid = "fut_" + uuid.uuid4().hex[:16]
-        res = self.risk.reserve(contour=CONTOUR, account=ACCOUNT, symbol=symbol, usd=notional,
-                                own_unrealized=own, position_id=pid, now_ms=now)
         market = entry_mode == "market"
         row = {"position_id": pid, "symbol": symbol, "side": side, "leverage": lev, "margin_usd": margin,
                "notional_usd": notional, "qty": qty, "entry_mode": entry_mode, "limit_price": lim,
@@ -324,17 +320,25 @@ class FuturesSim:
                "filled_at_ms": now if market else None,
                "expires_at_ms": None if market else now + timeout * 60_000, "closed_at_ms": None,
                "source": source, "scenario": scenario}
-        try:
-            with self.journal._lock:  # noqa: SLF001
-                db = self.journal._db()  # noqa: SLF001
-                cols = ", ".join(row)
-                db.execute(f"INSERT INTO futures_positions ({cols}) VALUES ({', '.join('?' for _ in row)})",
-                           list(row.values()))
-                db.commit()
-        except Exception as exc:
-            self.risk.settle(res, None, f"ошибка записи: {exc}")
-            raise
-        self.risk.settle(res, pid, "открыто" if market else "ожидает лимитной заявки")
+        # Проверка маржи, резерв Risk Manager и запись позиции — одним шагом под общей блокировкой.
+        # Иначе два одновременных открытия (ручное и авто-проход) оба проходят проверку маржи и вместе её превышают.
+        with RK.LOCK:
+            if self._margin_in_use() + margin > self.capital:
+                raise FuturesRetry(f"маржи не хватает: свободно ${self.capital - self._margin_in_use():,.2f}, "
+                                   f"нужно ${margin:,.2f}")
+            res = self.risk.reserve(contour=CONTOUR, account=ACCOUNT, symbol=symbol, usd=notional,
+                                    own_unrealized=own, position_id=pid, now_ms=now)
+            try:
+                with self.journal._lock:  # noqa: SLF001
+                    db = self.journal._db()  # noqa: SLF001
+                    cols = ", ".join(row)
+                    db.execute(f"INSERT INTO futures_positions ({cols}) VALUES ({', '.join('?' for _ in row)})",
+                               list(row.values()))
+                    db.commit()
+            except Exception as exc:
+                self.risk.settle(res, None, f"ошибка записи: {exc}")
+                raise
+            self.risk.settle(res, pid, "открыто" if market else "ожидает лимитной заявки")
         return {"position_id": pid, "status": row["status"], "entry_price": entry, "liq_price": liq,
                 "notional_usd": notional, "margin_usd": margin, "qty": qty}
 

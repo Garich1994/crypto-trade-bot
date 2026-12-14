@@ -9,6 +9,7 @@ POST /api/owner/terminal/futures/settings   — профиль комиссий 
 from __future__ import annotations
 
 import asyncio
+import logging
 
 from aiohttp import web
 
@@ -27,23 +28,40 @@ def _system_owner() -> int | None:
     return ids[0] if ids else None
 
 
+log = logging.getLogger(__name__)
+NO_QUOTES_LOG_EVERY_SEC = 300
+
+
+def no_quotes_should_log(state: dict, now: float) -> bool:
+    """Предупреждение об отсутствии котировок в фоновом цикле — не чаще раза в NO_QUOTES_LOG_EVERY_SEC секунд."""
+    last = state.get("last")
+    if last is None or now - last >= NO_QUOTES_LOG_EVERY_SEC:
+        state["last"] = now
+        return True
+    return False
+
+
 def _quotes_sync(symbols, owner: int | None = None) -> dict:
     """Котировки Alpaca (только чтение). Источник «только для владельца»: запрос идёт внутри owner_scope.
-    Ошибка или отказ политики — пустой словарь: оценки нет, новых позиций нет (это честное состояние)."""
+    Ошибка или отказ политики — пустой словарь: оценки нет, новых позиций нет. Причина пишется в лог."""
     from brokers.alpaca.crypto import CryptoData
     from market_data import source_policy
     uid = owner if owner is not None else _system_owner()
     if uid is None:
+        log.warning("котировки фьючерсов не запрошены: OWNER_TELEGRAM_IDS не задан — оценка счёта и стопы не работают")
         return {}
     try:
         with source_policy.owner_scope(uid):
             books = CryptoData().orderbooks(list(symbols))
-    except Exception:                                    # noqa: BLE001 — без котировок счёт честно не оценивается
+    except Exception as exc:                             # noqa: BLE001 — без котировок счёт честно не оценивается
+        log.warning("котировки фьючерсов не получены (%s): %s", type(exc).__name__, str(exc)[:200])
         return {}
     out = {}
     for sym, b in (books or {}).items():
         if b and b.get("bid") is not None and b.get("ask") is not None:
             out[sym] = {"bid": float(b["bid"]), "ask": float(b["ask"])}
+    if not out:
+        log.warning("котировки фьючерсов пусты: запрошено %d, получено 0", len(list(symbols)))
     return out
 
 

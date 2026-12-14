@@ -181,9 +181,13 @@ async def _futures_loop() -> None:
     """Раз в 15 секунд проверяет стопы, цели, ликвидации и лимитные заявки виртуальных фьючерсов.
     Без этого стоп срабатывал бы только при открытом экране. Котировки запрашиваются, только если есть
     активные позиции или заявки. Сбой не роняет бота."""
+    import time as _time
+
     from signal_desk import futures as _F
     from signal_desk import futures_api as _fa
     from signal_desk.store import Journal
+
+    no_quotes_state: dict = {}
 
     def _active() -> bool:
         j = Journal()
@@ -230,8 +234,11 @@ async def _futures_loop() -> None:
                         logging.info("Виртуальные фьючерсы: %s", e)
                     if auto:
                         res = await asyncio.to_thread(_auto, quotes)
-                        if res.get("opened") or res.get("refused"):
+                        if res.get("opened") or res.get("errors"):
                             logging.info("Автоторговля агентов (виртуальные фьючерсы): %s", res)
+                elif _fa.no_quotes_should_log(no_quotes_state, _time.monotonic()):
+                    logging.warning("Виртуальные фьючерсы: котировок нет — стопы, цели и ликвидации не проверяются "
+                                    "(открытых позиций и заявок: %s, автоторговля: %s)", active, auto)
         except Exception:
             logging.exception("Ошибка проверки виртуальных фьючерсов")
         await asyncio.sleep(FUTURES_TICK_SEC)

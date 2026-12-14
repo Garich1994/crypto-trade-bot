@@ -41,6 +41,7 @@ CREATE TABLE IF NOT EXISTS risk_marks (account TEXT PRIMARY KEY, unrealized_usd 
 """
 
 _LOCK = threading.RLock()             # один процесс бота: все контуры проверяют и резервируют по очереди
+LOCK = _LOCK                          # публичное имя: симулятор фьючерсов держит её от проверки маржи до записи
 
 
 class RiskBlocked(Exception):

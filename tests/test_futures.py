@@ -280,5 +280,41 @@ class StatsAndView(Env):
         self.assertEqual(v2["account"]["unmarked"], ["BTC/USD"])
 
 
+class MarginRace(Env):
+    def test_concurrent_opens_cannot_exceed_capital(self):
+        import threading
+        import time
+        from unittest import mock
+        # свободно $150 маржи: одна позиция по $100 проходит, вторая — нет, даже при одновременных запросах
+        self.sim.capital = 150.0
+        quotes = {"BTC/USD": {"bid": 99.9, "ask": 100.0}, "ETH/USD": {"bid": 99.9, "ask": 100.0}}
+        real = F.FuturesSim._margin_in_use
+
+        def slow(sim_self):
+            value = real(sim_self)
+            time.sleep(0.2)                     # окно между проверкой маржи и записью позиции
+            return value
+
+        results = []
+
+        def worker(sym):
+            try:
+                r = self.sim.open(symbol=sym, side="long", leverage=10, size_mode="usd", size=100.0,
+                                  stop=95.0, take=110.0, quotes=quotes, now_ms=T0 * MS)
+                results.append(("ok", r["position_id"]))
+            except F.FuturesError as exc:
+                results.append(("err", str(exc)))
+
+        with mock.patch.object(F.FuturesSim, "_margin_in_use", slow):
+            threads = [threading.Thread(target=worker, args=(s,)) for s in ("BTC/USD", "ETH/USD")]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(10)
+        self.assertEqual(len([r for r in results if r[0] == "ok"]), 1, results)
+        active = [p for p in self.sim._all() if p["status"] in ("open", "pending_limit")]  # noqa: SLF001
+        self.assertEqual(len(active), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

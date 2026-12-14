@@ -148,6 +148,31 @@ class Run(Env):
         rows = self.positions()
         self.assertEqual(rows, [("BTC/USD", "long", "pending_limit", "agent", rows[0][4])])
 
+    def test_temporary_refusal_does_not_burn_scenario(self):
+        from unittest import mock
+        # временная причина (дневной лимит): сценарии остаются доступными для следующего прохода
+        self.on()
+        real_open = F.FuturesSim.open
+        calls = {"n": 0}
+
+        def daily_limit_first(sim, **kw):
+            calls["n"] += 1
+            if calls["n"] <= 2:
+                raise RK.RiskBlocked("дневной результат $-120.00 при лимите −$100: новые позиции запрещены")
+            return real_open(sim, **kw)
+
+        with mock.patch.object(F.FuturesSim, "open", daily_limit_first):
+            first = A.run(self.journal, QUOTES, clock=self.clock_fn)
+            second = A.run(self.journal, QUOTES, clock=self.clock_fn)
+        self.assertEqual((first["refused"], second["opened"]), (2, 2))
+        self.assertEqual(len(self.positions()), 2)
+        # окончательная причина (уровни стопа неверны): сценарий списывается и больше не исполняется
+        self.journal.coins = lambda: {"SOL/USD": coin({"4h": scen("LONG SETUP", "long", 20.0, 21.0, 22.0)})}
+        bad_first = A.run(self.journal, QUOTES, clock=self.clock_fn)
+        bad_again = A.run(self.journal, QUOTES, clock=self.clock_fn)
+        self.assertEqual(bad_first["refused"], 1)
+        self.assertEqual((bad_again["refused"], bad_again["opened"]), (0, 0))
+
 
 class MovePct(unittest.TestCase):
     def test_long_example_after_profile_fees(self):

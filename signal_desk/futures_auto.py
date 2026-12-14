@@ -7,11 +7,13 @@
 """
 from __future__ import annotations
 
+import logging
 import time
 
 from signal_desk import futures as F
 from signal_desk import risk as RK
 
+log = logging.getLogger(__name__)
 SOURCE = "agent"
 TFS = ("4h", "1d")
 SETUP_SIDE = {"LONG SETUP": "long", "SHORT SETUP": "short"}
@@ -120,35 +122,62 @@ def recent_log(j, limit: int = 20) -> list[dict]:
     return [dict(zip(("at_ms", "symbol", "tf", "side", "status", "detail"), r)) for r in rows]
 
 
+def _log_retry(j, c: dict, detail: str, now_ms: int) -> None:
+    """Временный отказ: сценарий остаётся доступным. Проход идёт каждые 15 с, поэтому в журнал пишется
+    только первая причина и смена причины, а не каждый повтор."""
+    key = "fut_auto_try:" + c["key"]
+    prev = j.get_setting(key)
+    if prev and prev["value"] == detail[:300]:
+        return
+    j.set_setting(key, detail[:300], "agent")
+    _log(j, c, "refused", "временный отказ, повтор позже: " + detail, now_ms)
+
+
 def run(j, quotes: dict, *, clock=time.time) -> dict:
-    """Один проход автоторговли. Возвращает сводку; при выключенном переключателе ничего не делает."""
+    """Один проход автоторговли. Возвращает сводку; при выключенном переключателе ничего не делает.
+
+    Отказы делятся на два вида. Временные (дневной лимит, маржа, нет котировки, лимит исполнился бы сразу,
+    «нет свежей оценки» других счетов) не списывают сценарий: он повторится на следующем проходе, пока его свеча
+    актуальна. Окончательные (неверные уровни и параметры) списывают сценарий навсегда. Неизвестная ошибка не
+    списывает сценарий и пишется в лог с трассировкой."""
     cfg = settings(j)
     if not cfg["enabled"]:
-        return {"status": "off", "opened": 0, "refused": 0, "skipped": 0}
+        return {"status": "off", "opened": 0, "refused": 0, "skipped": 0, "errors": 0}
     now = int(clock() * 1000)
     sim = F.FuturesSim(j, clock=clock)
     active = {r[0] for r in j._db().execute(  # noqa: SLF001
         "SELECT symbol FROM futures_positions WHERE status IN ('open','pending_limit')").fetchall()}
-    counts = {"opened": 0, "refused": 0, "skipped": 0}
+    counts = {"opened": 0, "refused": 0, "skipped": 0, "errors": 0}
     for c in candidates(j.coins()):
-        if j.get_setting("fut_auto:" + c["key"]):
-            continue                                   # этот сценарий уже исполнялся
+        claim = "fut_auto:" + c["key"]
+        if j.get_setting(claim):
+            continue                                   # сценарий уже исполнен или окончательно отклонён
         if c["symbol"] in active:
             counts["skipped"] += 1
             continue                                   # на монете уже есть активная позиция
-        j.set_setting("fut_auto:" + c["key"], "claimed", "agent")
         try:
             r = sim.open(symbol=c["symbol"], side=c["side"], leverage=cfg["leverage"], size_mode=cfg["size_mode"],
                          size=cfg["size"], stop=c["stop"], take=c["take"], entry_mode=cfg["entry"],
                          limit_price=c["entry"] if cfg["entry"] == "limit" else None, quotes=quotes,
                          now_ms=now, source=SOURCE, scenario=c["key"])
-            counts["opened"] += 1
-            active.add(c["symbol"])
-            _log(j, c, "opened", f"позиция {r['position_id']}, статус {r['status']}", now)
-        except (F.FuturesError, RK.RiskBlocked) as exc:
+        except (RK.RiskBlocked, F.FuturesRetry) as exc:      # временная причина: сценарий не списывается
+            counts["refused"] += 1
+            _log_retry(j, c, str(exc), now)
+            continue
+        except F.FuturesError as exc:                        # окончательная причина: сценарий списывается
+            j.set_setting(claim, "rejected", "agent")
             counts["refused"] += 1
             _log(j, c, "refused", str(exc), now)
-    return {"status": "ok", **counts}
+            continue
+        except Exception as exc:                             # noqa: BLE001 — неизвестная ошибка: не списываем, в лог
+            counts["errors"] += 1
+            log.exception("Автоторговля: сбой сценария %s: %s", c["key"], exc)
+            continue
+        j.set_setting(claim, "opened", "agent")
+        counts["opened"] += 1
+        active.add(c["symbol"])
+        _log(j, c, "opened", f"позиция {r['position_id']}, статус {r['status']}", now)
+    return {"status": "error" if counts["errors"] else "ok", **counts}
 
 
 def move_pct(entry: float, stop: float, take: float, side: str, leverage: int, profile: str,

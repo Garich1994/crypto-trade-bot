@@ -387,6 +387,20 @@ class TerminalHttp(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(r.status, 200, await r.text())
         self.assertEqual((await r.json())["venue"], "alpaca")
 
+    async def test_agents_coin_without_scenario_does_not_crash(self):
+        # регрессия (PR #49 → #50): монета без сценария давала 500 (UnboundLocalError) на /agents
+        from unittest import mock
+        from tests.test_http import OWNER as HO, bearer
+        from signal_desk.store import Journal
+        to = await self.base.login(HO)
+        coins = {"BTC/USD": {"symbol": "BTC/USD", "base": "BTC", "price": 100.0, "chg24h_pct": 1.0,
+                             "bar_1h_ms": 1_797_000_000_000, "tfs": {"4h": {}, "1d": {}, "1h": {}}}}
+        with mock.patch.object(Journal, "coins", lambda self: coins):
+            r = await self.client.get("/api/owner/terminal/agents?venue=alpaca&scope=all&status=all",
+                                      headers=bearer(to))
+        self.assertEqual(r.status, 200, await r.text())
+        self.assertIn("cards", await r.json())
+
 
 if __name__ == "__main__":
     unittest.main()

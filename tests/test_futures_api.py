@@ -153,5 +153,39 @@ class QuoteOwnerScope(unittest.TestCase):
             self.assertEqual(FA._quotes_sync(["BTC/USD"], 424242), {})
 
 
+class QuoteLogging(unittest.TestCase):
+    """Пустые котировки не скрываются молча: нет владельца и ошибка запроса пишутся в лог."""
+
+    def test_missing_owner_is_logged(self):
+        with mock.patch("core.roles.owner_ids", return_value=set()), \
+             self.assertLogs("signal_desk.futures_api", level="WARNING") as cm:
+            out = FA._quotes_sync(["BTC/USD"])
+        self.assertEqual(out, {})
+        self.assertTrue(any("OWNER_TELEGRAM_IDS" in m for m in cm.output), cm.output)
+
+    def test_fetch_error_is_logged_with_type(self):
+        from brokers.alpaca import crypto as C
+
+        class Broken:
+            def orderbooks(self_inner, symbols):
+                raise RuntimeError("сеть недоступна")
+
+        with mock.patch.object(C, "CryptoData", Broken), \
+             mock.patch("core.roles.owner_ids", return_value={424242}), \
+             self.assertLogs("signal_desk.futures_api", level="WARNING") as cm:
+            out = FA._quotes_sync(["BTC/USD"], 424242)
+        self.assertEqual(out, {})
+        self.assertTrue(any("RuntimeError" in m for m in cm.output), cm.output)
+
+
+class NoQuotesThrottle(unittest.TestCase):
+    def test_warning_repeats_at_most_every_five_minutes(self):
+        state = {}
+        self.assertTrue(FA.no_quotes_should_log(state, 1000.0))
+        self.assertFalse(FA.no_quotes_should_log(state, 1015.0))
+        self.assertFalse(FA.no_quotes_should_log(state, 1299.0))
+        self.assertTrue(FA.no_quotes_should_log(state, 1300.0))
+
+
 if __name__ == "__main__":
     unittest.main()
