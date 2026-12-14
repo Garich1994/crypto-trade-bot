@@ -172,6 +172,8 @@ class FuturesSim:
                 db.execute("ALTER TABLE futures_positions ADD COLUMN source TEXT NOT NULL DEFAULT 'manual'")
             if "scenario" not in have:
                 db.execute("ALTER TABLE futures_positions ADD COLUMN scenario TEXT")
+            if "strategy" not in have:
+                db.execute("ALTER TABLE futures_positions ADD COLUMN strategy TEXT")
             db.commit()
 
     # ------------------------------------------------------------------ хранение
@@ -254,7 +256,8 @@ class FuturesSim:
     def open(self, *, symbol: str, side: str, leverage: int, size_mode: str = "usd", size: float,
              stop: float, take: float, entry_mode: str = "market", limit_price: float | None = None,
              timeout_min: int | None = None, profile: str | None = None, quotes: dict,
-             now_ms: int | None = None, source: str = "manual", scenario: str | None = None) -> dict:
+             now_ms: int | None = None, source: str = "manual", scenario: str | None = None,
+             strategy: str | None = None) -> dict:
         now = self._now() if now_ms is None else now_ms
         if symbol not in SYMBOLS:
             raise FuturesError("монеты демофьючерсов: " + ", ".join(SYMBOLS))
@@ -319,7 +322,7 @@ class FuturesSim:
                "status": OPEN if market else PENDING, "created_at_ms": now,
                "filled_at_ms": now if market else None,
                "expires_at_ms": None if market else now + timeout * 60_000, "closed_at_ms": None,
-               "source": source, "scenario": scenario}
+               "source": source, "scenario": scenario, "strategy": strategy}
         # Проверка маржи, резерв Risk Manager и запись позиции — одним шагом под общей блокировкой.
         # Иначе два одновременных открытия (ручное и авто-проход) оба проходят проверку маржи и вместе её превышают.
         with RK.LOCK:

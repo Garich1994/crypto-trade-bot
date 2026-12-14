@@ -24,8 +24,14 @@ def scen(status: str, direction: str, entry: float, stop: float, take: float) ->
     return {"status": status, "direction": direction, "entry": entry, "stop": stop, "take": take}
 
 
-def coin(tfs: dict, bar: int = BAR) -> dict:
-    return {"bar_1h_ms": bar, "tfs": {tf: {"scenario": sc} for tf, sc in tfs.items()}}
+def coin(tfs: dict, bar: int = BAR, last: int = BAR) -> dict:
+    """last — время закрытия последней свечи ТФ (last_close_ms), как в снимке монеты."""
+    return {"bar_1h_ms": bar,
+            "tfs": {tf: {"scenario": sc, "last_close_ms": last} for tf, sc in tfs.items()}}
+
+
+NOW_MS = T0 * 1000
+HOUR = 3_600_000
 
 
 COINS = {
@@ -50,6 +56,9 @@ class Env(unittest.TestCase):
     def tearDown(self):
         self.journal.close()
 
+    def on(self, **kw):
+        return A.set_settings(self.journal, enabled=True, by="t", **kw)
+
     def positions(self):
         F.FuturesSim(self.journal)  # создаёт таблицу, если её ещё нет
         rows = self.journal._db().execute(  # noqa: SLF001
@@ -71,8 +80,9 @@ class Candidates(unittest.TestCase):
         coins = {"DOGE/USD": coin({"4h": scen("LONG SETUP", "long", 1, 0.9, 1.2)})}
         self.assertEqual(A.candidates(coins), [])
 
-    def test_key_includes_bar(self):
+    def test_candidate_carries_candle_close_and_strategy(self):
         c = A.candidates(COINS)[0]
+        self.assertEqual(c["last_close_ms"], BAR)
         self.assertIn(str(BAR), c["key"])
 
 
@@ -202,3 +212,161 @@ class MovePct(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _key(sym: str, tf: str, side: str, last: int) -> str:
+    return f"{sym}:{tf}:{side}:{last}"
+
+
+class Freshness(Env):
+    """Свежесть сценария — по длительности его таймфрейма (4H — 4 ч, 1D — 24 ч), а не по одному порогу."""
+
+    def test_window_per_timeframe(self):
+        self.assertEqual(A.TF_MS["5m"], 5 * 60_000)
+        self.assertEqual(A.TF_MS["15m"], 15 * 60_000)
+        self.assertEqual(A.TF_MS["4h"], 4 * HOUR)
+        self.assertEqual(A.TF_MS["1d"], 24 * HOUR)
+
+    def test_4h_scenario_at_or_over_four_hours_is_stale(self):
+        self.journal.coins = lambda: {"BTC/USD": coin({"4h": scen("LONG SETUP", "long", 100.0, 98.0, 104.0)},
+                                                      last=NOW_MS - 4 * HOUR)}
+        self.on()
+        res = A.run(self.journal, QUOTES, clock=self.clock_fn)
+        self.assertEqual((res["opened"], res["refused"]), (0, 1))
+        self.assertEqual(self.positions(), [])
+        self.assertIn("устарел", A.recent_log(self.journal)[0]["detail"])
+
+    def test_4h_scenario_fresh_within_four_hours_opens(self):
+        self.journal.coins = lambda: {"BTC/USD": coin({"4h": scen("LONG SETUP", "long", 100.0, 98.0, 104.0)},
+                                                      last=NOW_MS - 3 * HOUR)}
+        self.on()
+        self.assertEqual(A.run(self.journal, QUOTES, clock=self.clock_fn)["opened"], 1)
+
+    def test_daily_scenario_is_fresh_within_24_hours(self):
+        self.journal.coins = lambda: {"ETH/USD": coin({"1d": scen("SHORT SETUP", "short", 50.0, 52.0, 46.0)},
+                                                      last=NOW_MS - 10 * HOUR)}
+        self.on()
+        self.assertEqual(A.run(self.journal, QUOTES, clock=self.clock_fn)["opened"], 1)
+
+    def test_daily_scenario_older_than_24_hours_is_stale(self):
+        self.journal.coins = lambda: {"ETH/USD": coin({"1d": scen("SHORT SETUP", "short", 50.0, 52.0, 46.0)},
+                                                      last=NOW_MS - 25 * HOUR)}
+        self.on()
+        res = A.run(self.journal, QUOTES, clock=self.clock_fn)
+        self.assertEqual((res["opened"], res["refused"]), (0, 1))
+
+    def test_stale_scenario_is_not_retried_or_relogged(self):
+        self.journal.coins = lambda: {"BTC/USD": coin({"4h": scen("LONG SETUP", "long", 100.0, 98.0, 104.0)},
+                                                      last=NOW_MS - 5 * HOUR)}
+        self.on()
+        A.run(self.journal, QUOTES, clock=self.clock_fn)
+        again = A.run(self.journal, QUOTES, clock=self.clock_fn)
+        self.assertEqual(again["refused"], 0)
+        self.assertEqual(len(A.recent_log(self.journal)), 1)
+
+
+class Dedup(Env):
+    """Ключ — монета+ТФ+сторона+время закрытия свечи. Один сценарий исполняется не более одного раза за свечу."""
+
+    def test_key_uses_candle_close_not_scan_hour(self):
+        a = {"BTC/USD": coin({"4h": scen("LONG SETUP", "long", 100.0, 98.0, 104.0)}, bar=BAR, last=BAR)}
+        b = {"BTC/USD": coin({"4h": scen("LONG SETUP", "long", 100.0, 98.0, 104.0)}, bar=BAR + HOUR, last=BAR)}
+        ka = A.candidates(a)[0]["key"]
+        kb = A.candidates(b)[0]["key"]
+        self.assertEqual(ka, kb)
+        self.assertEqual(ka, _key("BTC/USD", "4h", "long", BAR))
+
+    def test_no_reentry_after_stop_within_same_candle(self):
+        # Регрессия: новый час скана при той же свече раньше давал новый ключ и повторный вход.
+        self.on()
+        A.run(self.journal, QUOTES, clock=self.clock_fn)                  # BTC long 4h открыт по рынку
+        F.FuturesSim(self.journal, clock=self.clock_fn).tick(
+            {**QUOTES, "BTC/USD": {"bid": 97.5, "ask": 97.6}}, now_ms=NOW_MS + HOUR)   # стоп 98
+        self.assertEqual([r[2] for r in self.positions() if r[0] == "BTC/USD"], ["closed"])
+        self.clock["t"] += 3600
+        self.journal.coins = lambda: {"BTC/USD": coin({"4h": scen("LONG SETUP", "long", 100.0, 98.0, 104.0)},
+                                                      bar=BAR + HOUR, last=BAR)}
+        res = A.run(self.journal, QUOTES, clock=self.clock_fn)
+        self.assertEqual(res["opened"], 0)
+        self.assertEqual(len([r for r in self.positions() if r[0] == "BTC/USD"]), 1)
+
+    def test_new_candle_can_open_again(self):
+        self.on()
+        A.run(self.journal, QUOTES, clock=self.clock_fn)
+        F.FuturesSim(self.journal, clock=self.clock_fn).tick(
+            {**QUOTES, "BTC/USD": {"bid": 97.5, "ask": 97.6}}, now_ms=NOW_MS + HOUR)
+        self.clock["t"] += 4 * 3600
+        self.journal.coins = lambda: {"BTC/USD": coin({"4h": scen("LONG SETUP", "long", 100.0, 98.0, 104.0)},
+                                                      last=BAR + 4 * HOUR)}
+        self.assertEqual(A.run(self.journal, QUOTES, clock=self.clock_fn)["opened"], 1)
+
+    def test_migration_does_not_reopen_current_candles(self):
+        # Установка с историей (журнал не пуст) — первый проход после выката: текущие сценарии помечаются
+        # обработанными, а не открываются заново.
+        A._log(self.journal, {"key": "old", "symbol": "BTC/USD", "tf": "4h", "side": "long", "strategy": None},
+               "opened", "старая запись", NOW_MS - HOUR)
+        self.on()
+        first = A.run(self.journal, QUOTES, clock=self.clock_fn)
+        self.assertEqual(first["opened"], 0)
+        self.assertEqual(self.positions(), [])
+        self.assertIsNotNone(self.journal.get_setting(A.KEY_MIG))
+        self.clock["t"] += 4 * 3600
+        self.journal.coins = lambda: {"BTC/USD": coin({"4h": scen("LONG SETUP", "long", 100.0, 98.0, 104.0)},
+                                                      last=BAR + 4 * HOUR)}
+        self.assertEqual(A.run(self.journal, QUOTES, clock=self.clock_fn)["opened"], 1)
+
+
+class Strategy(Env):
+    def test_strategy_saved_in_position_and_log(self):
+        sc = scen("LONG SETUP", "long", 100.0, 98.0, 104.0)
+        sc["strategy"] = "trend_pullback"
+        self.journal.coins = lambda: {"BTC/USD": coin({"4h": sc})}
+        self.on()
+        self.assertEqual(A.run(self.journal, QUOTES, clock=self.clock_fn)["opened"], 1)
+        self.assertEqual(self.strategies(), [("BTC/USD", "trend_pullback")])
+        self.assertEqual(A.recent_log(self.journal)[0]["strategy"], "trend_pullback")
+
+    def test_manual_position_has_no_strategy(self):
+        F.FuturesSim(self.journal, clock=self.clock_fn).open(
+            symbol="BTC/USD", side="long", leverage=1, size=10, stop=98.0, take=104.0, quotes=QUOTES,
+            now_ms=NOW_MS)
+        self.assertEqual(self.strategies(), [("BTC/USD", None)])
+
+    def strategies(self):
+        F.FuturesSim(self.journal)
+        return [tuple(r) for r in self.journal._db().execute(  # noqa: SLF001
+            "SELECT symbol, strategy FROM futures_positions ORDER BY created_at_ms").fetchall()]
+
+
+class NetRiskReward(Env):
+    """R:R после фьючерсных комиссий профиля (virtual). Ниже 1.0 — не открывать; сценарий не списывается."""
+
+    def setUp(self):
+        super().setUp()
+        F.FuturesSim(self.journal).set_settings(profile="virtual", by="t")   # модель комиссий владельца
+
+    def _coins(self, take: float, rr_net_spot: float = 3.0):
+        sc = scen("LONG SETUP", "long", 100.0, 99.0, take)
+        sc["rr_net"] = rr_net_spot                  # спотовая оценка не должна влиять на решение
+        return {"BTC/USD": coin({"4h": sc})}
+
+    def test_net_below_one_is_not_opened_and_not_burned(self):
+        # вход по рынку 100 (ask), стоп 99, цель 101,1: до комиссий 1.10, после 0.94 (virtual: 0.05/0.02/0.05 %)
+        self.journal.coins = lambda: self._coins(take=101.1)
+        self.on()
+        res = A.run(self.journal, QUOTES, clock=self.clock_fn)
+        self.assertEqual((res["opened"], res["refused"]), (0, 1))
+        self.assertEqual(self.positions(), [])
+        self.assertIsNone(self.journal.get_setting("fut_auto:" + _key("BTC/USD", "4h", "long", BAR)))
+        self.assertIn("R:R", A.recent_log(self.journal)[0]["detail"])
+
+    def test_net_above_one_opens_and_logs_futures_rr(self):
+        self.journal.coins = lambda: self._coins(take=102.0)
+        self.on()
+        self.assertEqual(A.run(self.journal, QUOTES, clock=self.clock_fn)["opened"], 1)
+        detail = A.recent_log(self.journal)[0]["detail"]
+        self.assertIn("R:R после комиссий 1,75", detail)     # 1.93 / 1.10, а не спотовые 3.0
+
+    def test_futures_rr_matches_move_pct_for_profile(self):
+        m = A.move_pct(100.0, 99.0, 102.0, "long", 1, "virtual", "market")
+        self.assertAlmostEqual(m["target_pct"] / abs(m["stop_pct"]), 1.75, places=1)
