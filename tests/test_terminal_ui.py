@@ -1,4 +1,4 @@
-"""Статическая проверка экранов терминала (без браузера): «Демосчёт», «Агенты», «Рынок».
+"""Статическая проверка экранов терминала (без браузера): «Рынок», «Сделки», «Сделка», «Анализ», «Настройки».
 
 Вёрстка проверяется в браузере на 1360 и 1920 px; здесь — что нужные элементы есть, разрывающего перенос цифр
 нет, а в текстах нет запрещённых слов.
@@ -25,16 +25,23 @@ def strings(text: str) -> list[str]:
 
 
 class DemoScreen(unittest.TestCase):
-    def test_positions_first_log_collapsed(self):
+    def test_positions_first_everything_else_folded(self):
         s = src("demo.js")
-        order = s[s.index("FX.root = el(\"div\", { class: \"fx-panel\" }"):]
-        self.assertLess(order.index("FX.posBox"), order.index("FX.formBox"))
-        self.assertLess(order.index("FX.formBox"), order.index("FX.logBox"))
-        self.assertIn('el("details", { class: "card fx-log" }', s)
+        for t in ("Открытые", "Заявки", "История"):
+            self.assertIn(f'"{t}"', s)
+        for t in ("Открыть сделку вручную", "Статистика и комиссии", "Журнал агентов", "Другие демосчета: Gemini, Alpaca Paper"):
+            self.assertRegex(s, r'fold\("[\w-]+", "' + re.escape(t))
 
-    def test_tf_strategy_and_chart_button(self):
+    def test_row_opens_the_trade_chart(self):
         s = src("demo.js")
-        for t in ('["ТФ", fxTf]', '["Стратегия", fxStrategy', '"График"', '0, "act"]'):
+        self.assertIn('location.hash = "#/trade?id=" + p.position_id', s)
+        self.assertIn('!ev.target.closest("button")', s)           # «Закрыть» не открывает график
+
+
+class TradeScreen(unittest.TestCase):
+    def test_pattern_levels_entry_exit_and_warning(self):
+        s = src("trade.js")
+        for t in ("/api/owner/terminal/futures/trade", "f.points", '"Стоп"', '"Цель"', '"Вход"', "s.exit", "warning", "steps"):
             self.assertIn(t, s)
 
 
@@ -42,29 +49,42 @@ class AgentsScreen(unittest.TestCase):
     def test_levels_do_not_break(self):
         s, css = src("agents.js"), (ROOT / "platform.css").read_text(encoding="utf-8")
         self.assertNotIn("overflow-wrap:anywhere", s)
-        rule = re.search(r"\.tm \.kp\.lv b \{([^}]*)\}", css)
-        self.assertIsNotNone(rule)
-        for prop in ("white-space: nowrap", "font-variant-numeric: tabular-nums"):
-            self.assertIn(prop, rule.group(1))
+        self.assertRegex(css, r"\.decision \.lvls \.num \{[^}]*white-space: nowrap")
+        self.assertRegex(css, r"\.tm \.num \{[^}]*font-variant-numeric: tabular-nums")
 
-    def test_work_strip_and_live_status(self):
+    def test_live_status_and_decisions(self):
         s = src("agents.js")
-        for t in ("Сейчас в работе", "Живой статус анализа", "/api/owner/terminal/futures", "openTrade"):
+        for t in ("Живой статус анализа", "Решения агентов", "c.futures"):
+            self.assertIn(t, s)
+
+
+class SettingsScreen(unittest.TestCase):
+    def test_agents_settings_and_corporation_links(self):
+        s = src("settings.js")
+        for t in ("Таймфреймы", "all_tfs", "/api/owner/terminal/futures/auto", "Корпорация и отчёты"):
             self.assertIn(t, s)
 
 
 class MarketChart(unittest.TestCase):
-    def test_intraday_buttons_and_trade_focus(self):
+    def test_intraday_buttons_and_folded_details(self):
         s = src("market.js")
         self.assertIn('"5m": "5M"', s)
         self.assertIn('"15m": "15M"', s)
-        self.assertIn("Показать индикаторы", s)
-        self.assertIn("const ta = d.ta && d.ta.ok && !focus ? d.ta : null;", s)
+        for t in ("Подробный разбор", "Слои графика"):
+            self.assertRegex(s, r'fold\("[\w-]+", "' + t)
+
+
+class Phone(unittest.TestCase):
+    def test_sections_are_at_the_bottom_and_do_not_cover_content(self):
+        css = (ROOT / "platform.css").read_text(encoding="utf-8").replace("\r\n", "\n")
+        phone = css[css.index("@media (max-width: 760px)"):]
+        self.assertRegex(phone, r"\.nav \{ position: fixed;[^}]*bottom: 0")
+        self.assertRegex(phone, r"main\.view \{ padding:[^}]*calc\(76px \+ env\(safe-area-inset-bottom\)\)")
 
 
 class Hygiene(unittest.TestCase):
     def test_no_banned_words_in_texts(self):
-        for name in ("agents.js", "demo.js", "market.js"):
+        for name in ("agents.js", "demo.js", "market.js", "settings.js", "trade.js"):
             for a, b in strings(src(name)):
                 text = (a or b).lower()
                 for w in BANNED:

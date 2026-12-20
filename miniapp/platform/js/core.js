@@ -105,6 +105,23 @@ export function kv(obj, labels = {}) {
   if (!items.length) return el("div", { class: "m-na" }, "нет данных");
   return rows(...items.map(([k, v]) => row(labels[k] || k, typeof v === "object" && v !== null ? JSON.stringify(v) : String(v))));
 }
+// Свёрнутый блок: раскрытие переживает автообновление; content — узлы или функция (тогда загрузка при раскрытии).
+const UNFOLDED = new Set();
+export function fold(id, title, content) {
+  const inner = el("div", { class: "fold-in" });
+  const d = el("details", { class: "fold" }, el("summary", {}, title), inner);
+  const fill = () => {
+    if (typeof content !== "function") return;
+    const f = content; content = null;
+    inner.replaceChildren(empty("загрузка…"));
+    Promise.resolve(f()).then((n) => inner.replaceChildren(...[n].flat()), (e) => inner.replaceChildren(empty("Не загрузилось: " + e.message)));
+  };
+  if (typeof content !== "function") inner.append(...[content].flat().filter(Boolean));
+  d.open = UNFOLDED.has(id);
+  if (d.open) fill();
+  d.addEventListener("toggle", () => { if (d.open) { UNFOLDED.add(id); fill(); } else UNFOLDED.delete(id); });
+  return d;
+}
 export function empty(text) { return el("div", { class: "m-na" }, text); }
 
 // ------------------------------------------------------------------ API

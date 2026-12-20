@@ -140,6 +140,17 @@ def scenario_tf(scenario: str | None) -> str | None:
     return parts[1] if len(parts) >= 3 and parts[1] in SCENARIO_TFS else None
 
 
+PUBLIC = ("position_id", "symbol", "side", "leverage", "margin_usd", "notional_usd", "qty", "entry_mode", "limit_price",
+          "entry_price", "liq_price", "stop_price", "take_price", "profile", "entry_fee_usd", "exit_fee_usd", "exit_price",
+          "exit_reason", "gross_pnl_usd", "net_pnl_usd", "status", "created_at_ms", "filled_at_ms", "expires_at_ms",
+          "closed_at_ms", "source", "strategy")
+
+
+def public(p: dict) -> dict:
+    """Поля позиции для экрана (без служебных) и таймфрейм из ключа сценария."""
+    return {**{k: p[k] for k in PUBLIC}, "tf": scenario_tf(p["scenario"])}
+
+
 def _quote(quotes: dict, symbol: str):
     """(bid, ask) или None, если котировки нет или она неположительна."""
     q = quotes.get(symbol) if quotes else None
@@ -468,17 +479,16 @@ class FuturesSim:
         return {"position_id": position_id, "status": CANCELLED}
 
     # ------------------------------------------------------------------ экран и статистика
+    def get(self, position_id: str) -> dict | None:
+        rows = self._all("WHERE position_id=?", (position_id,))
+        return rows[0] if rows else None
+
     def view(self, quotes: dict) -> dict:
         rows = self._all("ORDER BY created_at_ms DESC")
         open_, pend, closed = [], [], []
         unreal, unmarked = 0.0, []
         for p in rows:
-            item = {k: p[k] for k in ("position_id", "symbol", "side", "leverage", "margin_usd", "notional_usd",
-                                      "qty", "entry_mode", "limit_price", "entry_price", "liq_price", "stop_price",
-                                      "take_price", "profile", "entry_fee_usd", "exit_fee_usd", "exit_price",
-                                      "exit_reason", "gross_pnl_usd", "net_pnl_usd", "status", "created_at_ms",
-                                      "filled_at_ms", "expires_at_ms", "closed_at_ms", "source", "strategy")}
-            item["tf"] = scenario_tf(p["scenario"])
+            item = public(p)
             if p["status"] == OPEN:
                 v = self._valuate(p, quotes)
                 if v is None:
