@@ -306,3 +306,18 @@ main.view:focus-visible { box-shadow: none; }
 .decision .lvls small { font-weight: 400; } .decision .lvls .num { white-space: nowrap; }
 .decision .fstat.open, .decision .fstat.pending { color: var(--ac); } .decision .fstat.refused { color: var(--warn); }
 @media (max-width: 760px) { .decision { grid-template-columns: minmax(0, 1fr); gap: var(--sp-2); } }
+
+/* ---------------------------------------------------------------- «Анализ»: скриншот графика */
+.shot { display: grid; gap: var(--sp-4); }
+.shot-bar { display: grid; grid-template-columns: minmax(0, 1fr) 220px 150px; gap: var(--sp-3); align-items: stretch; }
+.shot-zone { display: grid; align-content: center; justify-items: center; gap: 4px; min-height: 76px; padding: var(--sp-3); text-align: center; cursor: pointer;
+  border: 1px dashed var(--line2); border-radius: var(--r-3); background: var(--s1); transition: border-color var(--t-fast) var(--ease); }
+.shot-zone:hover, .shot-zone.over, .shot-zone:focus-within { border-color: var(--ac); }
+.shot-zone.busy { opacity: .6; pointer-events: none; }
+.shot-zone b { font-size: var(--fs-4); font-weight: 600; }
+.shot-bar select { align-self: center; width: 100%; height: 38px; }
+.shot-res { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: var(--sp-5); align-items: start; }
+.shot-res img { display: block; width: 100%; height: auto; margin-bottom: var(--sp-2); border-radius: var(--r-3); }
+.shot-res .steps .muted { line-height: 1.5; }
+@media (max-width: 1000px) { .shot-res { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 760px) { .shot-bar { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } .shot-zone { grid-column: 1 / -1; } }
