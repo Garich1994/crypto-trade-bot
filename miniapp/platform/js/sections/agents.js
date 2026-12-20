@@ -5,6 +5,7 @@
 // По умолчанию — основные монеты и только активные решения; остальное — за фильтром.
 import { el, num, ago, load, empty } from "../core.js";
 import { venue, vq, venueBar } from "../venue.js";
+import { shotBlock } from "../shot.js";
 
 let SCOPE = "main";                                  // main — BTC, ETH, SOL, XRP; all — все монеты площадки
 let STATUS = "active";                               // active — LONG, фьючерсы и «не окупает комиссию»; all — все
@@ -76,7 +77,7 @@ export async function render(box, { force }) {
   const statusBar = el("div", { class: "seg" },
     ...Object.entries(STATUSES).map(([k, t]) => choice(k, t, STATUS, (v) => { STATUS = v; rerender(); })));
   const hint = hidden ? el("div", { class: "muted" }, `Скрыто фильтром: ${hidden}. Чтобы увидеть их, выберите «Все монеты» или «Все решения».`) : null;
-  box.replaceChildren(el("div", { class: "tm" }, venueBar(V, null), liveBlock(d.live, V),
+  box.replaceChildren(el("div", { class: "tm" }, shotBlock(), venueBar(V, null), liveBlock(d.live, V),
     el("section", { class: "decisions" }, el("h2", {}, "Решения агентов"), el("div", { class: "btnrow" }, scopeBar, statusBar), hint,
       cards.length ? el("div", { class: "trades" }, ...cards.map((c) => card(c, V)))
         : empty(hidden ? "По выбранным фильтрам решений нет" : "Первый обход монет ещё идёт — решения появятся через несколько минут"),
