@@ -183,6 +183,18 @@ class AgentCardTests(unittest.TestCase):
                 self.assertNotIn(w, blob, (c["symbol"], w))
 
 
+class TechLine(unittest.TestCase):
+    def test_shared_analysis_line_on_card(self):
+        c = coin()
+        c["tfs"]["4h"]["ta"] = {"structure_dir": 1, "sweep": {"bias": 1}, "figures": [{"title": "Двойное дно"}],
+                                "position": "S1"}
+        line = next(x for x in card(c)["lines"] if x["agent"] == "Теханализ")
+        self.assertEqual(line["text"], "4H: структура ↑, вынос стопов снизу, двойное дно, у S1")
+
+    def test_no_line_without_analysis(self):
+        self.assertNotIn("Теханализ", [x["agent"] for x in card(coin())["lines"]])
+
+
 class CardWithoutScenario(unittest.TestCase):
     """Регрессия: монета без сценария с переданными параметрами фьючерсов не должна ронять экран «Агенты»."""
 

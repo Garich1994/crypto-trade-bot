@@ -51,7 +51,7 @@ class FuturesApi(unittest.IsolatedAsyncioTestCase):
         body = await r.json()
         self.assertTrue(body["ok"])
         self.assertTrue(body["quotes_ok"])
-        self.assertEqual(body["leverages"], [1, 2, 3, 5, 10])
+        self.assertEqual(body["leverages"], [1, 2, 3, 5, 10, 15, 20])
         self.assertEqual({p["key"] for p in body["profiles"]}, {"alpaca", "virtual"})
         self.assertEqual(body["account"]["capital_usd"], 10000.0)
 

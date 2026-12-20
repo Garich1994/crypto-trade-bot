@@ -118,6 +118,7 @@ class TradeApi(FuturesApi):
             d = await r.json()
         self.assertEqual((r.status, d["position"]["position_id"]), (200, pid))
         self.assertNotIn("wide_since_ms", d["position"])
+        self.assertIsNone(d["card"])                     # ручная сделка: карточки решения агента нет
         with mock.patch.object(FA, "_trade_rows", side_effect=OSError("сеть")):
             d = await (await self.client.get("/api/owner/terminal/futures/trade", params={"id": pid})).json()
         self.assertIn("недоступны", d["story"]["warning"])

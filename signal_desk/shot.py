@@ -17,7 +17,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 from agents.ta_agent import indicators as I
 from signal_desk import engine as E
-from signal_desk import figures, overlay, shot_read
+from signal_desk import figures, overlay, shot_read, ta_core
 from signal_desk.trade_story import px
 
 MATCH_ROUGH_R = 0.95           # отбор похожих участков по всем свечам
@@ -131,9 +131,11 @@ def analyse(c: shot_read.Candles, cal: dict | None = None) -> dict:
             levels.append({"tag": f"{side}{j}", "kind": z["kind"], "low": z["low"], "high": z["high"], "touches": z["touches"],
                            "about": (("максимум" if side == "R" else "минимум") + " участка") if "at" in z else f"касаний {z['touches']}",
                            "from": int(first), "price": price((z["low"] + z["high"]) / 2)})
-    tp = figures.turns(d["h"].to_numpy(), d["l"].to_numpy(), figures.TURN_ATR * atr)
+    mid = lambda z: (z["low"] + z["high"]) / 2           # noqa: E731
+    ta = ta_core.read(d, atr, [mid(z) for z in below], [mid(z) for z in above], win=3 if n < 120 else 5)
+    tp = ta["turns"]
     side, trend_lines = _trend(d, tp, atr)
-    figs = figures.find(d, atr)
+    figs = ta["figures"]
     rsi = float(I.rsi(d["c"]).iat[-1]) if n >= 30 else None
 
     blocks = [{"title": "Тренд: " + {1: "восходящий", -1: "нисходящий", 0: "без выраженного направления"}[side], "lines": trend_lines}]
@@ -146,13 +148,19 @@ def analyse(c: shot_read.Candles, cal: dict | None = None) -> dict:
             f["goal"] = t["goal"]
             lines.append(f"Подтверждение — закрытие {'выше' if f['bias'] > 0 else 'ниже'}: {named(t['line_name'], t['line'])}")
             lines.append(f"Отмена — закрытие {'ниже' if f['bias'] > 0 else 'выше'}: {named('крайняя точка фигуры', t['cancel'])}")
-            lines.append(named("Высота фигуры от линии шеи: отметка «цель»", t["goal"]))
+            lines.append(named(f"Высота фигуры от {'линии краёв' if f['key'] == 'cup' else 'линии шеи'}: отметка «цель»", t["goal"]))
         else:
             lines.append(named("Верхняя граница", t["top"]) + " · " + named("нижняя граница", t["bottom"])
                          if cal else "Верхняя и нижняя границы — линии на картинке")
         blocks.append({"title": f["title"], "lines": lines})
     if not figs:
-        blocks.append({"title": "Фигуры", "lines": ["Чёткой фигуры на этом участке нет"]})
+        blocks.append({"title": "Фигуры", "lines": [ta["figures_text"].capitalize()]})
+    sw = ta["sweeps"]
+    blocks.append({"title": "Выносы стопов", "lines": [ta_core.sweep_text(x, price if cal else None) for x in sw]
+                   or ["На последних свечах выноса стопов нет"]})
+    pos = ta["position"]
+    where = pos["text"] + (f" {price(pos['level'])}" if pos["level"] is not None and cal else "")
+    blocks.append({"title": "Положение цены", "lines": [where[0].upper() + where[1:]]})
     state = []
     if rsi is not None:
         state.append(f"RSI 14: {rsi:.0f}" + (" — зона перекупленности" if rsi >= 70 else " — зона перепроданности" if rsi <= 30 else " — середина диапазона"))
@@ -163,8 +171,8 @@ def analyse(c: shot_read.Candles, cal: dict | None = None) -> dict:
     state.append("Размах свечей: " + ("выше обычного" if now > 1.25 * atr else "ниже обычного" if now < 0.8 * atr else "обычный"))
     blocks.append({"title": "Состояние", "lines": state})
     plan = []
-    for word, near, far, cancel in (("Вверх", above, above[1:], below), ("Вниз", below, below[1:], above)):
-        sign = word == "Вверх"
+    for word, near, far, cancel in (("LONG", above, above[1:], below), ("SHORT", below, below[1:], above)):
+        sign = word == "LONG"
         tag, opp = ("R", "S") if sign else ("S", "R")
         if not near:
             plan.append(f"{word}: {'сопротивлений выше' if sign else 'поддержек ниже'} цены на картинке нет, ориентира нет")
@@ -177,7 +185,7 @@ def analyse(c: shot_read.Candles, cal: dict | None = None) -> dict:
             s += f"; отмена — закрытие {'ниже' if sign else 'выше'} {named(opp + '1', cancel[0]['low'] if sign else cancel[0]['high'])}"
         plan.append(s)
     blocks.append({"title": "Сценарии", "lines": plan})
-    return {"n": len(c.k), "blocks": blocks, "levels": levels, "figures": figs, "last": last,
+    return {"n": len(c.k), "blocks": blocks, "levels": levels, "figures": figs, "last": last, "sweeps": sw,
             "ema20": [float(x) for x in I.ema(d["c"], 20)]}
 
 
@@ -235,6 +243,13 @@ def render(img: Image.Image, c: shot_read.Candles, a: dict) -> tuple[bytes, str]
         head = [(i, v) for i, v in f["points"]] or [f["lines"][0][0]]
         i, v = max(head, key=lambda q: q[1]) if f["bias"] <= 0 or not f["points"] else min(head, key=lambda q: q[1])
         labels.append((c.x(i), y(v), f["title"], col, f["bias"] <= 0 or not f["points"]))
+    for sw in a.get("sweeps", []):
+        col = pal["sup"] if sw["bias"] > 0 else pal["res"]
+        x, yl, ye = c.x(sw["index"]), y(sw["level"]), y(sw["extreme"])
+        _dashed(d, (x - 6 * c.step, yl), (x + 2 * c.step, yl), col + (255,), lw, 2 * lw)
+        k = 3 * lw * (1 if sw["bias"] > 0 else -1)       # треугольник у кончика тени, остриём к нему
+        d.polygon([(x, ye + k * 0.4), (x - 2 * lw, ye + k * 1.6), (x + 2 * lw, ye + k * 1.6)], fill=col + (255,))
+        labels.append((x, ye, "вынос стопов", col, sw["bias"] < 0))
     out = Image.alpha_composite(img.convert("RGBA"), layer)
     d = ImageDraw.Draw(out)
     font, pad, busy = _font(fs, True), round(4 * s), []

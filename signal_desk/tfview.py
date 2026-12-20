@@ -7,7 +7,7 @@
 """
 from __future__ import annotations
 
-from signal_desk import engine, quality, strategies
+from signal_desk import engine, quality, strategies, ta_core
 
 STATUSES = ("LONG SETUP", "SHORT SETUP", "WAIT", "NO DATA", "BLOCKED BY RISK", "BLOCKED BY COSTS")
 EXECUTION_TEXT = ("Аналитический сценарий: демоисполнение по нему не выполняется. Демоконтур исполняет только решения "
@@ -98,6 +98,8 @@ def analyze(symbol: str, tf: str, rows: list, *, now_ms: int, spread_bps: float 
     rows_ = strategies.evaluate_last(t, cost_side)
     price, atr = float(df["c"].iat[-1]), float(t["atr"].iat[-1])
     lv = levels(df, price, atr, tf)
+    from signal_desk.trade_story import px                # формат цены карточек; trade_story тяжелее, грузим по месту
+    ta = ta_core.compact(ta_core.read(df, atr, lv["supports"], lv["resistances"], win=3 if tf in ("5m", "15m") else 5), px)
     sc = [scenario("long", rows_, lv, price), scenario("short", rows_, lv, price)]
     status = _main_status(rows_)
     reasons = [f"{r['title']} {'LONG' if r['direction'] == 'long' else 'SHORT'}: {r['why']}"
@@ -109,7 +111,8 @@ def analyze(symbol: str, tf: str, rows: list, *, now_ms: int, spread_bps: float 
                rsi=s["rsi"], macd=s["macd"]["state"], volume=s["volume"], levels=lv,
                patterns=[{"name": p, "confirmed_at_ms": s["last_close_ms"]} for p in s["patterns"]],
                scenarios=sc, strategies=rows_, costs=cst,
-               baseline=strategies.evaluate_last(t, cost_side, ("baseline_ema_cross",)), reasons=reasons, last_close_ms=s["last_close_ms"])
+               baseline=strategies.evaluate_last(t, cost_side, ("baseline_ema_cross",)), reasons=reasons, last_close_ms=s["last_close_ms"],
+               ta=ta)
     if status == "SHORT SETUP":
         out["reasons"].append(SHORT_TEXT)
     return out

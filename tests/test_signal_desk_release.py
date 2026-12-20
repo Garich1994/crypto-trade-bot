@@ -39,7 +39,7 @@ def setUpModule():
 
 def tearDownModule():
     _TF_PATCH.stop()
-from signal_desk import data, engine as E, quality as Q, strategies as S, tfview
+from signal_desk import data, engine as E, quality as Q, scanner, strategies as S, tfview
 from signal_desk.desk import MAX_DECISION_AGE_MS, SignalDesk, planned_position_id
 from signal_desk.store import Journal
 from tests.test_signal_desk import BAR, NOW, OWNER, FakeAdapter, FakeMarket, frames, run, up_rows
@@ -468,8 +468,11 @@ class PerTimeframeAnalysis(Base):
             if a["status"] == "NO DATA":
                 continue
             for k in ("structure", "trend", "levels", "patterns", "scenarios", "strategies", "analyzed_at_ms",
-                      "quality", "direction", "costs"):
+                      "quality", "direction", "costs", "ta"):
                 self.assertIsNotNone(a.get(k), (tf, k))
+            # общий теханализ (тот же, что у скриншотов) — в снимке монеты
+            self.assertEqual(set(scanner.tf_summary(a)["ta"]), {"structure", "structure_dir", "sweep", "figures",
+                                                                 "figures_text", "position", "position_text"})
             self.assertEqual({s["direction"] for s in a["scenarios"]}, {"long", "short"})
             self.assertTrue(all("invalidation" in s and "targets" in s and "trigger" in s for s in a["scenarios"]))
             self.assertFalse(a["execution"]["allowed"])                    # анализ ТФ не исполняется

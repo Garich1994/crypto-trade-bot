@@ -61,6 +61,9 @@ export async function render(box, { force }) {
   if (!id) { box.replaceChildren(empty("Сделка не выбрана. Откройте её из списка «Сделки».")); return null; }
   const d = await load("/api/owner/terminal/futures/trade?id=" + id, 30000, force);
   const p = d.position, s = d.story, long = p.side === "long", net = p.net_pnl_usd;
+  // карточка решения агента: уровни и причины в том же виде, что в Telegram
+  const card = d.card ? el("div", { class: "why" }, ...d.card.lines.filter((t) => t).map((t, i) =>
+    el(i < 2 || t.endsWith(":") ? "b" : "div", { class: t.startsWith("•") ? "muted" : "" }, t))) : null;
   const chartBox = el("div", { class: "chartbox" });
   const result = p.status === "closed" ? el("b", { class: "big num " + (net > 0 ? "up" : net < 0 ? "down" : "") }, (net > 0 ? "+" : "") + usd(net))
     : el("b", { class: "big muted" }, p.status === "open" ? "открыта" : p.status === "pending_limit" ? "ждёт цены" : "не исполнена");
@@ -76,7 +79,7 @@ export async function render(box, { force }) {
     el("div", { class: "trade-grid" }, el("div", {}, chartBox,
       el("div", { class: "keys muted" }, s.pattern ? el("span", {}, "линия — паттерн") : null, el("span", { class: "k20" }, "EMA20"), el("span", { class: "k50" }, "EMA50"),
         el("span", {}, "зелёная зона — до цели"), el("span", {}, "красная — до стопа"))),
-    el("aside", {}, steps, el("div", { class: "muted" }, `Комиссии ${usd(fees)}` + (p.liq_price != null ? ` · ликвидация ${px(p.liq_price)}` : "")
+    el("aside", {}, card, steps, el("div", { class: "muted" }, `Комиссии ${usd(fees)}` + (p.liq_price != null ? ` · ликвидация ${px(p.liq_price)}` : "")
       + (p.status === "closed" && p.margin_usd ? ` · ${num(net / p.margin_usd * 100, 1)}% к марже` : ""))))));
   const LC = await lib();
   if (LC && s.rows.length) draw(LC, chartBox, p, s); else chartBox.replaceChildren(empty("График недоступен: нет свечей за время сделки"));
