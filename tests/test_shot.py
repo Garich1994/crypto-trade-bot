@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import tracemalloc
 import unittest
 from itertools import pairwise
 from unittest import mock
@@ -100,6 +101,18 @@ class Reading(unittest.TestCase):
         rows = walk()
         c = shot_read.read(shot_read.decode(data(picture(rows, DARK))))
         self.assertLessEqual(len(c.k), len(rows))
+
+    def test_big_picture_does_not_eat_the_memory(self):
+        """Регрессия: на staging картинка 8 Мп заняла больше 512 МБ, и процесс был остановлен."""
+        img = picture(walk(), DARK).resize((3840, 2160), Image.Resampling.NEAREST)
+        tracemalloc.start()
+        try:
+            c = shot_read.read(img)
+            peak = tracemalloc.get_traced_memory()[1] / 2 ** 20
+        finally:
+            tracemalloc.stop()
+        self.assertGreater(len(c.k), 60)
+        self.assertLess(peak, 260)
 
     def test_unreadable_pictures_are_refused_not_invented(self):
         noise = Image.fromarray(np.random.default_rng(1).integers(0, 255, (400, 600, 3), dtype=np.uint8))

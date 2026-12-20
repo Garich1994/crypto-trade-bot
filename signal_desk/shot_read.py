@@ -18,7 +18,8 @@ import numpy as np
 from PIL import Image, ImageOps
 
 MAX_BYTES = 8 * 1024 * 1024
-MAX_PIXELS = 16_000_000
+MAX_PIXELS = 10_000_000          # экран 4K — 8,3 млн
+ROWS = 256                     # строк за один шаг: расчёт расстояний между цветами не держит в памяти всю картинку
 MIN_W, MIN_H = 320, 200
 FORMATS = ("PNG", "JPEG", "WEBP")
 BG_DIST = 45                   # ближе к фону — сетка, подписи и полупрозрачный объём
@@ -68,7 +69,7 @@ def decode(data: bytes) -> Image.Image:
             img = Image.open(io.BytesIO(data), formats=FORMATS)
             w, h = img.size
             if w * h > MAX_PIXELS:
-                raise ShotError("Картинка слишком большая: до 16 мегапикселей.")
+                raise ShotError("Картинка слишком большая: до 10 мегапикселей.")
             if w < MIN_W or h < MIN_H:
                 raise ShotError(f"Картинка слишком маленькая: нужно от {MIN_W}×{MIN_H} пикселей.")
             return ImageOps.exif_transpose(img).convert("RGB")
@@ -79,29 +80,40 @@ def decode(data: bytes) -> Image.Image:
 
 
 def _dist(a: np.ndarray, color) -> np.ndarray:
-    d = a - np.asarray(color, dtype=np.int32)
+    d = a.astype(np.float32) - np.asarray(color, dtype=np.float32)
     return np.sqrt((d * d).sum(axis=-1))
 
 
+def _by_rows(a: np.ndarray, fn) -> np.ndarray:
+    """Маска картинки, посчитанная полосами строк."""
+    out = np.empty(a.shape[:2], dtype=bool)
+    for y in range(0, len(a), ROWS):
+        out[y:y + ROWS] = fn(a[y:y + ROWS])
+    return out
+
+
 def _codes(a: np.ndarray, bits: int) -> np.ndarray:
-    s = 8 - bits
-    q = a >> s
+    q = (a >> (8 - bits)).astype(np.uint16)
     return (q[..., 0] << (2 * bits)) | (q[..., 1] << bits) | q[..., 2]
 
 
 def background(a: np.ndarray) -> np.ndarray:
     code = _codes(a, 5)
-    top = np.bincount(code.ravel()).argmax()
-    return a[code == top].mean(axis=0)
+    top = sum(np.bincount(code[y:y + ROWS].ravel(), minlength=1 << 15) for y in range(0, len(a), ROWS)).argmax()
+    return a[code == top][:200_000].mean(axis=0)
 
 
 def _tall(m: np.ndarray) -> np.ndarray:
-    """Только вертикальные отрезки от 3 пикселей: горизонтальные линии и мелкий текст пропадают."""
-    core = np.zeros_like(m)
-    core[1:-1] = m[:-2] & m[1:-1] & m[2:]
-    out = core.copy()
-    out[:-1] |= core[1:]
-    out[1:] |= core[:-1]
+    """Только высокие вертикальные отрезки: горизонтальные линии, их точки и мелкий текст пропадают.
+
+    Порог — 3 пикселя, а на экранах высокой плотности больше: там и линии толще."""
+    n = max(3, round(m.shape[0] / 450))
+    core = m[:len(m) - n + 1].copy()                     # начало отрезка длиной n
+    for s in range(1, n):
+        core &= m[s:len(m) - n + 1 + s]
+    out = np.zeros_like(m)
+    for s in range(n):
+        out[s:s + len(core)] |= core
     return out
 
 
@@ -110,7 +122,7 @@ def colors(a: np.ndarray, bg: np.ndarray) -> list[np.ndarray]:
     code = _codes(a, 4)
     same = np.zeros(code.shape, dtype=bool)
     same[1:-1] = (code[1:-1] == code[:-2]) & (code[1:-1] == code[2:])
-    same &= _dist(a, bg) > BG_DIST
+    same &= _by_rows(a, lambda p: _dist(p, bg) > BG_DIST)
     px, cd = a[same], code[same]
     if not len(px):
         return []
@@ -197,8 +209,8 @@ def _drop_lines(m: np.ndarray, tall: np.ndarray, step: float) -> np.ndarray:
     thin = m & ~tall
     if n < 4 or not thin.any():
         return m
-    run = np.zeros((m.shape[0], m.shape[1] + 1), dtype=np.int32)
-    run[:, 1:] = np.cumsum(thin, axis=1)
+    run = np.zeros((m.shape[0], m.shape[1] + 1), dtype=np.int16)
+    np.cumsum(thin, axis=1, dtype=np.int16, out=run[:, 1:])
     full = (run[:, n:] - run[:, :-n]) == n               # начало отрезка длиной n без просветов
     cut = np.zeros_like(m)
     for s in range(n):
@@ -283,16 +295,15 @@ def _bands(m: np.ndarray) -> list[tuple[int, int]]:
 
 
 def read(img: Image.Image) -> Candles:
-    a = np.asarray(img, dtype=np.int32)
+    a = np.asarray(img, dtype=np.uint8)
     big_h, big_w = a.shape[:2]
     bg = background(a)
     masks = []
     for col in colors(a, bg):
-        d = _dist(a, col)
-        m = (d <= COLOR_TOL) & (d < _dist(a, bg))
-        tall = _tall(m)
+        m = _by_rows(a, lambda p, col=col: (lambda d: (d <= COLOR_TOL) & (d < _dist(p, bg)))(_dist(p, col)))
         if m.mean() > 0.4:
             continue
+        tall = _tall(m)
         blobs = [b for b in _blobs(tall) if b[3] - b[2] >= 2 and b[1] - b[0] + 1 <= big_w / 12]
         masks.append((m, tall, blobs))
     best = None
@@ -305,7 +316,8 @@ def read(img: Image.Image) -> Candles:
             if len(part) < MIN_CANDLES // 2:
                 continue
             w = np.array([b[1] - b[0] + 1 for b in part])
-            width = int(np.bincount(w).argmax())
+            area = w * np.array([b[3] - b[2] + 1 for b in part])
+            width = int(np.bincount(w, weights=area).argmax())   # по площади: мелких помех бывает больше, чем свечей
             ok = np.abs(w - width) <= max(1, round(0.15 * width))
             lat = _lattice(np.array([(b[0] + b[1]) / 2 for b, good in zip(part, ok) if good]))
             if not lat or lat[0] < width * 0.95:
