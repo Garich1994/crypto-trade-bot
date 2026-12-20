@@ -422,15 +422,17 @@ function fxBuildAuto(a) {
   ui.entry = el("select", {}, el("option", { value: "market" }, "Рынок"),
     el("option", { value: "limit" }, "Лимит по цене сценария"));
   ui.lev.value = String(a.leverage); ui.mode.value = a.size_mode; ui.size.value = String(a.size); ui.entry.value = a.entry;
+  ui.tfs = (a.all_tfs || []).map((t) => el("input", { type: "checkbox", value: t, ...(a.tfs.includes(t) ? { checked: "" } : {}) }));
   ui.save = el("button", { class: "btn", onclick: (ev) => fxSaveAuto(ev.currentTarget) }, "Сохранить настройки агентов");
   FX.autoBox.replaceChildren(el("section", { class: "card" }, el("h3", {}, "Автоторговля агентов (демо)"),
     el("div", { class: "note warn" }, "Демо. Заявки брокеру не отправляются. Не финансовый совет."),
-    el("div", { class: "muted" }, "Исполняются сценарии 4H и 1D по BTC, ETH, SOL и XRP (LONG и SHORT). Один сценарий — одна попытка. "
+    el("div", { class: "muted" }, "Исполняются сценарии выбранных таймфреймов по BTC, ETH, SOL и XRP (LONG и SHORT). Один сценарий — одна попытка. "
       + "На монете — одна активная позиция. Лимиты Risk Manager соблюдаются; закрытие никогда не блокируется. "
       + "Статистика отдельно от Alpaca Paper."),
     el("div", { class: "row" }, ui.status, ui.toggle),
     el("div", { class: "row" }, el("label", {}, "Плечо ", ui.lev), el("label", {}, "Размер ", ui.mode),
-      el("label", {}, ui.size), el("label", {}, "Вход ", ui.entry), ui.save),
+      el("label", {}, ui.size), el("label", {}, "Вход ", ui.entry),
+      ...ui.tfs.map((i) => el("label", {}, i, " " + i.value.toUpperCase())), ui.save),
     el("small", { class: "muted" }, "Журнал попыток агентов — внизу экрана, в свёрнутом блоке.")));
 }
 
@@ -447,7 +449,8 @@ function fxPaintAuto(d) {
 
 function fxSaveAuto(btn) {
   const ui = FX.autoUi;
-  const body = { leverage: Number(ui.lev.value), size_mode: ui.mode.value, size: fxNum(ui.size.value), entry: ui.entry.value };
+  const body = { leverage: Number(ui.lev.value), size_mode: ui.mode.value, size: fxNum(ui.size.value), entry: ui.entry.value,
+    tfs: ui.tfs.filter((i) => i.checked).map((i) => i.value) };
   return busy(btn, async () => {
     try {
       await post("/api/owner/terminal/futures/auto", body);

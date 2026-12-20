@@ -101,7 +101,7 @@ function paintWork(d) {
       (a.unrealized_net_usd > 0 ? "+" : "") + usd(a.unrealized_net_usd)),
     el("small", { class: "muted", style: "margin-left:auto" }, "обновлено " + new Date().toLocaleTimeString("ru-RU")));
   WORK.box.replaceChildren(...[head, items.length ? el("div", { class: "work-list" }, ...items.map(workItem))
-    : el("div", { class: "muted" }, (d.auto || {}).enabled ? "Открытых позиций нет: агенты ждут условий по сценариям 4H и 1D."
+    : el("div", { class: "muted" }, (d.auto || {}).enabled ? "Открытых позиций нет: агенты ждут условий по сценариям 15M, 4H и 1D."
       : "Открытых позиций нет. Автоторговля фьючерсами выключена — включается на экране «Демосчёт»."),
     d.quotes_ok === false ? el("div", { class: "note warn" }, "Котировки сейчас недоступны: результат открытых позиций не обновляется.") : null]
     .filter(Boolean));
