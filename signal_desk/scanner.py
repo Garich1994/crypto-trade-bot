@@ -147,7 +147,7 @@ def tf_summary(a: dict) -> dict:
             "supports": ((a.get("levels") or {}).get("supports") or [])[:2],
             "resistances": ((a.get("levels") or {}).get("resistances") or [])[:2], "price": a.get("price"),
             "costs_round_trip_pct": round((a.get("costs") or {}).get("round_trip", 0) * 100, 3) if a.get("costs") else None,
-            "last_close_ms": a.get("last_close_ms")}
+            "last_close_ms": a.get("last_close_ms"), "ta": a.get("ta")}
 
 
 class Terminal:

@@ -623,3 +623,82 @@ class FixedRiskAndTarget(Env):
         with self.assertLogs("signal_desk.futures_auto", "WARNING"):
             s = A.settings(self.journal)
         self.assertEqual((s["rr"], s["stop_max"]["4h"], s["size_mode"], s["size"]), (3, 3.0, "usd", 10.0))
+
+
+class LeverageGuardAndCards(FixedRiskAndTarget):
+    """Плечо до 20x с защитой от близкой ликвидации; карточка решения — одна на сценарий, в Telegram по переключателю."""
+
+    def rich(self, stop=98.0, tf="4h"):
+        sc = scen("LONG SETUP", "long", 100.0, stop, 200.0)
+        sc["strategy"] = "trend_pullback"
+        state = {"scenario": sc, "last_close_ms": BAR, "trend": "восходящий", "resistances": [107.0, 110.0],
+                 "ta": {"structure": "вершины и впадины растут — восходящая структура", "structure_dir": 1,
+                        "sweep": {"bias": 1, "level": 98.5, "text": "Вынос стопов снизу под 98,5, закрытие вернулось"},
+                        "figures": [{"title": "Двойное дно", "status": "forming", "bias": 1}],
+                        "position": "S1", "position_text": "у поддержки S1"}}
+        self.journal.coins = lambda: {"BTC/USD": {"tfs": {tf: state}}}
+
+    def test_safe_leverage_keeps_liquidation_far(self):
+        for stop_px in (2.0, 3.0, 5.0, 8.0):
+            lev, note = A.safe_leverage("long", 100.0, stop_px, 20)
+            self.assertGreaterEqual(100.0 - F.liquidation_price("long", 100.0, lev), A.LIQ_GAP * stop_px)
+            higher = [x for x in F.LEVERAGES if lev < x <= 20]
+            if higher:
+                self.assertLess(100.0 - F.liquidation_price("long", 100.0, higher[0]), A.LIQ_GAP * stop_px)
+                self.assertIn(f"плечо снижено с 20x до {lev}x", note)
+            else:
+                self.assertIsNone(note)
+
+    def test_twenty_x_is_lowered_for_wide_stop(self):
+        self.one(tf="1d", stop=95.0)                        # стоп 5%: при 20x ликвидация около 4,5%
+        self.on(leverage=20)
+        self.assertEqual(self.run_once()["opened"], 1)
+        lev = self.journal._db().execute("SELECT leverage FROM futures_positions").fetchone()[0]  # noqa: SLF001
+        self.assertLess(lev, 20)
+        self.assertIn(f"плечо снижено с 20x до {lev}x", A.recent_log(self.journal)[0]["detail"])
+
+    def test_card_is_saved_with_levels_and_reasons(self):
+        self.rich()
+        self.on(size_mode="risk_usd", size=15)
+        self.run_once()
+        pid = self.journal._db().execute("SELECT position_id FROM futures_positions").fetchone()[0]  # noqa: SLF001
+        card = A.card_for(self.journal, pid)
+        text = "\n".join(card["lines"])
+        for part in ("BTC/USD", "LONG (плечо x1 · демо · 4H)", "Вход: 100,00", "Цель 1 (1:3): 106,00",
+                     "Цель 2 (уровень, ориентир): 107,00", "Стоп: 98 (−2% · риск $15,00)", "Почему принято решение:",
+                     "Тренд / структура: 4H — тренд восходящий", "вынос стопов снизу", "двойное дно", "ликвидация"):
+            self.assertIn(part, text)
+        for w in ("покупай", "продавай", "входи", "сигнал"):
+            self.assertNotIn(w, text.lower())
+
+    def test_telegram_off_never_sends_even_after_switch_on(self):
+        self.rich()
+        self.on()
+        self.run_once()
+        A.set_settings(self.journal, tg=True, by="t")
+        self.assertEqual(A.cards_to_send(self.journal, NOW_MS), [])
+
+    def test_telegram_one_message_per_scenario(self):
+        self.rich()
+        self.on(tg=True)
+        self.run_once()
+        pending = A.cards_to_send(self.journal, NOW_MS)
+        self.assertEqual(len(pending), 1)
+        self.assertIn("Почему принято решение", pending[0][1])
+        A.card_sent(self.journal, pending[0][0], NOW_MS)
+        self.run_once()
+        self.assertEqual(A.cards_to_send(self.journal, NOW_MS), [])
+        n = self.journal._db().execute("SELECT count(*) FROM futures_cards").fetchone()[0]  # noqa: SLF001
+        self.assertEqual(n, 1)
+
+    def test_old_unsent_card_is_dropped(self):
+        self.rich()
+        self.on(tg=True)
+        self.run_once()
+        self.assertEqual(A.cards_to_send(self.journal, NOW_MS + A.TG_WINDOW_MS + 1), [])
+
+    def test_tg_setting_validation(self):
+        with self.assertRaises(F.FuturesError):
+            A.set_settings(self.journal, tg="yes")
+        self.assertFalse(A.settings(self.journal)["tg"])
+        self.assertEqual(A.settings(self.journal)["leverages"], [1, 2, 3, 5, 10, 15, 20])

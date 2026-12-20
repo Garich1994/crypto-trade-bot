@@ -8,7 +8,9 @@ alpaca_venue.scan_fast), 4H и 1D (те же, что на карточках «�
 Стоп берётся из сценария, цель — по выбранному R:R (1:2 или 1:3) от фактической цены входа. Стоп шире предела своего
 ТФ не открывается: цель 1:3 при широком стопе нереалистична. Размер — маржа ($ или % депозита) или фиксированный риск:
 объём = риск / ширина стопа, тогда стоп — ровно −1R в долларах (плюс комиссии). Объём не больше лимита позиции
-Risk Manager; если лимит меньше, риск сделки уменьшается и это пишется в журнал.
+Risk Manager; если лимит меньше, риск сделки уменьшается и это пишется в журнал. Плечо из настроек — максимальное:
+если ликвидация ближе 1,5 расстояния до стопа, плечо снижается до безопасного. Открытая сделка получает карточку
+решения (decision_card); карточки отправляются владельцу в Telegram, если это включено, по одной на сценарий.
 Одна активная позиция на монету. Лимиты Risk Manager проверяет симулятор при открытии, закрытие никогда не блокируется.
 Статистика хранится отдельно: позиции с source='agent', журнал попыток — futures_auto_log.
 """
@@ -20,6 +22,7 @@ import math
 import re
 import time
 
+from signal_desk import decision_card as DC
 from signal_desk import futures as F
 from signal_desk import risk as RK
 
@@ -39,6 +42,14 @@ KEY_LEV, KEY_MODE, KEY_SIZE, KEY_ENTRY = ("futures_auto_leverage", "futures_auto
                                           "futures_auto_size", "futures_auto_entry")
 KEY_TFS = "futures_auto_tfs"
 KEY_RR, KEY_STOP_MAX = "futures_auto_rr", "futures_auto_stop_max"
+KEY_TG = "futures_auto_tg"
+LIQ_GAP = 1.5             # ликвидация не ближе 1,5 расстояния до стопа, иначе плечо снижается
+TG_WINDOW_MS = 15 * 60_000  # карточка уходит в Telegram только в первые 15 минут: без пачки старых после сбоя
+CARDS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS futures_cards (
+    scenario TEXT PRIMARY KEY, position_id TEXT NOT NULL, created_at_ms INTEGER NOT NULL, card TEXT NOT NULL,
+    tg_at_ms INTEGER);
+"""
 RR_CHOICES = (2, 3)
 SIZE_MODES = ("usd", "pct", "risk_usd", "risk_pct")
 RISK_MODES = ("risk_usd", "risk_pct")
@@ -103,6 +114,7 @@ def settings(j) -> dict:
             "entry": entry if entry in ("market", "limit") else DEFAULTS["entry"],
             "rr": int(rr) if rr.isdigit() and int(rr) in RR_CHOICES else DEFAULTS["rr"],
             "stop_max": stop_max, "max_risk_usd": RK.DAILY_LOSS_USD, "max_risk_pct": MAX_RISK_PCT,
+            "tg": get(KEY_TG, "off") == "on", "leverages": list(F.LEVERAGES),
             "tfs": tfs, "all_tfs": list(TFS), "symbols": list(F.SYMBOLS)}
 
 
@@ -121,9 +133,11 @@ def _size_error(mode: str, size: float) -> str | None:
 
 def set_settings(j, *, enabled: bool | None = None, leverage=None, size_mode: str | None = None,
                  size=None, entry: str | None = None, tfs: list | None = None, rr=None,
-                 stop_max: dict | None = None, by: str = "") -> dict:
+                 stop_max: dict | None = None, tg: bool | None = None, by: str = "") -> dict:
     if enabled is not None and not isinstance(enabled, bool):
         raise F.FuturesError("переключатель автоторговли: true или false")
+    if tg is not None and not isinstance(tg, bool):
+        raise F.FuturesError("отправка в Telegram: true или false")
     if leverage is not None:
         leverage = int(F._num(leverage, "плечо"))  # noqa: SLF001
         if leverage not in F.LEVERAGES:
@@ -169,6 +183,8 @@ def set_settings(j, *, enabled: bool | None = None, leverage=None, size_mode: st
         j.set_setting(KEY_RR, str(rr), by)
     if stop_max is not None:
         j.set_setting(KEY_STOP_MAX, json.dumps(stop_max), by)
+    if tg is not None:
+        j.set_setting(KEY_TG, "on" if tg else "off", by)
     return settings(j)
 
 
@@ -251,17 +267,27 @@ def plan(c: dict, quotes: dict, cfg: dict, sim) -> dict:
         err = F.FuturesError if cfg["entry"] == "limit" else F.FuturesRetry
         raise err(f"стоп {stop_pct:.2f}% шире предела {cap:g}% для {tf.upper()}: цель 1:{cfg['rr']} была бы "
                   f"{stop_pct * cfg['rr']:.1f}% — сделка не открывается".replace(".", ","))
-    out = {"entry": ref, "take": target(ref, c["stop"], side, cfg["rr"]), "stop_pct": stop_pct,
-           "size_mode": cfg["size_mode"], "size": cfg["size"], "risk_usd": None, "capped": False}
+    lev, note = safe_leverage(side, ref, risk_px, cfg["leverage"])
+    out = {"entry": ref, "take": target(ref, c["stop"], side, cfg["rr"]), "stop_pct": stop_pct, "leverage": lev,
+           "lev_note": note, "size_mode": cfg["size_mode"], "size": cfg["size"], "risk_usd": None, "capped": False}
     if cfg["size_mode"] in RISK_MODES:
         risk = cfg["size"] if cfg["size_mode"] == "risk_usd" else sim.equity(quotes) * cfg["size"] / 100
         notional = risk / (stop_pct / 100)
         lim = sim.risk.lim.max_position_usd
         if notional > lim:
             notional, out["capped"] = lim, True
-        margin = math.floor(notional / cfg["leverage"] * 100) / 100     # вниз: объём не превысит лимит позиции
-        out.update(size_mode="usd", size=margin, risk_usd=margin * cfg["leverage"] * stop_pct / 100)
+        margin = math.floor(notional / lev * 100) / 100     # вниз: объём не превысит лимит позиции
+        out.update(size_mode="usd", size=margin, risk_usd=margin * lev * stop_pct / 100)
     return out
+
+
+def safe_leverage(side: str, entry: float, risk_px: float, wanted: int) -> tuple[int, str | None]:
+    """Наибольшее плечо не выше `wanted`, при котором ликвидация не ближе LIQ_GAP расстояния до стопа."""
+    ok = [x for x in F.LEVERAGES if x <= wanted and abs(entry - F.liquidation_price(side, entry, x)) >= LIQ_GAP * risk_px]
+    lev = max(ok) if ok else 1
+    if lev == wanted:
+        return lev, None
+    return lev, f"плечо снижено с {wanted}x до {lev}x: при {wanted}x ликвидация ближе 1,5 расстояния до стопа"
 
 
 def _futures_rr(c: dict, quotes: dict, entry_mode: str, profile: str) -> float | None:
@@ -309,7 +335,8 @@ def run(j, quotes: dict, *, clock=time.time) -> dict:
     now = int(clock() * 1000)
     sim = F.FuturesSim(j, clock=clock)
     profile = sim.settings()["profile"]
-    cands = candidates(coins_state(j), cfg["tfs"])
+    coins = coins_state(j)
+    cands = candidates(coins, cfg["tfs"])
     if not j.get_setting(KEY_MIG):
         # Миграция на ключ по свече. Если журнал уже есть, текущие сценарии по старому ключу могли исполниться,
         # и без метки они открылись бы заново. Новая установка (журнала нет) миграции не требует.
@@ -364,7 +391,7 @@ def run(j, quotes: dict, *, clock=time.time) -> dict:
             _log_retry(j, c, f"спред больше {MAX_SPREAD_TO_STOP:.0%} расстояния до стопа: сделка не открывается", now)
             continue
         try:
-            r = sim.open(symbol=c["symbol"], side=c["side"], leverage=cfg["leverage"], size_mode=p["size_mode"],
+            r = sim.open(symbol=c["symbol"], side=c["side"], leverage=p["leverage"], size_mode=p["size_mode"],
                          size=p["size"], stop=c["stop"], take=c["take"], entry_mode=cfg["entry"],
                          limit_price=c["entry"] if cfg["entry"] == "limit" else None, quotes=quotes,
                          timeout_min=min(sim.settings()["timeout_min"], LIMIT_CANDLES * TF_MS[c["tf"]] // 60_000),
@@ -390,9 +417,63 @@ def run(j, quotes: dict, *, clock=time.time) -> dict:
         if p["risk_usd"] is not None:
             risk_txt = f", риск ${p['risk_usd']:.2f} = 1R".replace(".", ",") + (
                 f" (меньше заданного: лимит позиции ${sim.risk.lim.max_position_usd:,.0f})" if p["capped"] else "")
+        if p["lev_note"]:
+            risk_txt += "; " + p["lev_note"]
         _log(j, c, "opened", f"позиция {r['position_id']}, статус {r['status']}, стратегия {c['strategy'] or '—'}, "
                              f"цель 1:{cfg['rr']}, R:R после комиссий {rr_txt}{risk_txt}", now)
+        try:
+            tf_state = ((coins.get(c["symbol"]) or {}).get("tfs") or {}).get(c["tf"])
+            save_card(j, c["key"], r["position_id"], DC.build(c, {**p, "entry": r["entry_price"]}, cfg, tf_state, rr),
+                      now, send=cfg["tg"])
+        except Exception:                                   # noqa: BLE001 — карточка не должна мешать сделке
+            log.exception("Автоторговля: карточка решения %s не собрана", c["key"])
     return {"status": "error" if counts["errors"] else "ok", **counts}
+
+
+def _cards(j):
+    with j._lock:  # noqa: SLF001
+        db = j._db()  # noqa: SLF001
+        db.executescript(CARDS_SCHEMA)
+        db.commit()
+    return j._db()  # noqa: SLF001
+
+
+def save_card(j, scenario: str, position_id: str, card: dict, now_ms: int, *, send: bool) -> None:
+    """Одна карточка на сценарий. send=False — отметка «не отправлять» (переключатель Telegram выключен)."""
+    db = _cards(j)
+    with j._lock:  # noqa: SLF001
+        db.execute("INSERT OR IGNORE INTO futures_cards (scenario, position_id, created_at_ms, card, tg_at_ms) "
+                   "VALUES (?,?,?,?,?)", (scenario, position_id, now_ms, json.dumps(card, ensure_ascii=False),
+                                          None if send else 0))
+        db.commit()
+
+
+def card_for(j, position_id: str) -> dict | None:
+    db = _cards(j)
+    with j._lock:  # noqa: SLF001
+        row = db.execute("SELECT card FROM futures_cards WHERE position_id=?", (position_id,)).fetchone()
+    if row is None:
+        return None
+    card = json.loads(row[0])
+    return {**card, "lines": DC.lines(card)}
+
+
+def cards_to_send(j, now_ms: int) -> list[tuple[str, str]]:
+    """(сценарий, текст) карточек, которые ещё не ушли в Telegram и не старше TG_WINDOW_MS."""
+    if not settings(j)["tg"]:
+        return []
+    db = _cards(j)
+    with j._lock:  # noqa: SLF001
+        rows = db.execute("SELECT scenario, card FROM futures_cards WHERE tg_at_ms IS NULL AND created_at_ms >= ? "
+                          "ORDER BY created_at_ms", (now_ms - TG_WINDOW_MS,)).fetchall()
+    return [(s, DC.text(json.loads(c))) for s, c in rows]
+
+
+def card_sent(j, scenario: str, now_ms: int) -> None:
+    db = _cards(j)
+    with j._lock:  # noqa: SLF001
+        db.execute("UPDATE futures_cards SET tg_at_ms=? WHERE scenario=? AND tg_at_ms IS NULL", (now_ms, scenario))
+        db.commit()
 
 
 #: значения отметки сценария (fut_auto:<ключ>) → сделка по этой свече уже была или больше не нужна

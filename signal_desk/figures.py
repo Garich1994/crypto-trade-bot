@@ -1,4 +1,4 @@
-"""Графические фигуры по свечам: двойная вершина и дно, голова и плечи, треугольник, клин, канал, флаг.
+"""Графические фигуры по свечам: двойная вершина и дно, голова и плечи, треугольник, клин, канал, флаг, чашка с ручкой.
 
 Фигура — это описание уже случившегося движения по точкам разворота, а не прогноз. Размеры заданы в ATR, поэтому
 правила одинаковы для цен и для пикселей картинки. Ищутся только фигуры, которые ещё не отменены последними свечами.
@@ -169,6 +169,42 @@ def _flag(tp, c: np.ndarray, h: np.ndarray, lo: np.ndarray, atr: float) -> dict 
     return None
 
 
+def _cup(tp, c: np.ndarray, h: np.ndarray, lo: np.ndarray, atr: float) -> dict | None:
+    """Чашка с ручкой: два края на одной высоте, округлое (не острое) дно посередине и короткий неглубокий откат
+    (ручка) после правого края. Перевёрнутая чашка — зеркально, в пользу снижения."""
+    n = len(c)
+    for s in (1, -1):
+        hi, low, cl = (h, lo, c) if s > 0 else (-lo, -h, -c)
+        pts = [(i, v * s, d * s) for i, v, d in tp]
+        for e in range(len(pts) - 1, max(1, len(pts) - 4), -1):
+            if pts[e][2] != 1 or e < 2:
+                continue
+            a, b, z = pts[e - 2:e + 1]
+            span = z[0] - a[0]
+            depth = min(a[1], z[1]) - b[1]
+            if span < 15 or depth < 3 * atr or abs(a[1] - z[1]) > 0.15 * depth:
+                continue
+            if not 0.3 <= (b[0] - a[0]) / span <= 0.7 or hi[a[0] + 1:z[0]].max(initial=-np.inf) > max(a[1], z[1]):
+                continue
+            if (low[a[0]:z[0] + 1] <= b[1] + depth / 4).mean() < 0.3:
+                continue                                 # острое (V) дно: у нижней четверти мало свечей
+            rest = n - 1 - z[0]
+            if not 3 <= rest <= max(3, span // 2):
+                continue
+            drop = z[1] - low[z[0] + 1:].min()
+            if not 0.5 * atr <= drop <= 0.4 * depth or hi[z[0] + 1:].max() > z[1] + 0.5 * atr and cl[-1] <= z[1]:
+                continue
+            rim = max(a[1], z[1])
+            done = cl[-1] > rim + BREAK_ATR * atr
+            hl = float(low[z[0] + 1:].min())
+            return _fig("cup", "Чашка с ручкой" if s > 0 else "Перевёрнутая чашка с ручкой",
+                        "confirmed" if done else "forming",
+                        [(a[0], a[1] * s), (b[0], b[1] * s), (z[0], z[1] * s), (int(z[0] + 1 + low[z[0] + 1:].argmin()), hl * s)],
+                        [[(a[0], rim * s), (n - 1, rim * s)]],
+                        {"line": rim * s, "line_name": "линия краёв", "cancel": hl * s, "goal": (rim + depth) * s}, s)
+    return None
+
+
 def find(df: pd.DataFrame, atr: float) -> list[dict]:
     """Не больше MAX_FIGURES фигур, сначала самая определённая."""
     h, lo, c = (df[k].to_numpy(dtype=float) for k in ("h", "l", "c"))
@@ -176,7 +212,10 @@ def find(df: pd.DataFrame, atr: float) -> list[dict]:
         return []
     tp = turns(h, lo, TURN_ATR * atr)
     rev, flag, cor = _reversal(tp, c, h, lo, atr), _flag(tp, c, h, lo, atr), _corridor(tp, c, atr)
+    cup = _cup(tp, c, h, lo, atr)
     if rev and cor and rev["key"] == "double" and cor["title"] == "Боковик":
         rev = None                                       # ряд равных вершин — границы боковика, а не двойная вершина
-    out = [f for f in (rev, flag, cor) if f]
+    if cup and rev and rev["key"] == "double":
+        rev = None                                       # края чашки — не двойная вершина
+    out = [f for f in (rev, cup, flag, cor) if f]
     return out[:MAX_FIGURES]

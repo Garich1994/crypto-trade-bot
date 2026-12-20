@@ -28,6 +28,7 @@ from miniapp.security import ApiError, audit, client_ip, json_resp
 from signal_desk import alpaca_venue as AV
 from signal_desk import data, engine, overlay, scanner, strategies, tfview, trend_r4, universe
 from signal_desk import futures_auto as FA_AUTO
+from signal_desk import ta_core
 from signal_desk.api import NO_STORE, _adapter, _owner
 from signal_desk.store import Journal
 
@@ -425,6 +426,9 @@ def agent_card(c: dict, sett: dict, auto: bool, venue: str = "Gemini", fut: dict
              {"agent": "Сценарий", "text": f"{s['title']} {tf.upper()} {direction}" if s else "нет сценария"},
              {"agent": "Риск", "text": risk},
              {"agent": "Новости", "text": "источник не подключён"}]
+    ta4 = ta_core.short(t4.get("ta"))
+    if ta4:
+        lines.insert(1, {"agent": "Теханализ", "text": "4H: " + ta4})
     if fstat and kind != "futures":
         lines.append({"agent": "Фьючерсы", "text": fstat["text"]})
     lines.append({"agent": "Итог", "text": final})

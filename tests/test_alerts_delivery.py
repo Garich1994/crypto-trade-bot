@@ -180,3 +180,34 @@ class BotDeliveryTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DecisionCardsDelivery(unittest.IsolatedAsyncioTestCase):
+    """Карточки решений агентов уходят владельцам один раз; сбой отправки — повтор на следующем проходе."""
+
+    async def test_sent_once_and_retried_after_error(self):
+        from unittest import mock
+
+        import bot.main as bm
+        from signal_desk import futures_auto as FA
+        state = {"pending": [("BTC/USD:4h:long:1", "карточка")], "done": []}
+
+        class B:
+            fail = True
+            sent = []
+
+            async def send_message(self, uid, text):
+                if self.fail:
+                    raise ConnectionError("timeout")
+                self.sent.append((uid, text))
+        b = B()
+        with mock.patch.object(FA, "cards_to_send", lambda j, now: list(state["pending"])), \
+                mock.patch.object(FA, "card_sent", lambda j, s, now: state["done"].append(s)), \
+                mock.patch("core.roles.owner_ids", lambda: {42}):
+            with self.assertLogs(level="WARNING"):
+                await bm._send_cards(b)
+            self.assertEqual(state["done"], [])
+            b.fail = False
+            await bm._send_cards(b)
+        self.assertEqual(b.sent, [(42, "карточка")])
+        self.assertEqual(state["done"], ["BTC/USD:4h:long:1"])

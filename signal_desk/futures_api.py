@@ -135,7 +135,8 @@ async def api_futures_trade(request: web.Request) -> web.Response:
         log.warning("свечи сделки %s не получены (%s): %s", p["symbol"], type(exc).__name__, str(exc)[:200])
         tf, rows = F.scenario_tf(p["scenario"]) or trade_story.DEFAULT_TF, []
     story = await asyncio.to_thread(trade_story.build, p, rows, tf)
-    return json_resp({"ok": True, "position": F.public(p), "story": story}, headers=NO_STORE)
+    card = await asyncio.to_thread(_with_sim, lambda _sim, j: FA_AUTO.card_for(j, pid))
+    return json_resp({"ok": True, "position": F.public(p), "story": story, "card": card}, headers=NO_STORE)
 
 
 async def _body(request: web.Request) -> dict:
@@ -223,10 +224,10 @@ async def api_futures_settings(request: web.Request) -> web.Response:
 
 async def api_futures_auto(request: web.Request) -> web.Response:
     """Автоторговля агентов на виртуальных фьючерсах: переключатель, плечо, размер, тип входа, таймфреймы, R:R и
-    предел ширины стопа."""
+    предел ширины стопа, отправка карточек решений в Telegram."""
     uid = _owner(request, "corp.manage")
     b = await _body(request)
-    allowed = {"enabled", "leverage", "size_mode", "size", "entry", "tfs", "rr", "stop_max"}
+    allowed = {"enabled", "leverage", "size_mode", "size", "entry", "tfs", "rr", "stop_max", "tg"}
     if set(b) - allowed:
         raise ApiError(400, "неизвестные поля: " + ", ".join(sorted(set(b) - allowed)), "bad_request")
 

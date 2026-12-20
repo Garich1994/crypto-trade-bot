@@ -18,17 +18,19 @@ const picked = (labels) => labels.map((l) => l.querySelector("input")).filter((i
 
 // Автоторговля агентов на виртуальных фьючерсах: таймфреймы, плечо, размер (маржа или фиксированный риск), вход,
 // цель по R:R и предел ширины стопа по таймфреймам.
-const LEVERAGES = [1, 2, 3, 5, 10];
+const LEVERAGES = [1, 2, 3, 5, 10, 15, 20];
 function agentSettings(f) {
   if (!f || !f.auto) return el("section", { class: "card" }, el("h2", {}, "Агенты"), el("div", { class: "m-na" }, "настройки недоступны: счёт агентов не ответил"));
   const a = f.auto;
   const sel = (items, cur) => { const s = el("select", {}, ...items.map(([v, t]) => el("option", { value: String(v) }, t))); s.value = String(cur); return s; };
   const tfs = coinChecks(a.all_tfs, a.tfs);
   tfs.forEach((l) => { l.lastChild.textContent = l.lastChild.textContent.toUpperCase(); });
-  const lev = sel(LEVERAGES.map((x) => [x, x + "x"]), a.leverage), mode = sel([["usd", "маржа, $"], ["pct", "маржа, % депозита"], ["risk_usd", "риск на сделку, $"], ["risk_pct", "риск на сделку, % депозита"]], a.size_mode);
+  const lev = sel((a.leverages || LEVERAGES).map((x) => [x, x + "x"]), a.leverage), mode = sel([["usd", "маржа, $"], ["pct", "маржа, % депозита"], ["risk_usd", "риск на сделку, $"], ["risk_pct", "риск на сделку, % депозита"]], a.size_mode);
   const size = el("input", { type: "number", min: "0", step: "any", value: String(a.size) });
   const entry = sel([["limit", "лимит по цене сценария"], ["market", "по рынку"]], a.entry);
   const rr = sel([[3, "1:3"], [2, "1:2"]], a.rr);
+  const tg = el("input", { type: "checkbox" });
+  tg.checked = !!a.tg;
   const stopMax = a.all_tfs.map((t) => [t, el("input", { type: "number", min: "0.1", max: "20", step: "0.1", value: String(a.stop_max[t]) })]);
   const send = (btn, body, text) => busy(btn, async () => {
     try { await post("/api/owner/terminal/futures/auto", body); toast(text, "ok"); invalidate("/api/owner/terminal/"); rerender(); } catch (e) { toast(e.message, "bad"); }
@@ -37,15 +39,16 @@ function agentSettings(f) {
   on.onclick = () => send(on, { enabled: !a.enabled }, a.enabled ? "Агенты остановлены. Открытые сделки закроются по стопу или цели" : "Агенты запущены");
   const save = el("button", { class: "primary" }, "Сохранить");
   save.onclick = () => send(save, { tfs: picked(tfs), leverage: Number(lev.value), size_mode: mode.value, size: Number(size.value), entry: entry.value,
-    rr: Number(rr.value), stop_max: Object.fromEntries(stopMax.map(([t, i]) => [t, Number(i.value)])) }, "Настройки агентов сохранены");
+    rr: Number(rr.value), tg: tg.checked, stop_max: Object.fromEntries(stopMax.map(([t, i]) => [t, Number(i.value)])) }, "Настройки агентов сохранены");
   return el("section", { class: "card form" },
     el("div", { class: "agents-on" }, el("h2", {}, "Агенты"), el("span", {}, el("span", { class: "dot " + (a.enabled ? "ok" : "vac") }), a.enabled ? " торгуют" : " остановлены"), on),
     el("div", {}, el("span", { class: "cap" }, "Таймфреймы"), el("div", { class: "checks" }, ...tfs)),
-    el("div", { class: "cols" }, el("label", {}, "Плечо", lev), el("label", {}, "Размер сделки", mode), el("label", {}, "Значение", size), el("label", {}, "Вход", entry), el("label", {}, "Цель, R:R", rr)),
+    el("div", { class: "cols" }, el("label", {}, "Плечо, не больше", lev), el("label", {}, "Размер сделки", mode), el("label", {}, "Значение", size), el("label", {}, "Вход", entry), el("label", {}, "Цель, R:R", rr)),
     el("div", {}, el("span", { class: "cap" }, "Стоп не шире, % цены"),
       el("div", { class: "cols" }, ...stopMax.map(([t, i]) => el("label", {}, t.toUpperCase(), i)))),
+    el("label", { class: "tgline" }, tg, "Присылать решения агентов в Telegram (одно сообщение на сценарий)"),
     el("div", {}, save),
-    el("small", {}, "Только демо: BTC, ETH, SOL, XRP, LONG и SHORT. На монете одна сделка. Риск на сделку: объём = риск / ширина стопа, стоп — ровно −1R, цель 1:3 — +3R (без комиссий); риск не больше $" + a.max_risk_usd + ", объём не больше лимита позиции, иначе риск меньше. Стоп шире предела или спред больше четверти расстояния до стопа — сделка не открывается."));
+    el("small", {}, "Только демо: BTC, ETH, SOL, XRP, LONG и SHORT. На монете одна сделка. Риск на сделку: объём = риск / ширина стопа, стоп — ровно −1R, цель 1:3 — +3R (без комиссий); риск не больше $" + a.max_risk_usd + ", объём не больше лимита позиции, иначе риск меньше. Стоп шире предела или спред больше четверти расстояния до стопа — сделка не открывается. Плечо — только для виртуального симулятора; если ликвидация ближе 1,5 расстояния до стопа, плечо снижается автоматически."));
 }
 
 // Отчёты и разделы корпорации: всё, что раньше было в боковом меню.

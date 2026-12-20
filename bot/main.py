@@ -177,7 +177,7 @@ async def _metrics_loop() -> None:
 FUTURES_TICK_SEC = 15
 
 
-async def _futures_loop() -> None:
+async def _futures_loop(bot: Bot) -> None:
     """Раз в 15 секунд проверяет стопы, цели, ликвидации и лимитные заявки виртуальных фьючерсов.
     Без этого стоп срабатывал бы только при открытом экране. Котировки запрашиваются, только если есть
     активные позиции или заявки. Сбой не роняет бота."""
@@ -236,12 +236,50 @@ async def _futures_loop() -> None:
                         res = await asyncio.to_thread(_auto, quotes)
                         if res.get("opened") or res.get("errors"):
                             logging.info("Автоторговля агентов (виртуальные фьючерсы): %s", res)
+                        await _send_cards(bot)
                 elif _fa.no_quotes_should_log(no_quotes_state, _time.monotonic()):
                     logging.warning("Виртуальные фьючерсы: котировок нет — стопы, цели и ликвидации не проверяются "
                                     "(открытых позиций и заявок: %s, автоторговля: %s)", active, auto)
         except Exception:
             logging.exception("Ошибка проверки виртуальных фьючерсов")
         await asyncio.sleep(FUTURES_TICK_SEC)
+
+
+async def _send_cards(bot: Bot) -> None:
+    """Карточки решений агентов — владельцам в Telegram, по одной на сценарий (переключатель в «Настройках»)."""
+    import time as _time
+
+    from core import roles
+    from signal_desk import futures_auto as _FA
+    from signal_desk.store import Journal
+
+    def _pending() -> list:
+        j = Journal()
+        try:
+            return _FA.cards_to_send(j, int(_time.time() * 1000))
+        finally:
+            j.close()
+
+    def _done(scenario: str) -> None:
+        j = Journal()
+        try:
+            _FA.card_sent(j, scenario, int(_time.time() * 1000))
+        finally:
+            j.close()
+
+    owners = sorted(roles.owner_ids())
+    if not owners:
+        return
+    for scenario, text in await asyncio.to_thread(_pending):
+        sent = False
+        for uid in owners:
+            try:
+                await bot.send_message(uid, text)
+                sent = True
+            except Exception as exc:                    # noqa: BLE001 — повтор на следующем проходе (окно 15 минут)
+                logging.warning("Карточка решения %s не отправлена в Telegram: %s", scenario, type(exc).__name__)
+        if sent:
+            await asyncio.to_thread(_done, scenario)
 
 
 async def _polling_beat(polling_task: "asyncio.Task") -> None:
@@ -275,7 +313,7 @@ async def main() -> None:
     push_task = asyncio.create_task(_push_loop(bot))      # Автопуш наблюдений
     maint_task = asyncio.create_task(_maintenance_loop())  # Копии БД, ограничение журналов
     metrics_task = asyncio.create_task(_metrics_loop())    # Метрики для 7-дневного наблюдения
-    futures_task = asyncio.create_task(_futures_loop())    # Стопы и лимитки виртуальных фьючерсов
+    futures_task = asyncio.create_task(_futures_loop(bot))  # Стопы, лимитки и карточки решений виртуальных фьючерсов
 
     miniapp_runner = None
     try:

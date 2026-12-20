@@ -112,7 +112,19 @@ class Reading(unittest.TestCase):
         finally:
             tracemalloc.stop()
         self.assertGreater(len(c.k), 60)
-        self.assertLess(peak, 260)
+        self.assertLess(peak, 250)
+
+    def test_full_4k_analysis_stays_under_250_mb(self):
+        """Весь разбор 4K-картинки (чтение, анализ, разметка, PNG) — пик памяти numpy меньше 250 МБ."""
+        raw = data(picture(walk(), DARK).resize((3840, 2160), Image.Resampling.BICUBIC))
+        tracemalloc.start()
+        try:
+            r = shot.run(raw)
+            peak = tracemalloc.get_traced_memory()[1] / 2 ** 20
+        finally:
+            tracemalloc.stop()
+        self.assertGreater(r["candles"], 60)
+        self.assertLess(peak, 250)
 
     def test_unreadable_pictures_are_refused_not_invented(self):
         noise = Image.fromarray(np.random.default_rng(1).integers(0, 255, (400, 600, 3), dtype=np.uint8))
