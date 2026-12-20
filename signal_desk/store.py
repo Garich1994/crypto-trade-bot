@@ -44,6 +44,9 @@ CREATE TABLE IF NOT EXISTS research (
   params TEXT NOT NULL, results TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS coin_state (
   symbol TEXT PRIMARY KEY, bar_1h_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL, body TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS coin_fast (
+  symbol TEXT NOT NULL, tf TEXT NOT NULL, last_close_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL,
+  body TEXT NOT NULL, PRIMARY KEY (symbol, tf));
 CREATE TABLE IF NOT EXISTS demo_trades (
   setup_id TEXT PRIMARY KEY, position_id TEXT, symbol TEXT NOT NULL, tf TEXT NOT NULL, strategy TEXT NOT NULL,
   version TEXT NOT NULL, bar_close_ms INTEGER NOT NULL, deadline_ms INTEGER NOT NULL, stop REAL NOT NULL,
@@ -303,6 +306,26 @@ class Journal:
             rows = self._db().execute("SELECT * FROM coin_state").fetchall()
         return {r["symbol"]: {**json.loads(r["body"]), "bar_1h_ms": r["bar_1h_ms"],
                               "updated_at_ms": r["updated_at_ms"]} for r in rows}
+
+    def put_fast(self, symbol: str, tf: str, last_close_ms: int, body: dict) -> None:
+        """Разбор короткого таймфрейма (15M): обновляется после каждой свечи, отдельно от часового обхода."""
+        with self._lock:
+            con = self._db()
+            con.execute("INSERT INTO coin_fast VALUES (?,?,?,?,?) ON CONFLICT(symbol, tf) DO UPDATE SET "
+                        "last_close_ms=excluded.last_close_ms, updated_at_ms=excluded.updated_at_ms, body=excluded.body",
+                        (symbol, tf, int(last_close_ms), int(time.time() * 1000),
+                         json.dumps(body, ensure_ascii=False, default=str)))
+            con.commit()
+
+    def fast_states(self) -> dict:
+        """{монета: {тф: разбор}} — только короткие таймфреймы."""
+        with self._lock:
+            rows = self._db().execute("SELECT * FROM coin_fast").fetchall()
+        out: dict = {}
+        for r in rows:
+            out.setdefault(r["symbol"], {})[r["tf"]] = {**json.loads(r["body"]), "last_close_ms": r["last_close_ms"],
+                                                        "updated_at_ms": r["updated_at_ms"]}
+        return out
 
     def coin_bar(self, symbol: str) -> int | None:
         with self._lock:

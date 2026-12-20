@@ -18,6 +18,7 @@
 """
 from __future__ import annotations
 
+import logging
 import threading
 import time
 
@@ -25,8 +26,9 @@ from brokers.alpaca import crypto as AC
 from market_data import source_policy
 from signal_desk import engine, strategies, tfview, universe
 from signal_desk.scanner import (BATCH, CHASE_ATR, START_DELAY_MS, SCAN_TFS, Terminal, book_limits, position_id,
-                                 settings, setup_id)
+                                 settings, setup_id, tf_summary)
 
+log = logging.getLogger(__name__)
 VENUE, NAME = "alpaca", "Alpaca"
 COINS = ("BTC", "ETH", "SOL", "XRP", "LINK", "UNI", "BCH", "ADA", "LTC", "HYPE", "AAVE", "AVAX", "DOT", "DOGE", "ONDO",
          "PEPE", "ARB", "CRV", "BAT", "RENDER", "SKY", "SHIB", "FIL", "XTZ", "YFI", "LDO", "GRT", "TRUMP", "BONK",
@@ -157,6 +159,50 @@ class BarStore:
 
 
 STORE = BarStore()
+FAST_TF = "15m"
+FAST_WAIT_MS = 5 * 60_000               # столько ждём опоздавшую свечу 15M, потом берём то, что есть
+
+
+def scan_fast(journal, data, store: BarStore, now_ms: int) -> dict:
+    """Разбор 15M основных монет после каждой закрытой свечи — для автоторговли виртуальными фьючерсами.
+
+    Издержки — по профилю виртуальных фьючерсов (сделки открываются там), а не по комиссии спота Alpaca."""
+    from signal_desk import futures as F
+    step, b = engine.TF_MS[FAST_TF], _boundary(now_ms, FAST_TF)
+    have = journal.fast_states()
+    last = {s: ((have.get(s) or {}).get(FAST_TF) or {}).get("last_close_ms") or 0 for s in F.SYMBOLS}
+    done = store._synced.get(FAST_TF, -1)  # noqa: SLF001
+    if done >= b:
+        return {"status": "skipped"}
+    start = now_ms - HISTORY_BARS * step if done < 0 else done - 2 * step
+    for s, rows in data.bars(list(F.SYMBOLS), FAST_TF, start).items():
+        store.merge(s, FAST_TF, rows)
+    out = {"status": "ok", "coins": {}}
+    try:
+        books = data.orderbooks(F.SYMBOLS)
+    except Exception as e:                                        # noqa: BLE001 — без стакана: спред — предположение
+        log.warning("15M: стакан не получен (%s): %s", type(e).__name__, str(e)[:200])
+        books = {}
+    fee = F.fee_profiles()[F.FuturesSim(journal).settings()["profile"]].taker
+    complete = True
+    for s in F.SYMBOLS:
+        rows = store.rows(s, FAST_TF)
+        close = rows[-1][0] + step if rows else 0
+        complete &= close >= b + step
+        if not rows or close <= last[s]:
+            continue
+        sp = (books.get(s) or {}).get("spread_bps")
+        if sp is not None and sp > MAX_SPREAD_BPS:
+            sp = None                                             # сбой стакана: в издержки не берём
+        a = tfview.analyze(s, FAST_TF, rows, now_ms=now_ms, spread_bps=sp,
+                           spread_source="live" if sp is not None else "assumption", fee=fee,
+                           venue="Виртуальные фьючерсы (демо)", source=SOURCE_TEXT)
+        journal.put_fast(s, FAST_TF, close, tf_summary(a))
+        out["coins"][s] = a["status"]
+    if complete or now_ms - (b + step) >= FAST_WAIT_MS:
+        with store._lock:  # noqa: SLF001
+            store._synced[FAST_TF] = b  # noqa: SLF001
+    return out
 
 
 def snapshot_from(store: BarStore, sym: str, book: dict | None, now_ms: int, errors: dict | None = None) -> dict:
@@ -262,6 +308,11 @@ class AlpacaTerminal(Terminal):
                     out["coins"][s] = await self.scan_coin(s, now, st)
                 except Exception as e:                                # noqa: BLE001
                     out["coins"][s] = {"error": f"{type(e).__name__}: {e}"[:300]}
+            try:
+                out["fast"] = scan_fast(self.journal, self.data, self.store, now)
+            except Exception as e:                                    # noqa: BLE001 — повтор в следующую минуту
+                log.warning("разбор 15M не выполнен (%s): %s", type(e).__name__, str(e)[:200])
+                out["fast"] = {"error": f"{type(e).__name__}: {e}"[:300]}
             out["exits"] = await self.time_exits()
         return out
 

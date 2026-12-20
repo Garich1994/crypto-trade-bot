@@ -11,6 +11,8 @@
   • цель — по цене цели, когда котировка её достигла, комиссия maker;
   • ликвидация — когда котировка достигла цены ликвидации; убыток ограничен маржой (плюс комиссии);
   • если в одной котировке достигнуты стоп и цель, засчитывается стоп (как и в свечном правиле).
+Котировка со спредом шире MAX_SPREAD_BPS — сбой стакана, а не движение цены: по ней ничего не исполняется, пока такой
+спред не продержится WIDE_CONFIRM_MS (тогда это настоящий разрыв ликвидности, и стоп исполняется по котировке).
 Проверки идут при каждом обновлении котировок (tick). Между обновлениями движение цены не моделируется:
 касание, пропущенное между проверками, в результат не попадает. Это занижает срабатывания, а не завышает.
 
@@ -21,6 +23,7 @@
 """
 from __future__ import annotations
 
+import logging
 import math
 import time
 import uuid
@@ -29,6 +32,7 @@ from functools import lru_cache
 
 from signal_desk import risk as RK
 
+log = logging.getLogger(__name__)
 CONTOUR = "futures"
 ACCOUNT = "futures"
 VENUE = "virtual_futures"
@@ -38,6 +42,10 @@ MMR = 0.005                       # поддерживающая маржа (м�
 START_CAPITAL_USD = 10_000.0      # виртуальный капитал счёта
 DEFAULT_TIMEOUT_MIN = 60
 MAX_TIMEOUT_MIN = 1440
+MAX_SPREAD_BPS = 100.0            # шире 1% — котировка ненормальна (обычный спред: BTC 0,02%, XRP 0,4%)
+WIDE_CONFIRM_MS = 3 * 60_000      # столько ненормальный спред должен продержаться, чтобы считаться настоящим
+TIME_EXIT_MS = {"15m": 48 * 15 * 60_000}   # срок позиции агента: 48 свечей, как в правилах стратегий (MAX_HOLD)
+TIME_EXIT_TEXT = "срок 48 свечей 15M"
 DEFAULT_PROFILE = "alpaca"
 OPEN, PENDING, CLOSED, EXPIRED, CANCELLED = "open", "pending_limit", "closed", "expired", "cancelled"
 ACTIVE = (OPEN, PENDING)
@@ -143,6 +151,10 @@ def _quote(quotes: dict, symbol: str):
     return bid, ask
 
 
+def spread_bps(bid: float, ask: float) -> float:
+    return (ask - bid) / ((ask + bid) / 2) * 1e4
+
+
 def _fill_ok(side: str, limit: float, bid: float, ask: float) -> bool:
     return ask <= limit if side == "long" else bid >= limit
 
@@ -183,6 +195,8 @@ class FuturesSim:
                 db.execute("ALTER TABLE futures_positions ADD COLUMN scenario TEXT")
             if "strategy" not in have:
                 db.execute("ALTER TABLE futures_positions ADD COLUMN strategy TEXT")
+            if "wide_since_ms" not in have:
+                db.execute("ALTER TABLE futures_positions ADD COLUMN wide_since_ms INTEGER")
             db.commit()
 
     # ------------------------------------------------------------------ хранение
@@ -289,6 +303,9 @@ class FuturesSim:
         if q is None:
             raise FuturesRetry(f"нет котировки {symbol}: открыть позицию нельзя")
         bid, ask = q
+        if spread_bps(bid, ask) > MAX_SPREAD_BPS:
+            raise FuturesRetry(f"спред {symbol} шире {MAX_SPREAD_BPS / 100:g}%: котировка ненормальна, "
+                               "позиция не открывается")
         if entry_mode == "market":
             entry = ask if side == "long" else bid
             lim = None
@@ -364,11 +381,29 @@ class FuturesSim:
                   exit_reason=reason, gross_pnl_usd=round(gross, 6), net_pnl_usd=round(net, 6), closed_at_ms=now)
         return {"position_id": p["position_id"], "event": reason, "exit_price": px, "net_pnl_usd": round(net, 2)}
 
+    def _abnormal(self, p: dict, bid: float, ask: float, now: int) -> bool:
+        """Котировка ненормальна (спред шире MAX_SPREAD_BPS) и ещё не подтвердилась временем: исполнять по ней нельзя."""
+        since = p.get("wide_since_ms")
+        if spread_bps(bid, ask) <= MAX_SPREAD_BPS:
+            if since is not None:
+                self._set(p["position_id"], wide_since_ms=None)
+            return False
+        if since is None:
+            self._set(p["position_id"], wide_since_ms=now)
+            log.warning("ненормальный спред %s: bid %.8g, ask %.8g — исполнение отложено до повторной проверки",
+                        p["symbol"], bid, ask)
+            return True
+        return now - int(since) < WIDE_CONFIRM_MS
+
     def _step_open(self, p: dict, quotes: dict, now: int):
         q = _quote(quotes, p["symbol"])
-        if q is None:
+        if q is None or self._abnormal(p, *q, now):
             return None
         trig = _exit_trigger(p, *q)
+        if trig is None:
+            limit = TIME_EXIT_MS.get(scenario_tf(p.get("scenario")))
+            if limit and now - int(p["filled_at_ms"] or p["created_at_ms"]) >= limit:
+                trig = TIME_EXIT_TEXT, q[0] if p["side"] == "long" else q[1], False
         if trig is None:
             return None
         reason, px, maker = trig
@@ -376,7 +411,7 @@ class FuturesSim:
 
     def _step_pending(self, p: dict, quotes: dict, now: int):
         q = _quote(quotes, p["symbol"])
-        if q is not None and _fill_ok(p["side"], float(p["limit_price"]), *q):
+        if q is not None and not self._abnormal(p, *q, now) and _fill_ok(p["side"], float(p["limit_price"]), *q):
             fp = fee_profiles()[p["profile"]]
             upd = {"status": OPEN, "entry_price": float(p["limit_price"]),
                    "entry_fee_usd": round(float(p["notional_usd"]) * fp.maker, 6), "filled_at_ms": now}

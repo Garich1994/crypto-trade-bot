@@ -265,7 +265,7 @@ class LiveStatus(unittest.TestCase):
 
 
 class ChartTfs(unittest.TestCase):
-    """5M и 15M — только просмотр графика основных монет; остальным — 1H/4H/1D."""
+    """Графики 5M и 15M — у основных монет; у остальных — 1H/4H/1D."""
 
     def test_gemini(self):
         self.assertEqual(T.chart_tfs("gemini", "BTCUSD"), ["5m", "15m", "1h", "4h", "1d"])
@@ -277,9 +277,10 @@ class ChartTfs(unittest.TestCase):
             self.assertEqual(T.chart_tfs("alpaca", s), ["5m", "15m", "1h", "4h", "1d"], s)
         self.assertEqual(T.chart_tfs("alpaca", "LINK/USD"), ["1h", "4h", "1d"])
 
-    def test_auto_trading_tfs_unchanged(self):
+    def test_auto_trading_tfs(self):
+        """15M добавлен по решению владельца 20.12.2026; 5M — только просмотр."""
         from signal_desk import futures_auto as FA
-        self.assertEqual(FA.TFS, ("4h", "1d"))
+        self.assertEqual(FA.TFS, ("15m", "4h", "1d"))
 
 
 if __name__ == "__main__":

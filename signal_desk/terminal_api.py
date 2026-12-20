@@ -34,9 +34,9 @@ from signal_desk.store import Journal
 log = logging.getLogger(__name__)
 
 CHART_TFS = ("5m", "15m", "1h", "4h", "1d")
-#: 5M и 15M — только просмотр графика: сканер и автоторговля работают по 4H и 1D (их свечи здесь не используются)
+#: 5M и 15M загружаются для графика по требованию; разбор 15M для автоторговли — отдельно (alpaca_venue.scan_fast)
 INTRADAY = ("5m", "15m")
-INTRADAY_NOTE = " · 5M/15M — только просмотр: автоторговля работает по 4H и 1D"
+INTRADAY_NOTE = " · 5M — только просмотр; автоторговля — виртуальные фьючерсы по 15M, 4H и 1D"
 INTRADAY_BARS = 400                                     # глубина свечей 5M/15M Alpaca для графика и разметки
 INTRADAY_CACHE_MS = {"5m": 60_000, "15m": 120_000}
 _INTRADAY: dict = {}
@@ -503,7 +503,7 @@ async def api_agents(request: web.Request) -> web.Response:
         cfg = FA_AUTO.settings(j2)
         fut = {"leverage": cfg["leverage"], "entry": cfg["entry"], "profile": _F.FuturesSim(j2).settings()["profile"]}
         try:
-            board = FA_AUTO.board(j2, j2.coins())
+            board = FA_AUTO.board(j2, FA_AUTO.coins_state(j2))
         except Exception:                                  # noqa: BLE001 — экран работает и без статуса фьючерсов
             log.exception("Агенты: статус автоторговли фьючерсами не получен")
     finally:
