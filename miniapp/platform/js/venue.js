@@ -3,7 +3,7 @@
 import { el } from "./core.js";
 
 const KEY = "cp.venue.v1";
-export const VENUES = { gemini: "Gemini · виртуальный счёт", alpaca: "Alpaca Paper" };
+export const VENUES = { gemini: "Gemini", alpaca: "Alpaca" };
 
 export function venue() {
   let v = null;
@@ -20,10 +20,10 @@ export function setVenue(v) {
 export const vq = (v, sep = "?") => (v === "alpaca" ? `${sep}venue=alpaca` : "");
 
 export function venueBar(cur, info) {
-  return el("div", { class: "tfs venue" }, el("b", {}, "Площадка:"), ...Object.entries(VENUES).map(([k, t]) => {
+  return el("div", { class: "seg venue" }, ...Object.entries(VENUES).map(([k, t]) => {
     const i = (info || {})[k];
     const fee = i && i.taker_pct != null ? ` · комиссия ${String(i.taker_pct).replace(".", ",")}%` : "";
-    const b = el("button", { class: "sm", "aria-pressed": String(k === cur), title: i ? i.kind : "" }, t + fee);
+    const b = el("button", { "aria-pressed": String(k === cur), title: (i ? i.kind : t) + fee }, t);
     b.onclick = () => { setVenue(k); window.dispatchEvent(new HashChangeEvent("hashchange")); };
     return b;
   }));

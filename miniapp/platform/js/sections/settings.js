@@ -1,7 +1,8 @@
+// «Настройки»: агенты (таймфреймы, плечо, размер), прочая демоторговля, отчёты корпорации, вид и выход.
 // Настройки демоторговли: выключатель, сумма сделки, лимиты (только в пределах утверждённых Safety Engine), фильтр
 // комиссии, площадки и монеты. Правила демоторговли зафиксированы заранее (docs/DEMO_FORWARD_PREREG.md) и здесь не
 // меняются. Лимиты одни и те же для обеих площадок, но считаются отдельно для каждой.
-import { el, num, load, post, toast, invalidate, busy } from "../core.js";
+import { el, num, load, post, toast, invalidate, busy, fold, HQ_URL } from "../core.js";
 import { autoSwitch } from "./demo.js";
 
 const rerender = () => window.dispatchEvent(new HashChangeEvent("hashchange"));
@@ -15,9 +16,43 @@ function coinChecks(all, chosen) {
 }
 const picked = (labels) => labels.map((l) => l.querySelector("input")).filter((i) => i.checked).map((i) => i.value);
 
+// Автоторговля агентов на виртуальных фьючерсах: таймфреймы, плечо, размер, вход.
+const LEVERAGES = [1, 2, 3, 5, 10];
+function agentSettings(f) {
+  if (!f || !f.auto) return el("section", { class: "card" }, el("h2", {}, "Агенты"), el("div", { class: "m-na" }, "настройки недоступны: счёт агентов не ответил"));
+  const a = f.auto;
+  const sel = (items, cur) => { const s = el("select", {}, ...items.map(([v, t]) => el("option", { value: String(v) }, t))); s.value = String(cur); return s; };
+  const tfs = coinChecks(a.all_tfs, a.tfs);
+  tfs.forEach((l) => { l.lastChild.textContent = l.lastChild.textContent.toUpperCase(); });
+  const lev = sel(LEVERAGES.map((x) => [x, x + "x"]), a.leverage), mode = sel([["usd", "сумма, $"], ["pct", "% от депозита"]], a.size_mode);
+  const size = el("input", { type: "number", min: "0", step: "any", value: String(a.size) });
+  const entry = sel([["limit", "лимит по цене сценария"], ["market", "по рынку"]], a.entry);
+  const send = (btn, body, text) => busy(btn, async () => {
+    try { await post("/api/owner/terminal/futures/auto", body); toast(text, "ok"); invalidate("/api/owner/terminal/"); rerender(); } catch (e) { toast(e.message, "bad"); }
+  });
+  const on = el("button", { class: a.enabled ? "" : "primary" }, a.enabled ? "Остановить" : "Запустить");
+  on.onclick = () => send(on, { enabled: !a.enabled }, a.enabled ? "Агенты остановлены. Открытые сделки закроются по стопу или цели" : "Агенты запущены");
+  const save = el("button", { class: "primary" }, "Сохранить");
+  save.onclick = () => send(save, { tfs: picked(tfs), leverage: Number(lev.value), size_mode: mode.value, size: Number(size.value), entry: entry.value }, "Настройки агентов сохранены");
+  return el("section", { class: "card form" },
+    el("div", { class: "agents-on" }, el("h2", {}, "Агенты"), el("span", {}, el("span", { class: "dot " + (a.enabled ? "ok" : "vac") }), a.enabled ? " торгуют" : " остановлены"), on),
+    el("div", {}, el("span", { class: "cap" }, "Таймфреймы"), el("div", { class: "checks" }, ...tfs)),
+    el("div", { class: "cols" }, el("label", {}, "Плечо", lev), el("label", {}, "Размер сделки", mode), el("label", {}, "Значение", size), el("label", {}, "Вход", entry)),
+    el("div", {}, save),
+    el("small", {}, "Только демо: BTC, ETH, SOL, XRP, LONG и SHORT. На монете одна сделка. Если спред больше четверти расстояния до стопа, сделка не открывается."));
+}
+
+// Отчёты и разделы корпорации: всё, что раньше было в боковом меню.
+function corporation(sections) {
+  const link = (href, title, sub) => el("a", { class: "lnk", href }, el("b", {}, title), el("small", { class: "muted" }, sub));
+  return el("div", { class: "links" }, ...sections.filter((s) => s.corp).map((s) => link("#/" + s.id, s.title, s.sub)),
+    link(HQ_URL("lite"), "3D HQ", "Отдельная страница 3D-команды, вход тот же."), link(HQ_URL("terminal"), "Pro Terminal", "Терминал 3D-команды, вход тот же."),
+    link("/tg", "Telegram Mini App", "Прежний интерфейс, совместимый режим."), link("/owner/command", "Классические панели владельца", "Прежние отчёты."));
+}
+
 // Виртуальные фьючерсы: профиль комиссий и таймаут лимитных заявок по умолчанию (те же настройки сервера, что в форме демо).
 function futuresSettings(f) {
-  if (!f || !f.settings) return el("section", { class: "card" }, el("h3", {}, "Виртуальные фьючерсы: по умолчанию"),
+  if (!f || !f.settings) return el("section", {},
     el("div", { class: "m-na" }, "настройки недоступны: раздел виртуальных фьючерсов не ответил"));
   const s = f.settings;
   const prof = el("select", {}, ...(f.profiles || []).map((p) => el("option", { value: p.key }, p.label)));
@@ -31,17 +66,17 @@ function futuresSettings(f) {
       invalidate("/api/owner/terminal/"); rerender();
     } catch (e) { toast(e.message, "bad"); }
   });
-  return el("section", { class: "card form" }, el("h3", {}, "Виртуальные фьючерсы: по умолчанию"),
+  return el("section", { class: "form" },
     el("label", {}, "Комиссии (профиль)", prof),
     el("label", {}, "Таймаут лимитной заявки, мин", tmo),
     el("small", {}, "Профиль задаёт комиссии maker и taker для новых виртуальных позиций. Таймаут — сколько минут ждать исполнения лимитной заявки по умолчанию."),
     el("div", {}, save));
 }
 
-export async function render(box, { force }) {
+export async function render(box, { force, sections, toggleTheme, logout, version }) {
   const fut = load("/api/owner/terminal/futures", 15000, force).catch(() => null);
   const d = (await load("/api/owner/terminal/settings", 15000, force)).settings;
-  const futCard = futuresSettings(await fut);
+  const f = await fut;
   const ap = d.approved;
   const vs = d.venues || {};
   const numIn = (label, val, max, min, hint) => {
@@ -76,22 +111,27 @@ export async function render(box, { force }) {
     return el("div", { class: "row" }, el("span", {}, `${v.name} — ${v.kind}`),
       el("span", {}, `комиссия taker ${num(v.taker_pct, 2)}% · монет ${v.coins} · ` + (v.configured ? "исполнение готово" : v.text)));
   };
-  box.replaceChildren(el("div", { class: "tm" }, autoSwitch(d.auto_exec),
+  const other = el("div", { class: "fx-stack" }, autoSwitch(d.auto_exec),
     el("section", { class: "card" }, el("h3", {}, "Площадки"), el("div", { class: "rows" }, venueRow("gemini"), venueRow("alpaca")),
       el("small", { class: "muted" }, vs.alpaca ? `${vs.alpaca.fee_source}. ${vs.alpaca.fee_note}. ${vs.alpaca.exit_note}.` : "")),
     el("section", { class: "card form" }, el("h3", {}, "Деньги и лимиты"), lUsd, lOpen, lLoss,
       el("small", {}, `Верхние границы — утверждённые лимиты Safety Engine (счёт $${num(ap.capital, 0)}). Здесь их можно только уменьшить.`)),
     el("section", { class: "card form" }, el("h3", {}, "Фильтр комиссии"), ...radios,
       el("small", {}, "В режиме проверки анализа комиссия всё равно списывается со счёта; результат показывается до и после комиссий.")),
-    el("section", { class: "card form" }, el("h3", {}, "Монеты демоторговли: Gemini"), el("div", { class: "checks" }, ...gChecks),
+    el("section", { class: "card form" }, el("h3", {}, "Монеты: Gemini"), el("div", { class: "checks" }, ...gChecks),
       el("small", {}, "Анализ идёт по всем монетам Gemini; сделки — только по отмеченным, если рынок не тонкий и котировка свежая.")),
-    el("section", { class: "card form" }, el("h3", {}, "Монеты демоторговли: Alpaca Paper"), el("div", { class: "checks" }, ...aChecks),
+    el("section", { class: "card form" }, el("h3", {}, "Монеты: Alpaca Paper"), el("div", { class: "checks" }, ...aChecks),
       el("small", {}, "Оборот площадки Alpaca невелик: правило «тонкий рынок» (оборот меньше $25 тыс. за сутки) оставляет для сделок в основном BTC, ETH, SOL, XRP.")),
     el("div", {}, save),
-    futCard,
     el("section", { class: "card" }, el("h3", {}, "Правила демоторговли (зафиксированы заранее)"),
       el("ul", {}, ...d.rules.map((r) => el("li", {}, `${r.title} · ${r.tf.toUpperCase()} · LONG`)),
         el("li", {}, "mtf15_pullback v1 · 15M · LONG (BTC, ETH, SOL — только Gemini)")),
-      el("small", { class: "muted" }, "Выход: стоп или цель, иначе через 48 свечей. Изменение правил — только новой версией с новой датой начала."))));
+      el("small", { class: "muted" }, "Выход: стоп или цель, иначе через 48 свечей. Изменение правил — только новой версией с новой датой начала.")));
+  box.replaceChildren(el("div", { class: "tm narrow" }, agentSettings(f),
+    el("div", {}, fold("s-fees", "Комиссии и срок заявок агентов", futuresSettings(f)),
+      fold("s-other", "Демосчета Gemini и Alpaca Paper: лимиты и монеты", other),
+      fold("s-corp", "Корпорация и отчёты", corporation(sections))),
+    el("div", { class: "btnrow" }, el("button", { onclick: toggleTheme }, "Сменить тему"), el("button", { onclick: logout }, "Выйти"),
+      version ? el("span", { class: "muted" }, "версия " + version) : null)));
   return null;
 }

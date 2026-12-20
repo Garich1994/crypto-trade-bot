@@ -1,23 +1,22 @@
 // Рынок — простой терминал: монеты площадки (Gemini или Alpaca, личный режим владельца), крупный график выбранной
-// монеты и пять строк анализа: тренд, уровни, паттерны, сценарий, издержки. Ручная демопозиция: Gemini — виртуальный
+// монеты и короткий вывод; подробный разбор, слои графика и сделка вручную свёрнуты. Ручная демопозиция: Gemini — виртуальный
 // счёт (реальных заявок нет), Alpaca — заявка на paper-счёте Alpaca (деньги демонстрационные).
-import { el, num, usd, ago, load, post, toast, invalidate, busy, empty } from "../core.js";
+import { el, num, usd, ago, load, post, toast, invalidate, busy, empty, fold } from "../core.js";
+import { lib, css, whenSized, options } from "../chart.js";
 import { venue, setVenue, vq, venueBar } from "../venue.js";
 
 const SYMS = { gemini: "BTCUSD", alpaca: "BTC/USD" };
 let SYM = "BTCUSD";
 let TF = "4h";
 let Q = "";
-let LWC = null;
 let CHART = null;
 // 5M — только просмотр графика, 15M — ещё и автоторговля виртуальными фьючерсами: Gemini — пять монет анализа, Alpaca — четыре основные
 const DETAIL = { gemini: ["BTCUSD", "ETHUSD", "SOLUSD", "XRPUSD", "DOGEUSD"], alpaca: ["BTC/USD", "ETH/USD", "SOL/USD", "XRP/USD"] };
 const INTRADAY = ["5m", "15m"];
 const TFL = { "5m": "5M", "15m": "15M", "1h": "1H", "4h": "4H", "1d": "1D" };
-const ST = { "LONG SETUP": ["up", "LONG"], "SHORT SETUP": ["down", "SHORT · только наблюдение"],
+const ST = { "LONG SETUP": ["up", "LONG"], "SHORT SETUP": ["down", "SHORT"],
   "BLOCKED BY COSTS": ["muted", "не окупает комиссию"], "BLOCKED BY RISK": ["muted", "риск вне правил"],
   WAIT: ["muted", "ждать"], "NO DATA": ["muted", "нет данных"] };
-const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
 // Цены: до 2 знаков у крупных, до 8 значащих у мелких (PEPE 3,65e-06 — полностью), запись без экспоненты.
 const px = (x) => (x == null || !Number.isFinite(Number(x)) ? "—"
   : Number(x).toLocaleString("ru-RU", Math.abs(x) >= 100 ? { maximumFractionDigits: 2 } : { maximumSignificantDigits: 8 }));
@@ -26,25 +25,12 @@ const chg = (x) => (x == null ? el("span", { class: "muted" }, "—")
 const stText = (s) => ST[s] || ["muted", s || "—"];
 const rerender = () => window.dispatchEvent(new HashChangeEvent("hashchange"));
 
-function lib() {
-  if (window.LightweightCharts) return Promise.resolve(window.LightweightCharts);
-  if (LWC) return LWC;
-  LWC = new Promise((res) => {
-    const s = document.createElement("script");
-    s.src = "/owner/vendor/lightweight-charts.js"; s.async = true;
-    s.onload = () => res(window.LightweightCharts || null); s.onerror = () => res(null);
-    document.head.append(s);
-  });
-  return LWC;
-}
-
 // Слои технического анализа на графике: включаются кнопками под графиком, выбор запоминается в браузере.
 const LAYERS = [
-  ["ema", "EMA 20/50/200", true], ["vwap", "Средняя цена (VWAP)", true], ["zones", "Зоны поддержки/сопротивления", true],
-  ["lines", "Трендовые линии", true], ["liq", "Ликвидность", true], ["profile", "Профиль объёма", true],
-  ["marks", "Структура и свечные модели", true], ["setups", "Сценарии агентов", true], ["bb", "Bollinger 20/2", false],
-  ["rsi", "RSI", true], ["macd", "MACD", false]];
-const TA_KEY = "cp.ta.v1";
+  ["ema", "EMA 20/50/200", true], ["zones", "Зоны поддержки/сопротивления", true], ["lines", "Трендовые линии", true],
+  ["setups", "Сценарии агентов", true], ["vwap", "Средняя цена (VWAP)", false], ["liq", "Ликвидность", false], ["profile", "Профиль объёма", false],
+  ["marks", "Структура и свечные модели", false], ["bb", "Bollinger 20/2", false], ["rsi", "RSI", false], ["macd", "MACD", false]];
+const TA_KEY = "cp.ta.v2";                              // v2: по умолчанию — только главное, остальное в «Слоях графика»
 const VISIBLE = 120;                                    // на экране — последние 120 свечей, история — прокруткой
 function taState() {
   let saved = {};
@@ -98,74 +84,17 @@ class Bands {
 }
 
 const pts = (arr) => (arr || []).map(([time, value]) => ({ time, value }));
-// Масштаб задаём, когда у контейнера есть ширина: график, созданный на нулевой ширине (скрытая вкладка,
-// смена площадки), иначе сжимает свечи к правому краю.
-function whenSized(box, fn) {
-  const run = () => { try { fn(); } catch { /* график уже удалён */ } };
-  if (box.clientWidth > 0) return requestAnimationFrame(run);
-  const ro = new ResizeObserver(() => { if (box.clientWidth > 0) { ro.disconnect(); requestAnimationFrame(run); } });
-  ro.observe(box);
-}
-
-/** Сделка, открытая с экрана фьючерсов: её уровни рисуются на графике этой монеты. Не сохраняется между перезапусками.
- *  Пока включён режим сделки (FOCUS), на графике только свечи, объём и линии сделки — слои анализа временно скрыты,
- *  сохранённый выбор слоёв не меняется. */
-let TRADE = null;
-let FOCUS = false;
-let LEGEND = null;
-export function showTrade(t) { TRADE = t ? { ...t, fresh: true } : null; FOCUS = Boolean(t); }
-
-/** Позиция виртуальных фьючерсов → график её монеты (Alpaca) на её ТФ с линиями входа, стопа, цели и ликвидации. */
-export function openTrade(p) {
-  showTrade({ symbol: p.symbol, side: p.side, status: p.status, tf: p.tf, entry: p.entry_price, stop: p.stop_price,
-    take: p.take_price, liq: p.liq_price, limit: p.limit_price, exit: p.exit_price });
-  location.hash = "#/market?v=alpaca&s=" + encodeURIComponent(p.symbol);
-}
-
-function tradeNote(LC, box) {
-  const t = TRADE;
-  const btn = el("button", { class: "sm" }, FOCUS ? "Показать индикаторы" : "Только сделка");
-  btn.onclick = () => { FOCUS = !FOCUS; if (LEGEND) LEGEND.hidden = FOCUS; if (LAST) draw(LC, box, LAST); };
-  return el("div", { class: "note trade-note" }, el("span", {}, "Сделка " + (t.side === "long" ? "LONG" : "SHORT") + " " + t.symbol
-    + (t.tf ? " " + t.tf.toUpperCase() : "") + " · линии: вход, стоп, цель, ликвидация (модель)"
-    + (FOCUS ? " · индикаторы скрыты" : "")), btn);
-}
-
 function draw(LC, box, d) {
   if (CHART) { try { CHART.remove(); } catch { /* уже удалён */ } CHART = null; }
-  const mine = Boolean(TRADE && TRADE.symbol === SYM);
-  const focus = mine && FOCUS;
-  const ta = d.ta && d.ta.ok && !focus ? d.ta : null;
+  const ta = d.ta && d.ta.ok ? d.ta : null;
   const wrap = el("div", { class: "lwc" + (TA.rsi && ta ? " with-rsi" : "") + (TA.macd && ta ? " with-macd" : "") });
   box.replaceChildren(wrap);
-  if (mine) box.prepend(tradeNote(LC, box));
   const col = { ok: css("--ok"), bad: css("--bad"), ac: css("--ac"), warn: css("--warn"), tx: css("--tx"), tx2: css("--tx2"),
     tx3: css("--tx3"), line: css("--line"), font: css("--font") };
-  const ch = LC.createChart(wrap, { autoSize: true,
-    layout: { background: { type: "solid", color: css("--s1") }, textColor: col.tx2, attributionLogo: true, fontFamily: col.font, fontSize: 12,
-      panes: { separatorColor: col.line } },
-    grid: { vertLines: { color: col.line }, horzLines: { color: col.line } }, crosshair: { mode: LC.CrosshairMode.Normal },
-    rightPriceScale: { borderColor: col.line }, timeScale: { borderColor: col.line, timeVisible: d.tf !== "1d", secondsVisible: false },
-    localization: { locale: "ru-RU", timeFormatter: (t) => new Date(t * 1000).toISOString().replace("T", " ").slice(0, 16) + "Z" } });
-  // в режиме сделки шкала включает все её линии (вход, стоп, цель, ликвидация), иначе ликвидация уходит за край графика
-  const levels = focus ? [TRADE.entry, TRADE.stop, TRADE.take, TRADE.liq, TRADE.limit].map(Number).filter((x) => Number.isFinite(x) && x > 0) : [];
-  const autoscale = levels.length ? { autoscaleInfoProvider: (orig) => {
-    const r = orig();
-    if (!r || !r.priceRange) return r;
-    return { ...r, priceRange: { minValue: Math.min(r.priceRange.minValue, ...levels), maxValue: Math.max(r.priceRange.maxValue, ...levels) } };
-  } } : {};
-  const c = ch.addSeries(LC.CandlestickSeries, { upColor: col.ok, downColor: col.bad, borderVisible: false, wickUpColor: col.ok, wickDownColor: col.bad, ...autoscale });
+  const ch = LC.createChart(wrap, options(LC, { ...col, s1: css("--s1") }, d.tf));
+  const c = ch.addSeries(LC.CandlestickSeries, { upColor: col.ok, downColor: col.bad, borderVisible: false, wickUpColor: col.ok, wickDownColor: col.bad,
+    priceFormat: { type: "custom", minMove: 1e-10, formatter: px } });
   c.setData(d.rows.map((r) => ({ time: r[0] / 1000, open: r[1], high: r[2], low: r[3], close: r[4] })));
-  if (TRADE && TRADE.symbol === SYM) {
-    const lines = [
-      TRADE.status === "pending_limit" && TRADE.limit ? { p: TRADE.limit, t: "Лимит", c: col.ac, s: 1 } : null,
-      TRADE.entry ? { p: TRADE.entry, t: "Вход", c: col.ac, s: 0 } : null,
-      TRADE.stop ? { p: TRADE.stop, t: "Стоп", c: col.bad, s: 0 } : null,
-      TRADE.take ? { p: TRADE.take, t: "Цель", c: col.ok, s: 0 } : null,
-      TRADE.liq ? { p: TRADE.liq, t: "Ликвидация", c: col.warn, s: 2 } : null,
-      TRADE.exit ? { p: TRADE.exit, t: "Выход", c: col.tx, s: 1 } : null].filter(Boolean);
-    for (const L of lines) c.createPriceLine({ price: L.p, color: L.c, lineWidth: 1, lineStyle: L.s, axisLabelVisible: true, title: L.t });
-  }
   const v = ch.addSeries(LC.HistogramSeries, { priceFormat: { type: "volume" }, priceScaleId: "vol", lastValueVisible: false, priceLineVisible: false });
   ch.priceScale("vol").applyOptions({ scaleMargins: { top: 0.86, bottom: 0 } });
   v.setData(d.rows.map((r) => ({ time: r[0] / 1000, value: r[5], color: (r[4] >= r[1] ? col.ok : col.bad) + "55" })));
@@ -205,16 +134,14 @@ function draw(LC, box, d) {
       line(ta.macd.line, col.ac, 1, 0, "MACD", pane); line(ta.macd.avg, col.warn, 1, 0, "", pane);
     }
     try { ch.panes().slice(1).forEach((p) => p.setHeight(96)); } catch { /* высота панели — по умолчанию */ }
-  } else if (!focus) {
+  } else {
     const s = d.summary || {};
     (s.supports || []).forEach((p, i) => pl(c, p, col.ok, "поддержка" + (i ? " 2" : ""), 3));
     (s.resistances || []).forEach((p, i) => pl(c, p, col.bad, "сопротивление" + (i ? " 2" : ""), 3));
   }
   const sc = (d.summary || {}).scenario;
-  if (!focus) {                                         // в режиме сделки — только её линии, правая шкала не перегружена
-    if (sc && sc.direction === "long") { pl(c, sc.entry, col.ac, "точка входа", 0); pl(c, sc.stop, col.bad, "стоп", 0); pl(c, sc.take, col.ok, "цель", 0); }
-    for (const p of d.positions || []) { pl(c, p.entry_price, col.ac, "демо: вход", 1); pl(c, p.stop_price, col.bad, "демо: стоп", 1); pl(c, p.take_price, col.ok, "демо: цель", 1); }
-  }
+  if (sc && sc.direction) { pl(c, sc.entry, col.ac, "точка входа", 0); pl(c, sc.stop, col.bad, "стоп", 0); pl(c, sc.take, col.ok, "цель", 0); }
+  for (const p of d.positions || []) { pl(c, p.entry_price, col.ac, "демо: вход", 1); pl(c, p.stop_price, col.bad, "демо: стоп", 1); pl(c, p.take_price, col.ok, "демо: цель", 1); }
   const n = d.rows.length;
   whenSized(wrap, () => { if (n > VISIBLE) ch.timeScale().setVisibleLogicalRange({ from: n - VISIBLE, to: n + 3 }); else ch.timeScale().fitContent(); });
   CHART = ch;
@@ -245,19 +172,20 @@ function five(d) {
   const [cls, verdict] = stText(s.status);
   const ta = d.ta && d.ta.ok ? d.ta.text : null;
   const ln = (k, t) => el("div", {}, el("b", {}, k), el("span", {}, t));
-  return el("div", { class: "five" },
-    el("div", {}, el("b", {}, "Итог " + TFL[d.tf]), el("span", { class: "verdict " + cls }, verdict)),
+  return [el("div", { class: "five" },
+    el("div", {}, el("b", {}, TFL[d.tf]), el("span", { class: "verdict " + cls }, verdict)),
     ln("Тренд", (s.trend || "—") + (s.rsi != null ? ` · RSI ${num(s.rsi, 0)}` : "")),
     ln("Уровни", lv || "—"),
-    ln("Паттерны", (s.patterns || []).join(", ") || "нет"),
     ln("Сценарий", scen),
+    s.status === "NO DATA" ? ln("Данные", (s.quality_notes || []).join("; ") || "недостаточно") : null),
+  fold("m-more", "Подробный разбор", el("div", { class: "five" },
+    ln("Паттерны", (s.patterns || []).join(", ") || "нет"),
     ta && ta.zones ? ln("Зоны", ta.zones) : null,
     ta && ta.average ? ln("Средняя цена", ta.average) : null,
     ta && ta.liquidity ? ln("Ликвидность", ta.liquidity) : null,
     ta && ta.profile ? ln("Объём", "профиль объёма периода: " + ta.profile) : null,
     ta && ta.trend_lines ? ln("Линии", ta.trend_lines) : null,
-    ln("Издержки", cost),
-    s.status === "NO DATA" ? ln("Данные", (s.quality_notes || []).join("; ") || "недостаточно") : null);
+    ln("Издержки", cost)))];
 }
 
 function manual(d, info) {
@@ -283,7 +211,7 @@ function manual(d, info) {
       invalidate("/api/owner/terminal/"); rerender();
     } catch (e) { toast(e.message, "bad"); }
   });
-  return el("div", { class: "form" }, el("b", {}, alp ? "Демосделка вручную (paper-счёт Alpaca)" : "Демосделка вручную (виртуальный счёт)"),
+  return el("div", { class: "form" },
     el("div", { class: "tfs" }, amt, stop, take), go,
     el("small", {}, alp ? "Заявка по рынку на paper-счёте Alpaca, комиссия по тарифу Alpaca 0,25%. R:R по текущей цене — не ниже 1,5. "
       + "Стоп и цель проверяются раз в минуту." : "Открытие по рынку по цене Gemini с комиссией и проскальзыванием. R:R по цене исполнения — не ниже 1,5."));
@@ -301,25 +229,11 @@ export async function render(box, { force }) {
   const hit = coins.find((c) => c.symbol === SYMS[V] || c.base === SYMS[V]);
   if (hit) SYMS[V] = hit.symbol; else if (coins.length) SYMS[V] = coins[0].symbol;
   SYM = SYMS[V];
-  if (TRADE && TRADE.fresh && TRADE.symbol === SYM) {   // график открыт по сделке — сразу её ТФ
-    TRADE.fresh = false;
-    if (TRADE.tf && TFL[TRADE.tf]) TF = TRADE.tf;
-  }
-  if (TRADE && TRADE.symbol !== SYM) FOCUS = false;      // другая монета — обычный вид
   if (INTRADAY.includes(TF) && !(DETAIL[V] || []).includes(SYM)) TF = "4h";
   const vinfo = (ov.venues || {})[V];
-  const longs = coins.filter((c) => ["4h", "1d"].some((t) => ((c.tfs[t] || {}).scenario || {}).status === "LONG SETUP")).length;
-  const ax = ov.auto_exec || {};
-  const kp = (label, val, cls) => el("div", { class: "kp " + (cls || "") }, el("b", {}, val), el("span", {}, label));
-  const top = el("div", { class: "top-kpis" },
-    kp("монет разобрано за этот час", `${ov.scanned_this_hour} из ${ov.total}`),
-    kp("сценариев LONG на 4H/1D", String(longs), longs ? "ok" : ""),
-    V === "alpaca" ? kp(`Alpaca Paper · открыто ${ov.demo.open} · результат`, usd(ov.demo.realized_pnl_usd), "")
-      : kp(`демосчёт · открыто ${ov.demo.open}`, usd(ov.demo.cash_usd, 0)),
-    kp("автоторговля", ax.enabled ? "включена" : "выключена", ax.enabled ? "ok" : "warn"));
   const vb = venueBar(V, ov.venues);
   if (!coins.length) {
-    box.replaceChildren(el("div", { class: "tm" }, vb, top, empty(V === "alpaca"
+    box.replaceChildren(el("div", { class: "tm" }, vb, empty(V === "alpaca"
       ? "Первый обход монет Alpaca ещё идёт: история свечей загружается по 3 монеты в минуту, затем каждую минуту разбираются 8 монет."
       : "Первый обход монет ещё идёт: каждую минуту разбираются 8 монет, полный круг — около 10 минут после начала часа.")));
     return null;
@@ -332,7 +246,7 @@ export async function render(box, { force }) {
     const b = el("button", { class: "coin" + (c.thin ? " thin" : ""), "aria-current": String(c.symbol === SYM),
       title: c.thin ? "тонкий рынок: демосделок нет" : "", style: `${wrap};grid-template-columns:minmax(0,1fr) auto` },
       el("b", { style: wrap }, c.base), el("span", { class: "px" }, px(c.price)),
-      el("small", { class: cls, style: wrap }, "4H: " + t + (c.thin ? " · тонкий рынок" : "")), el("small", { class: "px" }, chg(c.chg24h_pct)));
+      el("small", { class: cls, style: wrap }, t + (c.thin ? " · тонкий рынок" : "")), el("small", { class: "px" }, chg(c.chg24h_pct)));
     b.onclick = () => { SYMS[V] = c.symbol; history.replaceState(null, "", "#/market"); rerender(); };
     return b;
   }));
@@ -350,13 +264,11 @@ export async function render(box, { force }) {
     }));
   const chartBox = el("div", { class: "chartbox" });
   const LC = await lib();
-  LEGEND = LC ? legend(LC, chartBox) : null;
-  if (LEGEND) LEGEND.hidden = Boolean(TRADE && TRADE.symbol === SYM && FOCUS);
-  const right = el("div", { class: "card", style: "display:grid;gap:var(--sp-4)" }, tfs, chartBox,
-    LEGEND, five(d),
-    el("div", { class: "muted" }, `${d.source} · оборот ${usd(cur.liq_usd, 0)}/сутки · обновлено ${ago(cur.updated_at_ms)}`),
-    manual(d, vinfo));
-  box.replaceChildren(el("div", { class: "tm" }, vb, top, el("div", { class: "split" }, el("div", { class: "coins" }, search, list), right)));
+  const right = el("div", { class: "card pane" }, tfs, chartBox, five(d),
+    LC ? fold("m-layers", "Слои графика", legend(LC, chartBox)) : null,
+    fold("m-manual", V === "alpaca" ? "Демосделка вручную (paper-счёт Alpaca)" : "Демосделка вручную (виртуальный счёт)", manual(d, vinfo)),
+    el("small", { class: "muted" }, `${d.source} · оборот ${usd(cur.liq_usd, 0)}/сутки · обновлено ${ago(cur.updated_at_ms)}`));
+  box.replaceChildren(el("div", { class: "tm" }, vb, el("div", { class: "split" }, el("div", { class: "coins" }, search, list), right)));
   LAST = d;
   if (LC && d.rows && d.rows.length) draw(LC, chartBox, d); else chartBox.replaceChildren(empty("График недоступен: нет закрытых свечей"));
   return () => { if (CHART) { try { CHART.remove(); } catch { /* уже удалён */ } CHART = null; } };

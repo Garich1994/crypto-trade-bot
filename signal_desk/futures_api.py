@@ -1,6 +1,7 @@
 """HTTP-интерфейс виртуальных фьючерсов (демосчёт). Только владелец. Заявки брокеру не отправляются.
 
 GET  /api/owner/terminal/futures            — счёт, открытые позиции, лимитные заявки, история, статистика, настройки
+GET  /api/owner/terminal/futures/trade?id=   — разметка одной сделки для графика: паттерн, вход, выход, шаги
 POST /api/owner/terminal/futures/open       — открыть позицию (рынок или лимит)
 POST /api/owner/terminal/futures/close      — закрыть открытую позицию по рынку (виртуально)
 POST /api/owner/terminal/futures/cancel     — отменить лимитную заявку до исполнения
@@ -10,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 
 from aiohttp import web
 
@@ -17,6 +19,7 @@ from miniapp.security import ApiError, audit, client_ip, json_resp
 from signal_desk import futures as F
 from signal_desk import futures_auto as FA_AUTO
 from signal_desk import risk as RK
+from signal_desk import trade_story
 from signal_desk.api import NO_STORE, _owner
 from signal_desk.store import Journal
 
@@ -97,6 +100,42 @@ async def api_futures(request: web.Request) -> web.Response:
                       "note": ("Виртуальные фьючерсы: заявки брокеру не отправляются. Стоп и цель проверяются "
                                "при каждом обновлении котировок; между проверками движение цены не моделируется.")},
                      headers=NO_STORE)
+
+
+#: свечи сделки: закрытая больше не меняется, открытой хватает обновления раз в минуту
+_TRADE_ROWS: dict[str, tuple[int, list]] = {}
+TRADE_CACHE_MS, TRADE_CACHE_MAX = 60_000, 60
+
+
+def _trade_rows(uid: int, p: dict, now: int) -> tuple[str, list]:
+    from brokers.alpaca.crypto import CryptoData
+    from market_data import source_policy
+    tf, start, end = trade_story.window(p, now)
+    hit = _TRADE_ROWS.get(p["position_id"])
+    if hit and (end < now or now - hit[0] < TRADE_CACHE_MS):
+        return tf, hit[1]
+    with source_policy.owner_scope(uid):
+        rows = CryptoData().bars([p["symbol"]], tf, start, end).get(p["symbol"], [])
+    if rows:
+        if len(_TRADE_ROWS) >= TRADE_CACHE_MAX:
+            _TRADE_ROWS.pop(next(iter(_TRADE_ROWS)))
+        _TRADE_ROWS[p["position_id"]] = (now, rows)
+    return tf, rows
+
+
+async def api_futures_trade(request: web.Request) -> web.Response:
+    uid = _owner(request)
+    pid = request.query.get("id") or ""
+    p = await asyncio.to_thread(_with_sim, lambda sim, _j: sim.get(pid))
+    if p is None:
+        raise ApiError(404, "сделка не найдена", "not_found")
+    try:
+        tf, rows = await asyncio.to_thread(_trade_rows, uid, p, int(time.time() * 1000))
+    except Exception as exc:                             # noqa: BLE001 — площадка недоступна: сделку показываем без свечей
+        log.warning("свечи сделки %s не получены (%s): %s", p["symbol"], type(exc).__name__, str(exc)[:200])
+        tf, rows = F.scenario_tf(p["scenario"]) or trade_story.DEFAULT_TF, []
+    story = await asyncio.to_thread(trade_story.build, p, rows, tf)
+    return json_resp({"ok": True, "position": F.public(p), "story": story}, headers=NO_STORE)
 
 
 async def _body(request: web.Request) -> dict:
@@ -205,6 +244,7 @@ async def api_futures_auto(request: web.Request) -> web.Response:
 def routes(app: web.Application) -> None:
     app.router.add_post("/api/owner/terminal/futures/auto", api_futures_auto)
     app.router.add_get("/api/owner/terminal/futures", api_futures)
+    app.router.add_get("/api/owner/terminal/futures/trade", api_futures_trade)
     app.router.add_post("/api/owner/terminal/futures/open", api_futures_open)
     app.router.add_post("/api/owner/terminal/futures/close", api_futures_close)
     app.router.add_post("/api/owner/terminal/futures/cancel", api_futures_cancel)

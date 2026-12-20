@@ -1,17 +1,14 @@
 // CryptoPilot AI — единая платформа владельца. Вход — та же серверная сессия (Telegram Login Widget или Mini App);
-// после входа владельца открывается терминал (экран «Рынок»); разделы корпорации — в свёрнутом пункте меню. 3D Headquarters и Professional Terminal — клиент
+// после входа владельца открывается терминал: «Рынок», «Сделки», «Анализ», «Настройки»; разделы корпорации — внутри «Настроек». 3D Headquarters и Professional Terminal — клиент
 // команды CryptoPilot 3D (/3d/), та же сессия. Старый интерфейс Telegram Mini App — совместимый режим /tg.
 import { $, el, icon, api, post, toast, HQ_URL, ApiError } from "./core.js";
 
 export const SECTIONS = [
-  { id: "market", title: "Рынок", short: "Рынок", icon: "pulse", grp: "Терминал",
-    sub: "Монеты Gemini и Alpaca Paper: график, тренд, уровни, паттерны и сценарий — коротко." },
-  { id: "agents", title: "Агенты", short: "Агенты", icon: "users", grp: "Терминал",
-    sub: "Что видит каждый агент по монете и какое решение принято." },
-  { id: "demo", title: "Демосчёт", short: "Демо", icon: "wallet", grp: "Терминал",
-    sub: "Виртуальный счёт: позиции, сделки, результат до и после комиссий. Реальных заявок нет." },
-  { id: "settings", title: "Настройки", short: "Настройки", icon: "sliders", grp: "Терминал",
-    sub: "Автоторговля, сумма сделки, лимиты, фильтр комиссии и монеты демоторговли." },
+  { id: "market", title: "Рынок", icon: "chart", grp: "Терминал" },
+  { id: "demo", title: "Сделки", icon: "list", grp: "Терминал" },
+  { id: "agents", title: "Анализ", icon: "pulse", grp: "Терминал" },
+  { id: "settings", title: "Настройки", icon: "sliders", grp: "Терминал" },
+  { id: "trade", title: "Сделка", icon: "chart", grp: "Терминал", parent: "demo" },
   { id: "command", title: "Executive Command Center", short: "Command Center", icon: "grid", grp: "Корпорация",
     sub: "Состояние корпорации, капитал виртуальных контуров, исследования, сотрудники и то, что требует решения владельца." },
   { id: "hq", title: "3D Headquarters", short: "3D HQ", icon: "building", grp: "Корпорация",
@@ -35,6 +32,8 @@ export const SECTIONS = [
   { id: "control", title: "Control Center", short: "Control", icon: "sliders", grp: "Управление",
     sub: "Здоровье сервера, планировщик, источники и права, одобрения, запуск заданий, аудит, совместимые режимы." },
 ];
+// Разделы корпорации открываются из «Настроек»
+SECTIONS.forEach((s) => { s.corp = s.grp !== "Терминал"; });
 const BY_ID = Object.fromEntries(SECTIONS.map((s) => [s.id, s]));
 const MODULES = {};
 const ctx = { me: null, cfg: null, timer: 0, cleanup: null, gen: 0 };
@@ -89,45 +88,30 @@ async function logout() {
 }
 
 // ------------------------------------------------------------------ оболочка
+function toggleTheme() {
+  const t = document.documentElement.dataset.theme === "light" ? "dark" : "light";
+  document.documentElement.dataset.theme = t;
+  try { localStorage.setItem("cp.theme", t); } catch { /* нет хранилища */ }
+  render(true);                                                        // графики берут цвета темы при построении
+}
+
 function frame() {
-  const me = ctx.me, ver = (ctx.cfg && ctx.cfg.version) || "";
-  const themeBtn = el("button", { class: "ghost icon", title: "Тема", "aria-label": "Сменить тему", onclick: () => {
-    const t = document.documentElement.dataset.theme === "light" ? "dark" : "light";
-    document.documentElement.dataset.theme = t; try { localStorage.setItem("cp.theme", t); } catch { /* нет хранилища */ }
-    themeBtn.innerHTML = icon(t === "dark" ? "sun" : "moon"); } , html: icon(document.documentElement.dataset.theme === "light" ? "moon" : "sun") });
+  const tab = (s) => el("a", { href: "#/" + s.id, "data-id": s.id, html: icon(s.icon, "lg") + `<span>${s.title}</span>` });
   const top = el("header", { class: "top" },
-    el("a", { class: "brand", href: "#/market", "aria-label": "CryptoPilot AI" }, el("span", { class: "mark" }, "CP"),
-      el("div", {}, el("b", {}, "CryptoPilot AI"), el("small", {}, "Investment Corporation · владелец"))),
+    el("a", { class: "brand", href: "#/market", "aria-label": "CryptoPilot AI" }, el("span", { class: "mark" }, "CP"), el("b", {}, "CryptoPilot")),
+    el("nav", { class: "nav", "aria-label": "Разделы" }, ...SECTIONS.filter((s) => !s.corp && !s.parent).map(tab)),
     el("span", { class: "grow" }),
-    el("span", { class: "portal-links" },
-      el("a", { class: "btn", href: HQ_URL("lite"), title: "3D Headquarters (та же сессия)", html: icon("cube") + '<span class="lbl">3D HQ</span>' }),
-      el("a", { class: "btn", href: HQ_URL("terminal"), title: "Professional Terminal 3D-команды (та же сессия)", html: icon("pulse") + '<span class="lbl">Pro Terminal</span>' })),
-    el("span", { class: "env" }, el("span", { class: "chip info", title: "Реальных денег и Live Trading нет" }, "PAPER · DEMO"),
-      ver ? el("span", { class: "chip ver", title: "версия сервера" }, ver) : null),
-    themeBtn,
-    el("span", { class: "who" }, el("span", { class: "chip ok" }, "владелец"),
-      el("button", { class: "ghost sm", onclick: logout, title: "Выйти" }, "Выйти")));
-  const side = el("nav", { class: "side", "aria-label": "Разделы платформы" });
-  const link = (s) => el("a", { href: "#/" + s.id, "data-id": s.id, html: icon(s.icon) + `<span class="lt">${s.title}</span><span class="st">${s.short}</span>` });
-  // Терминал — четыре экрана; остальные разделы корпорации свёрнуты в один пункт (открывается по нажатию)
-  side.append(el("div", { class: "grp" }, "Терминал"), ...SECTIONS.filter((s) => s.grp === "Терминал").map(link));
-  const more = el("details", { class: "more" }, el("summary", {}, "Корпорация и отчёты"),
-    ...SECTIONS.filter((s) => s.grp !== "Терминал").map(link));
-  side.append(more);
-  side.append(el("div", { class: "foot" },
-    el("a", { href: "/tg", title: "Старый интерфейс Telegram Mini App (совместимый режим)" }, "Telegram Mini App (совместимый режим)"),
-    el("a", { href: "/owner/command" }, "Классические панели владельца")));
+    el("span", { class: "chip", title: "Реальных денег и Live Trading нет" }, "демо"));
   const main = el("main", { class: "view", id: "view", tabindex: "-1" });
-  const app = el("div", { class: "app" }, top, side, main);
   const root = $("#root"); root.className = ""; root.removeAttribute("aria-busy");
-  root.replaceChildren(app);
+  root.replaceChildren(el("div", { class: "app" }, top, main));
 }
 
 function header(s, acts) {
   const line = el("span", { class: "status-line" }, "загрузка…");
-  const reload = el("button", { class: "sm", onclick: () => render(true), html: icon("pulse", "sm") + "Обновить" });
-  return el("div", { class: "vh" }, el("div", {}, el("h1", {}, s.title), el("div", { class: "sub" }, s.sub)),
-    el("div", { class: "acts" }, ...(acts || []), line, reload));
+  const reload = el("button", { class: "ghost icon", title: "Обновить", "aria-label": "Обновить", onclick: () => render(true), html: '<svg class="ic" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v4.5h-4.5"/></svg>' });
+  return el("div", { class: "vh" + (s.parent ? " sub-page" : "") }, el("div", {}, s.corp ? el("a", { class: "back", href: "#/settings" }, "← Настройки") : null,
+    el("h1", {}, s.title), s.corp ? el("div", { class: "sub" }, s.sub) : null), el("div", { class: "acts" }, ...(acts || []), line, reload));
 }
 
 async function module(id) {
@@ -138,10 +122,9 @@ async function module(id) {
 async function render(force = false) {
   const id = (location.hash.match(/^#\/([a-z]+)/) || [])[1] || "market";
   const s = BY_ID[id] || BY_ID.market;
-  const more = $(".side details.more");
-  if (more && s.grp !== "Терминал") more.open = true;
-  document.querySelectorAll(".side a").forEach((a) => {
-    if (a.dataset.id === s.id) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
+  const cur = s.corp ? "settings" : s.parent || s.id;
+  document.querySelectorAll(".nav a").forEach((a) => {
+    if (a.dataset.id === cur) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
   });
   document.title = `CryptoPilot AI — ${s.title}`;
   const view = $("#view");
@@ -156,7 +139,8 @@ async function render(force = false) {
   try {
     const m = await module(s.id);
     if (gen !== ctx.gen) return;
-    const res = await m.render(body, { force, section: s, me: ctx.me, header: $(".acts", head) });
+    const res = await m.render(body, { force, section: s, me: ctx.me, header: $(".acts", head), sections: SECTIONS, toggleTheme, logout,
+      version: (ctx.cfg && ctx.cfg.version) || "" });
     if (gen !== ctx.gen) { if (typeof res === "function") res(); return; }
     if (force && !body.isConnected) view.replaceChildren(head, body);
     if (typeof res === "function") ctx.cleanup = res;

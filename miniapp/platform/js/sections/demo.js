@@ -1,9 +1,10 @@
-// Демосчёт выбранной площадки: позиции, сделки, результат до и после комиссий, точность сценариев.
+// «Сделки»: демосчёт агентов (виртуальные фьючерсы) — баланс, открытые, заявки, история; нажатие открывает график сделки.
+// Ниже, в свёрнутых блоках, — сделка вручную, статистика, журнал агентов и прочие демосчета (Gemini, Alpaca Paper, R4).
+// Прочие счета: позиции, сделки, результат до и после комиссий, точность сценариев.
 // Gemini — виртуальный счёт контура `signals` (цены и стакан Gemini, комиссия Gemini, проскальзывание, реальных заявок
 // нет). Alpaca — paper-счёт Alpaca: заявки настоящие, деньги демонстрационные, комиссия по тарифу Alpaca.
-import { el, num, usd, ts, api, load, post, toast, invalidate, busy, table, empty, row, rows } from "../core.js";
+import { el, num, usd, ts, api, load, post, toast, invalidate, busy, table, empty, row, rows, fold } from "../core.js";
 import { venue, vq, venueBar } from "../venue.js";
-import { openTrade } from "./market.js";
 
 const px = (x) => (x == null ? "—" : num(x, Math.abs(x) >= 100 ? 2 : 6));
 const money = (x) => (x == null ? el("span", { class: "muted" }, "—") : el("span", { class: x > 0 ? "up" : x < 0 ? "down" : "" }, usd(x)));
@@ -33,7 +34,7 @@ export function autoSwitch(ax) {
     el("small", { class: "muted" }, ax.text || ""));
 }
 
-function closeBtn(V) {
+function venueCloseBtn(V) {
   return (p) => {
     if (p.status && p.status !== "open") return el("small", { class: "muted" }, PST[p.status] || p.status);
     const b = el("button", { class: "sm" }, "Закрыть");
@@ -58,7 +59,7 @@ const pct = (x) => (x == null ? "—" : (x > 0 ? "+" : "") + num(x * 100, 2) + "
 function trendCard(tr, V) {
   if (!tr) return null;
   if (tr.error) return el("section", { class: "card" }, el("h3", {}, tr.title), el("div", { class: "muted" }, "Нет данных: " + tr.error));
-  const close = closeBtn(V);
+  const close = venueCloseBtn(V);
   const coins = table([
     ["Монета", (c) => el("b", {}, c.coin)], ["Состояние", (c) => R4ST[c.state] || c.state],
     ["Доходность за 28 дней", (c) => pct(c.ret28), 1], ["Воскресенье", (c) => (c.sun_ms ? ts(c.sun_ms) : "—")],
@@ -93,12 +94,11 @@ function trendCard(tr, V) {
 const FX_REFRESH_MS = 20000;
 const FX_MMR = 0.005;                                    // поддерживающая маржа модели (как на сервере)
 const FX_SIDE = { long: "LONG", short: "SHORT" };
-const FX_REASON = { stop: "стоп", take: "цель", liquidation: "ликвидация", "вручную": "вручную" };
+export const REASON = { stop: "стоп", take: "цель", liquidation: "ликвидация", "вручную": "вручную" };
 const FX_PRESET = { usd: [10, 100], pct: [1, 5, 10] };
-const FX = { seq: 0, timer: 0, draft: null, ui: null, data: null, root: null, status: null, note: null, top: null, posBox: null,
-  formBox: null, autoBox: null, autoUi: null, histBox: null, logBox: null, logSum: null, logBody: null };
+const FX = { seq: 0, timer: 0, draft: null, ui: null, data: null, root: null, top: null, listBox: null, formBox: null, statBox: null,
+  logBody: null, tab: "open" };
 const FX_AUTO_STATUS = { opened: "открыто", refused: "отказ" };
-const FX_AUTO_LEVERAGES = [1, 2, 3, 5, 10];
 
 const fxNum = (v) => {                                   // поле ввода → число; пусто или не число → null («нет данных»)
   const s = String(v == null ? "" : v).trim().replace(",", ".");
@@ -106,24 +106,20 @@ const fxNum = (v) => {                                   // поле ввода 
   return Number.isFinite(x) ? x : null;
 };
 const fxLiq = (side, entry, lev) => (side === "long" ? entry * (1 - 1 / lev + FX_MMR) : entry * (1 + 1 / lev - FX_MMR));
-const fxP = (x) => (x == null ? "—" : "$" + px(x));
+export const fxP = (x) => (x == null ? "—" : "$" + px(x));
 const fxN = (x) => (x == null ? "—" : String(x));
 const fxSigned = (x) => (x > 0 ? "+" : "") + usd(x);
 const fxSum = (...xs) => (xs.some((x) => x == null) ? null : xs.reduce((a, b) => a + b, 0));
-const fxDate = (ms) => {
+export const fxDate = (ms) => {
   const d = ms == null ? null : new Date(Number(ms));
-  return d && Number.isFinite(d.getTime()) ? d.toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "—";
+  return d && Number.isFinite(d.getTime()) ? d.toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "—";
 };
 const fxTone = (x, text) => el("span", { class: x > 0 ? "up" : x < 0 ? "down" : "" }, text);
 const fxPnl = (x) => (x == null ? el("span", { class: "muted" }, "—") : fxTone(x, fxSigned(x)));
-const fxRoi = (x) => (x == null ? el("span", { class: "muted" }, "—") : fxTone(x, (x > 0 ? "+" : "") + num(x, 2) + "%"));
-const fxSideChip = (side) => el("span", { class: "chip " + (side === "long" ? "ok" : "bad") }, FX_SIDE[side] || String(side));
-const fxPairCols = [["Пара", (p) => el("b", {}, p.symbol)], ["Направление", (p) => fxSideChip(p.side)], ["Плечо", (p) => p.leverage + "x", 1]];
-// ТФ — из ключа сценария агента; стратегия — с PR #54 (у позиций, открытых раньше, её нет — «—»); ручная — «вручную»
-const fxTf = (p) => (p.tf ? p.tf.toUpperCase() : "—");
-const fxStrategy = (p) => (p.strategy ? RULE[p.strategy] || p.strategy : p.source === "manual" ? "вручную" : "—");
-const fxTradeCols = [["ТФ", fxTf], ["Стратегия", fxStrategy, 0, "nw"]];
-const fxChartBtn = (p) => el("button", { class: "sm", title: "График сделки: вход, стоп, цель, ликвидация", onclick: () => openTrade(p) }, "График");
+// ТФ — из ключа сценария агента; стратегия — с PR #54 (у позиций, открытых раньше, её нет); ручная — «вручную»
+export const strategyName = (p) => (p.strategy ? STRATEGY[p.strategy] || p.strategy : p.source === "manual" ? "вручную" : "агент");
+const STRATEGY = { trend_pullback: "откат в тренде", breakout: "пробой", range_reversal: "отбой от границы" };
+export const openTrade = (p) => { location.hash = "#/trade?id=" + p.position_id; };
 
 /** Текст ошибки для владельца: общий смысл по коду HTTP и, если сервер прислал причину, сама причина. */
 function fxErr(e) {
@@ -243,7 +239,6 @@ function fxBuildForm(d) {
   FX.ui = u;
   fxSizeUi();
   FX.formBox.replaceChildren(
-    el("h3", {}, "Открыть позицию"),
     field("Направление", u.sideSeg.wrap),
     el("label", {}, "Монета", u.symbol),
     el("label", {}, "Плечо", u.lev),
@@ -279,9 +274,6 @@ function fxSaveProfile(sel) {
   });
 }
 
-/** Строка сделки → график её монеты на «Рынке» с линиями входа, стопа, цели и ликвидации. */
-const fxRowTrade = (p) => openTrade(p);
-
 function fxOpen(btn) {
   const dr = FX.draft, c = fxCheck();
   if (c.probs.length) { toast("Заявка не отправлена: исправьте поля под формой", "bad"); return null; }
@@ -300,101 +292,82 @@ function fxOpen(btn) {
   });
 }
 
-function fxCloseBtn(p) {
+export function closeBtn(p) {
   const b = el("button", { class: "sm" }, "Закрыть");
   b.onclick = () => busy(b, async () => {
     if (!window.confirm(`Закрыть ${FX_SIDE[p.side]} ${p.symbol} по рынку? Это виртуальная сделка, брокеру ничего не уходит.`)) return;
     try {
       const r = await post("/api/owner/terminal/futures/close", { position_id: p.position_id });
       toast(`Позиция ${p.symbol} закрыта: результат после комиссий ${fxSigned(r.net_pnl_usd)}`, r.net_pnl_usd < 0 ? "bad" : "ok");
-      await fxRefresh();
+      invalidate("/api/owner/terminal/futures"); rerender();
     } catch (e) { toast(fxErr(e), "bad"); }
   });
   return b;
 }
 
-function fxCancelBtn(p) {
+export function cancelBtn(p) {
   const b = el("button", { class: "sm" }, "Отменить");
   b.onclick = () => busy(b, async () => {
     if (!window.confirm(`Отменить лимитную заявку ${FX_SIDE[p.side]} ${p.symbol}? Комиссий не будет.`)) return;
     try {
       await post("/api/owner/terminal/futures/cancel", { position_id: p.position_id });
       toast("Лимитная заявка отменена", "ok");
-      await fxRefresh();
+      invalidate("/api/owner/terminal/futures"); rerender();
     } catch (e) { toast(fxErr(e), "bad"); }
   });
   return b;
 }
 
-function fxKpis(d) {
-  const a = d.account || {};
-  const kp = (label, val, cls) => el("div", { class: "kp " + (cls || "") }, el("b", {}, val), el("span", {}, label));
-  const sg = (x) => (x == null ? "" : x > 0 ? "ok" : x < 0 ? "bad" : "");
-  return el("div", {}, el("div", { class: "top-kpis" },
-    kp("капитал демо-счёта", usd(a.capital_usd)),
-    kp("маржа в работе", usd(a.margin_used_usd)),
-    kp("свободная маржа", usd(a.free_margin_usd)),
-    kp("реализованный результат, после комиссий", fxSigned(a.realized_net_usd), sg(a.realized_net_usd)),
-    kp("нереализованный результат, после комиссий", fxSigned(a.unrealized_net_usd), sg(a.unrealized_net_usd)),
-    kp("equity (капитал с результатами)", usd(a.equity_usd))),
-  a.unmarked && a.unmarked.length ? el("div", { class: "note warn" }, "нет котировки для: " + a.unmarked.join(", ")) : null,
-  d.quotes_ok === false ? el("div", { class: "note warn" }, "Котировки сейчас недоступны: новые позиции не открываются, оценка открытых не обновляется.") : null);
+// Где цена сейчас между стопом и целью: слева стоп, справа цель, риска на полосе — вход.
+function progress(p) {
+  const at = (x) => Math.max(0, Math.min(100, (x - p.stop_price) / (p.take_price - p.stop_price) * 100));
+  if (p.mark == null) return el("span", { class: "track off", title: "нет котировки" });
+  const e = at(p.entry_price), m = at(p.mark);
+  return el("span", { class: "track", title: `стоп ${px(p.stop_price)} · вход ${px(p.entry_price)} · сейчас ${px(p.mark)} · цель ${px(p.take_price)}` },
+    el("i", { class: m >= e ? "fill ok" : "fill bad", style: `left:${Math.min(e, m)}%;width:${Math.abs(m - e)}%` }), el("i", { class: "at", style: `left:${e}%` }));
 }
 
-function fxPositions(d) {
-  return el("section", { class: "card" }, el("h3", {}, "Открытые позиции"), table([
-    ["Пара", fxPairCols[0][1]], ["Направление", fxPairCols[1][1]], ...fxTradeCols,
-    ["Чистый PnL, $", (p) => fxPnl(p.unrealized_net_usd), 1],
-    ["ROI, %", (p) => fxRoi(p.roi_pct), 1],
-    ["Плечо", fxPairCols[2][1], 1],
-    ["Открыта", (p) => fxDate(p.filled_at_ms || p.created_at_ms)],
-    ["Цена входа", (p) => fxP(p.entry_price), 1],
-    ["Текущая цена", (p) => fxP(p.mark), 1],
-    ["Маржа, $", (p) => usd(p.margin_usd), 1],
-    ["Размер с плечом, $", (p) => usd(p.notional_usd), 1],
-    ["Цена ликвидации", (p) => fxP(p.liq_price), 1],
-    ["Комиссия входа, $", (p) => usd(p.entry_fee_usd), 1],
-    ["", (p) => el("div", { class: "btnrow nowrap" }, fxChartBtn(p), fxCloseBtn(p)), 0, "act"],
-  ], d.open || [], "Открытых позиций нет", { onRow: fxRowTrade }));
+function tradeRow(p) {
+  const open = p.status === "open", closed = p.status === "closed", net = closed ? p.net_pnl_usd : p.unrealized_net_usd;
+  const mid = open ? [el("span", { class: "num" }, `${px(p.entry_price)} → ${px(p.mark)}`), progress(p)]
+    : closed ? [el("span", { class: "num" }, `${px(p.entry_price)} → ${px(p.exit_price)}`), el("small", { class: "muted" }, `${REASON[p.exit_reason] || p.exit_reason || "—"} · ${fxDate(p.closed_at_ms)}`)]
+      : [el("span", { class: "num" }, "заявка " + px(p.limit_price)), el("small", { class: "muted" }, "до " + fxDate(p.expires_at_ms))];
+  return el("div", { class: "trade", role: "link", tabindex: "0", title: "Открыть график сделки",
+    onclick: (ev) => { if (!ev.target.closest("button")) openTrade(p); }, onkeydown: (ev) => { if (ev.key === "Enter" && ev.target === ev.currentTarget) openTrade(p); } },
+    el("div", {}, el("b", {}, p.symbol.split("/")[0], " ", el("span", { class: p.side === "long" ? "up" : "down" }, FX_SIDE[p.side])),
+      el("small", { class: "muted" }, [p.tf ? p.tf.toUpperCase() : null, strategyName(p), p.leverage + "x"].filter(Boolean).join(" · "))),
+    el("div", { class: "mid" }, ...mid),
+    el("div", { class: "res" }, open || closed ? el("b", { class: "num" }, fxPnl(net)) : null,
+      net != null && p.margin_usd ? el("small", { class: "muted num" }, (net > 0 ? "+" : "") + num(net / p.margin_usd * 100, 1) + "%") : null),
+    open ? closeBtn(p) : closed ? el("span", { class: "go" }, "›") : cancelBtn(p));
 }
 
-function fxPending(d) {
-  return el("section", { class: "card" }, el("h3", {}, "Лимитные заявки"), table([
-    ...fxPairCols, ...fxTradeCols,
-    ["Цена лимита, $", (p) => fxP(p.limit_price), 1],
-    ["Маржа, $", (p) => usd(p.margin_usd), 1],
-    ["Размер с плечом, $", (p) => usd(p.notional_usd), 1],
-    ["Создана", (p) => fxDate(p.created_at_ms)],
-    ["Истекает", (p) => fxDate(p.expires_at_ms)],
-    ["", (p) => el("div", { class: "btnrow nowrap" }, fxChartBtn(p), fxCancelBtn(p)), 0, "act"],
-  ], d.pending || [], "Лимитных заявок нет. Заявка исполняется только тогда, когда цена дошла до уровня.", { onRow: fxRowTrade }));
+function fxHero(d) {
+  const a = d.account || {}, auto = d.auto || {}, total = fxSum(a.realized_net_usd, a.unrealized_net_usd);
+  const btn = el("button", { class: auto.enabled ? "" : "primary", onclick: (ev) => fxToggleAuto(ev.currentTarget) }, auto.enabled ? "Остановить" : "Запустить");
+  return el("section", { class: "hero" },
+    el("div", {}, el("small", { class: "muted" }, "Демосчёт агентов"), el("b", { class: "big num" }, usd(a.equity_usd)),
+      el("div", { class: "num" }, fxPnl(total), el("span", { class: "muted" }, " за всё время · закрытые "), fxPnl(a.realized_net_usd), el("span", { class: "muted" }, " · открытые "), fxPnl(a.unrealized_net_usd))),
+    el("div", { class: "agents-on" }, el("span", {}, el("span", { class: "dot " + (auto.enabled ? "ok" : "vac") }),
+      auto.enabled ? " Агенты торгуют " + (auto.tfs || []).map((t) => t.toUpperCase()).join(", ") : " Агенты остановлены"), btn),
+    (a.unmarked || []).length || d.quotes_ok === false ? el("div", { class: "alert" }, "Нет котировок: оценка открытых сделок не обновляется, новые не открываются.") : null);
 }
 
-function fxHistory(d) {
-  const at = (p) => (p.closed_at_ms == null ? 0 : p.closed_at_ms);
-  const list = (d.closed || []).slice().sort((a, b) => at(b) - at(a)).slice(0, 50);
-  return el("section", { class: "card" }, el("h3", {}, "История (последние 50)"),
-    el("small", { class: "muted" }, "Комиссии — входа и выхода; чистый PnL — после обеих комиссий."), table([
-    ["Пара", fxPairCols[0][1]], ["Направление", fxPairCols[1][1]], ...fxTradeCols,
-    ["Чистый PnL, $", (p) => fxPnl(p.net_pnl_usd), 1],
-    ["Комиссии всего, $", (p) => usd(fxSum(p.entry_fee_usd, p.exit_fee_usd)), 1],
-    ["Комиссия входа, $", (p) => usd(p.entry_fee_usd), 1],
-    ["Комиссия выхода, $", (p) => usd(p.exit_fee_usd), 1],
-    ["До комиссий, $", (p) => fxPnl(p.gross_pnl_usd), 1],
-    ["Причина", (p) => FX_REASON[p.exit_reason] || p.exit_reason || "—"],
-    ["Вход", (p) => fxP(p.entry_price), 1],
-    ["Выход", (p) => fxP(p.exit_price), 1],
-    ["Плечо", fxPairCols[2][1], 1],
-    ["Закрыта", (p) => fxDate(p.closed_at_ms)],
-    ["", fxChartBtn, 0, "act"],
-  ], list, "Закрытых сделок пока нет", { onRow: fxRowTrade }));
+const TABS = [["open", "Открытые"], ["pending", "Заявки"], ["closed", "История"]];
+function fxList(d) {
+  const of = { open: d.open || [], pending: d.pending || [], closed: (d.closed || []).slice().sort((a, b) => b.closed_at_ms - a.closed_at_ms) };
+  const none = { open: "Открытых сделок нет. Агенты ждут условий.", pending: "Заявок нет.", closed: "Закрытых сделок пока нет." };
+  const rowsOf = of[FX.tab];
+  return [el("div", { class: "seg" }, ...TABS.map(([k, t]) => el("button", { "aria-pressed": String(k === FX.tab), onclick: () => { FX.tab = k; FX.listBox.replaceChildren(...fxList(FX.data)); } },
+    t, " ", el("span", { class: "muted num" }, String(of[k].length))))),
+  rowsOf.length ? el("div", { class: "trades" }, ...rowsOf.map(tradeRow)) : empty(none[FX.tab])];
 }
 
 function fxStats(d) {
   const s = d.stats || {}, lim = s.limit || {};
   const sg = (x) => (x == null ? "" : x > 0 ? "ok" : x < 0 ? "bad" : "");
   const kp = (label, val, cls) => el("div", { class: "kp " + (cls || "") }, el("b", {}, val), el("span", {}, label));
-  return el("section", { class: "card" }, el("h3", {}, "Виртуальные фьючерсы — не Alpaca Paper"),
+  return el("div", {},
     el("div", { class: "top-kpis" },
       kp("закрытых сделок", fxN(s.closed)),
       kp("результат до комиссий", fxSigned(s.gross_usd), sg(s.gross_usd)),
@@ -410,54 +383,6 @@ function fxAutoLog(rows) {
     ["Время", (r) => fxDate(r.at_ms)], ["Монета", (r) => r.symbol], ["ТФ", (r) => r.tf.toUpperCase()],
     ["Направление", (r) => FX_SIDE[r.side] || r.side], ["Статус", (r) => FX_AUTO_STATUS[r.status] || r.status],
     ["Пояснение", (r) => r.detail || ""]], rows || [], "Попыток пока нет", { short: true });
-}
-
-function fxBuildAuto(a) {
-  const ui = FX.autoUi = {};
-  ui.status = el("span", { class: "status-line" });
-  ui.toggle = el("button", { class: "btn", onclick: (ev) => fxToggleAuto(ev.currentTarget) }, "—");
-  ui.lev = el("select", {}, ...FX_AUTO_LEVERAGES.map((x) => el("option", { value: String(x) }, x + "x")));
-  ui.mode = el("select", {}, el("option", { value: "usd" }, "Сумма в $"), el("option", { value: "pct" }, "% от депозита"));
-  ui.size = el("input", { type: "number", min: "0", step: "any" });
-  ui.entry = el("select", {}, el("option", { value: "market" }, "Рынок"),
-    el("option", { value: "limit" }, "Лимит по цене сценария"));
-  ui.lev.value = String(a.leverage); ui.mode.value = a.size_mode; ui.size.value = String(a.size); ui.entry.value = a.entry;
-  ui.tfs = (a.all_tfs || []).map((t) => el("input", { type: "checkbox", value: t, ...(a.tfs.includes(t) ? { checked: "" } : {}) }));
-  ui.save = el("button", { class: "btn", onclick: (ev) => fxSaveAuto(ev.currentTarget) }, "Сохранить настройки агентов");
-  FX.autoBox.replaceChildren(el("section", { class: "card" }, el("h3", {}, "Автоторговля агентов (демо)"),
-    el("div", { class: "note warn" }, "Демо. Заявки брокеру не отправляются. Не финансовый совет."),
-    el("div", { class: "muted" }, "Исполняются сценарии выбранных таймфреймов по BTC, ETH, SOL и XRP (LONG и SHORT). Один сценарий — одна попытка. "
-      + "На монете — одна активная позиция. Лимиты Risk Manager соблюдаются; закрытие никогда не блокируется. "
-      + "Статистика отдельно от Alpaca Paper."),
-    el("div", { class: "row" }, ui.status, ui.toggle),
-    el("div", { class: "row" }, el("label", {}, "Плечо ", ui.lev), el("label", {}, "Размер ", ui.mode),
-      el("label", {}, ui.size), el("label", {}, "Вход ", ui.entry),
-      ...ui.tfs.map((i) => el("label", {}, i, " " + i.value.toUpperCase())), ui.save),
-    el("small", { class: "muted" }, "Журнал попыток агентов — внизу экрана, в свёрнутом блоке.")));
-}
-
-function fxPaintAuto(d) {
-  if (!FX.autoUi) fxBuildAuto(d.auto);
-  const ui = FX.autoUi, a = d.auto || {};
-  ui.status.textContent = a.enabled ? "включена: сценарии исполняются в виртуальном счёте" : "выключена";
-  ui.toggle.textContent = a.enabled ? "Выключить автоторговлю" : "Включить автоторговлю";
-  // журнал — в свёрнутом блоке: раскрытие не сбрасывается при обновлении каждые 20 с
-  const n = (d.auto_log || []).length;
-  FX.logSum.textContent = "Журнал попыток агентов" + (n ? ` · последние ${n}` : " · пока пусто");
-  FX.logBody.replaceChildren(fxAutoLog(d.auto_log));
-}
-
-function fxSaveAuto(btn) {
-  const ui = FX.autoUi;
-  const body = { leverage: Number(ui.lev.value), size_mode: ui.mode.value, size: fxNum(ui.size.value), entry: ui.entry.value,
-    tfs: ui.tfs.filter((i) => i.checked).map((i) => i.value) };
-  return busy(btn, async () => {
-    try {
-      await post("/api/owner/terminal/futures/auto", body);
-      toast("Настройки агентов сохранены", "ok");
-      await fxRefresh();
-    } catch (e) { toast(fxErr(e), "bad"); }
-  });
 }
 
 function fxToggleAuto(btn) {
@@ -476,13 +401,10 @@ function fxPaint(d) {
   if (!FX.draft) FX.draft = { side: "long", symbol: (d.symbols || [])[0], leverage: 1, sizeMode: "usd", size: String(FX_PRESET.usd[0]),
     entryMode: "market", limit: "", timeout: String(d.settings.timeout_min), stop: "", take: "", profile: d.settings.profile };
   if (!FX.ui) fxBuildForm(d);
-  FX.status.classList.remove("bad");
-  FX.status.textContent = "обновлено " + new Date().toLocaleTimeString("ru-RU") + " · каждые " + FX_REFRESH_MS / 1000 + " с";
-  FX.note.textContent = d.note || "";
-  FX.top.replaceChildren(fxKpis(d));
-  fxPaintAuto(d);
-  FX.posBox.replaceChildren(fxPositions(d), ...((d.pending || []).length ? [fxPending(d)] : []));
-  FX.histBox.replaceChildren(fxHistory(d), fxStats(d));
+  FX.top.replaceChildren(fxHero(d));
+  FX.listBox.replaceChildren(...fxList(d));
+  FX.statBox.replaceChildren(fxStats(d));
+  FX.logBody.replaceChildren(fxAutoLog(d.auto_log));
   fxPaintCheck();
 }
 
@@ -492,27 +414,20 @@ async function fxRefresh() {
     const d = await api("/api/owner/terminal/futures");
     if (my === FX.seq) fxPaint(d);
   } catch (e) {
-    if (my === FX.seq) { FX.status.textContent = "ошибка: " + e.message; FX.status.classList.add("bad"); }
+    if (my === FX.seq) FX.top.replaceChildren(el("div", { class: "alert" }, "Счёт не загружен: " + e.message));
   }
 }
 
 function fxRoot() {
   if (FX.root) return FX.root;
-  FX.status = el("span", { class: "status-line" }, "загрузка…");
-  FX.note = el("div", { class: "muted" });
-  FX.top = el("div", {});
-  FX.posBox = el("div", { class: "fx-stack" });
-  FX.formBox = el("section", { class: "card form" }, el("div", { class: "m-na" }, "загрузка…"));
-  FX.autoBox = el("div", {});
-  FX.histBox = el("div", { class: "fx-stack" });
-  FX.logSum = el("summary", {}, "Журнал попыток агентов");
+  FX.top = el("div", {}, empty("загрузка…"));
+  FX.listBox = el("section", { class: "fx-list" });
+  FX.formBox = el("div", { class: "form" }, empty("загрузка…"));
+  FX.statBox = el("div", {});
   FX.logBody = el("div", {});
-  FX.logBox = el("details", { class: "card fx-log" }, FX.logSum, FX.logBody);
-  // порядок: сделки на первом плане (позиции и заявки), затем ручное открытие и настройки, история, журнал — свёрнут
-  FX.root = el("div", { class: "fx-panel" },
-    el("section", { class: "card" }, el("h3", {}, "Виртуальные фьючерсы (демо)"),
-      el("div", { class: "note warn" }, "Демо. Заявки брокеру не отправляются. Не финансовый совет."), FX.note, FX.status),
-    FX.top, FX.posBox, FX.formBox, FX.autoBox, FX.histBox, FX.logBox);
+  FX.root = el("div", { class: "fx-panel" }, FX.top, FX.listBox,
+    el("div", {}, fold("fx-manual", "Открыть сделку вручную", FX.formBox), fold("fx-stats", "Статистика и комиссии", FX.statBox),
+      fold("fx-log", "Журнал агентов", FX.logBody), fold("fx-other", "Другие демосчета: Gemini, Alpaca Paper", () => otherAccounts())));
   return FX.root;
 }
 
@@ -524,9 +439,15 @@ function fxMount() {
   return () => { clearInterval(FX.timer); FX.timer = 0; FX.seq++; };
 }
 
-export async function render(box, { force }) {
+export async function render(box) {
+  box.replaceChildren(el("div", { class: "tm" }, fxRoot()));
+  return fxMount();
+}
+
+/** Прежние демосчета выбранной площадки: Gemini (виртуальный), Alpaca Paper и правило R4. */
+async function otherAccounts() {
   const V = venue();
-  const d = await load("/api/owner/terminal/demo" + vq(V), 30000, force);
+  const d = await load("/api/owner/terminal/demo" + vq(V), 30000);
   const a = d.account, t = d.totals;
   const info = (d.venues || {})[V] || {};
   const kp = (label, val, cls) => el("div", { class: "kp " + (cls || "") }, el("b", {}, val), el("span", {}, label));
@@ -545,7 +466,7 @@ export async function render(box, { force }) {
   const open = table([
     ["Монета", (p) => el("b", {}, p.base)], ["Правило", rule], ["Вход", (p) => px(p.entry), 1], ["Стоп", (p) => px(p.stop), 1],
     ["Цель", (p) => px(p.take), 1], ["Сейчас", (p) => px(p.mark_bid), 1], ["Результат", (p) => money(p.unrealized_usd), 1],
-    ["Открыта", (p) => ts(p.opened_at)], ["", closeBtn(V)]], d.open, "Открытых позиций нет");
+    ["Открыта", (p) => ts(p.opened_at)], ["", venueCloseBtn(V)]], d.open, "Открытых позиций нет");
   const closed = table([
     ["Монета", (p) => el("b", {}, p.base)], ["Правило", rule], ["Вход", (p) => px(p.entry), 1], ["Выход", (p) => px(p.exit), 1],
     ["До комиссий", (p) => money(p.gross_usd), 1], ["Комиссии", (p) => usd(p.fees_usd), 1], ["После", (p) => money(p.net_usd), 1],
@@ -566,8 +487,7 @@ export async function render(box, { force }) {
     el("div", {}, (info.configured ? "Исполнение: " : "Исполнение не настроено: ") + (info.text || "")),
     el("div", { class: "muted" }, info.fee_source || ""), el("div", { class: "muted" }, info.fee_note || ""),
     a.broker_error ? el("div", { class: "muted" }, a.broker_error) : null) : null;
-  box.replaceChildren(el("div", { class: "tm" }, venueBar(V, d.venues), kpis, autoSwitch(d.auto_exec), venueNote,
-    fxRoot(),
+  return el("div", { class: "tm" }, venueBar(V, d.venues), kpis, autoSwitch(d.auto_exec), venueNote,
     trendCard(d.trend, V),
     el("section", { class: "card" }, el("h3", {}, "Открытые позиции"), open),
     el("section", { class: "card" }, el("h3", {}, "Закрытые сделки"), closed),
@@ -577,6 +497,5 @@ export async function render(box, { force }) {
     el("section", { class: "card" }, el("h3", {}, "Попытки демосделок"), att),
     el("div", { class: "muted" }, d.note), a.unmarked && a.unmarked.length
       ? el("div", { class: "muted" }, "Без оценки по рынку (нет свежей котировки): " + a.unmarked.join(", ")) : null,
-    d.open.length || d.closed.length ? null : empty("Сделок на этой площадке пока нет")));
-  return fxMount();
+    d.open.length || d.closed.length ? null : empty("Сделок на этой площадке пока нет"));
 }
