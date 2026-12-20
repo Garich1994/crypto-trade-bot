@@ -430,7 +430,8 @@ def agent_card(c: dict, sett: dict, auto: bool, venue: str = "Gemini", fut: dict
     lines.append({"agent": "Итог", "text": final})
     move = move_line = None
     if s and ok and fut:
-        move = FA_AUTO.move_pct(e, s["stop"], s["take"], s["direction"], fut["leverage"], fut["profile"], fut["entry"])
+        take_fut = FA_AUTO.target(e, s["stop"], s["direction"], fut["rr"])     # цель агента — по R:R настроек
+        move = FA_AUTO.move_pct(e, s["stop"], take_fut, s["direction"], fut["leverage"], fut["profile"], fut["entry"])
         if move:
             move_line = _move_text(move)
     return {"symbol": c["symbol"], "base": c["base"], "price": c.get("price"), "chg24h_pct": c.get("chg24h_pct"),
@@ -501,7 +502,8 @@ async def api_agents(request: web.Request) -> web.Response:
     j2 = Journal()
     try:
         cfg = FA_AUTO.settings(j2)
-        fut = {"leverage": cfg["leverage"], "entry": cfg["entry"], "profile": _F.FuturesSim(j2).settings()["profile"]}
+        fut = {"leverage": cfg["leverage"], "entry": cfg["entry"], "rr": cfg["rr"],
+               "profile": _F.FuturesSim(j2).settings()["profile"]}
         try:
             board = FA_AUTO.board(j2, FA_AUTO.coins_state(j2))
         except Exception:                                  # noqa: BLE001 — экран работает и без статуса фьючерсов

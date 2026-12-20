@@ -351,8 +351,9 @@ class NetRiskReward(Env):
         return {"BTC/USD": coin({"4h": sc})}
 
     def test_net_below_one_is_not_opened_and_not_burned(self):
-        # вход по рынку 100 (ask), стоп 99, цель 101,1: до комиссий 1.10, после 0.94 (virtual: 0.05/0.02/0.05 %)
-        self.journal.coins = lambda: self._coins(take=101.1)
+        # вход по рынку 100 (ask), стоп 99,95, цель 1:3 — 100,15: до комиссий 3.0, после 0.53 (virtual: 0.05/0.02/0.05 %)
+        sc = scen("LONG SETUP", "long", 100.0, 99.95, 101.0)
+        self.journal.coins = lambda: {"BTC/USD": coin({"4h": sc})}
         self.on()
         res = A.run(self.journal, QUOTES, clock=self.clock_fn)
         self.assertEqual((res["opened"], res["refused"]), (0, 1))
@@ -361,8 +362,8 @@ class NetRiskReward(Env):
         self.assertIn("R:R", A.recent_log(self.journal)[0]["detail"])
 
     def test_net_above_one_opens_and_logs_futures_rr(self):
-        self.journal.coins = lambda: self._coins(take=102.0)
-        self.on()
+        self.journal.coins = lambda: self._coins(take=110.0)   # цель сценария не важна: цель агента 1:2 — 102
+        self.on(rr=2)
         self.assertEqual(A.run(self.journal, QUOTES, clock=self.clock_fn)["opened"], 1)
         detail = A.recent_log(self.journal)[0]["detail"]
         self.assertIn("R:R после комиссий 1,75", detail)     # 1.93 / 1.10, а не спотовые 3.0
@@ -481,3 +482,144 @@ class ViewTfStrategy(Env):
         self.assertEqual(F.scenario_tf("BTC/USD:1d:long:1"), "1d")
         for bad in (None, "", "manual", "BTC/USD:7h:long:1"):
             self.assertIsNone(F.scenario_tf(bad), bad)
+
+
+class FixedRiskAndTarget(Env):
+    """Цель по R:R настроек (1:3 по умолчанию), предел ширины стопа по ТФ и фиксированный риск в долларах."""
+
+    def one(self, tf="4h", stop=98.0, side="long"):
+        entry = 100.0
+        sc = scen("LONG SETUP" if side == "long" else "SHORT SETUP", side, entry, stop, 200.0 if side == "long" else 1.0)
+        last = NOW_MS - 60_000 if tf == "15m" else BAR          # 15M свежий только в течение своей свечи
+        self.journal.coins = lambda: {"BTC/USD": coin({tf: sc}, last=last)}
+
+    def pos(self):
+        F.FuturesSim(self.journal)
+        r = self.journal._db().execute(  # noqa: SLF001
+            "SELECT entry_price, stop_price, take_price, notional_usd, margin_usd, qty FROM futures_positions").fetchall()
+        return [tuple(x) for x in r]
+
+    def run_once(self):
+        return A.run(self.journal, QUOTES, clock=self.clock_fn)
+
+    def test_default_target_is_one_to_three_from_fill_price(self):
+        self.one(stop=98.0)
+        self.on()
+        self.assertEqual(A.settings(self.journal)["rr"], 3)
+        self.run_once()
+        e, st, tk, *_ = self.pos()[0]
+        self.assertEqual((e, st), (100.0, 98.0))              # рынок: ASK 100
+        self.assertAlmostEqual(tk, 106.0)                     # 100 + 3 × 2, цель сценария 200 не используется
+        self.assertIn("цель 1:3", A.recent_log(self.journal)[0]["detail"])
+
+    def test_one_to_two_and_short_side(self):
+        self.one(stop=102.0, side="short")
+        self.on(rr=2)
+        self.run_once()
+        e, st, tk, *_ = self.pos()[0]
+        self.assertEqual(e, 99.9)                             # шорт по BID
+        self.assertAlmostEqual(tk, 99.9 - 2 * (102.0 - 99.9))
+
+    def test_limit_target_from_scenario_entry(self):
+        self.one(stop=98.0)
+        self.on(entry="limit")
+        q = {**QUOTES, "BTC/USD": {"bid": 100.4, "ask": 100.5}}
+        A.run(self.journal, q, clock=self.clock_fn)
+        e, st, tk, *_ = self.pos()[0]
+        self.assertEqual((e, tk), (100.0, 106.0))
+
+    def test_target_helper(self):
+        self.assertEqual(A.target(100.0, 98.0, "long", 3), 106.0)
+        self.assertEqual(A.target(100.0, 102.0, "short", 2), 96.0)
+
+    def test_stop_wider_than_limit_is_not_opened_market_retries(self):
+        self.one(stop=96.5)                                   # 3,5% при пределе 4H 3%
+        self.on()
+        res = self.run_once()
+        self.assertEqual((res["opened"], res["refused"]), (0, 1))
+        self.assertEqual(self.pos(), [])
+        detail = A.recent_log(self.journal)[0]["detail"]
+        self.assertIn("шире предела 3% для 4H", detail)
+        self.assertIn("10,5%", detail)                        # цель 1:3 была бы 10,5%
+        self.assertIsNone(self.journal.get_setting("fut_auto:" + _key("BTC/USD", "4h", "long", BAR)))
+
+    def test_stop_wider_than_limit_limit_entry_is_burned(self):
+        self.one(stop=96.5)
+        self.on(entry="limit")
+        self.run_once()
+        self.assertEqual(self.journal.get_setting("fut_auto:" + _key("BTC/USD", "4h", "long", BAR))["value"],
+                         "rejected")
+
+    def test_default_limits_per_timeframe(self):
+        self.assertEqual(A.settings(self.journal)["stop_max"], {"15m": 1.2, "4h": 3.0, "1d": 5.0})
+        for tf, stop, opened in (("15m", 98.9, 1), ("15m", 98.7, 0), ("1d", 95.2, 1), ("1d", 94.8, 0)):
+            with self.subTest(tf=tf, stop=stop):
+                self.setUp()
+                self.one(tf=tf, stop=stop)
+                self.on()
+                self.assertEqual(self.run_once()["opened"], opened)
+
+    def test_custom_stop_limit_is_saved(self):
+        s = self.on(stop_max={"4h": 4.0})
+        self.assertEqual(s["stop_max"], {"15m": 1.2, "4h": 4.0, "1d": 5.0})
+        self.one(stop=96.5)
+        self.assertEqual(self.run_once()["opened"], 1)
+
+    def test_fixed_dollar_risk_makes_stop_one_r(self):
+        self.one(stop=98.0)                                   # стоп 2%: объём 15 / 0,02 = $750
+        self.on(size_mode="risk_usd", size=15, leverage=5)
+        self.run_once()
+        e, st, tk, notional, margin, qty = self.pos()[0]
+        self.assertAlmostEqual(notional, 750.0, delta=0.05)
+        self.assertAlmostEqual(margin, 150.0)
+        self.assertAlmostEqual(qty * (e - st), 15.0, delta=0.01)      # стоп = −1R = −$15 до комиссий
+        self.assertAlmostEqual(qty * (tk - e), 45.0, delta=0.01)      # цель = +3R
+        self.assertIn("риск $15,00 = 1R", A.recent_log(self.journal)[0]["detail"])
+
+    def test_risk_is_the_same_for_any_stop_width(self):
+        for stop in (99.0, 98.0, 97.2):
+            with self.subTest(stop=stop):
+                self.setUp()
+                self.one(stop=stop)
+                self.on(size_mode="risk_usd", size=8)
+                self.run_once()
+                e, st, _tk, _n, _m, qty = self.pos()[0]
+                self.assertAlmostEqual(qty * (e - st), 8.0, delta=0.01)
+
+    def test_risk_pct_of_deposit(self):
+        self.one(stop=98.0)
+        self.on(size_mode="risk_pct", size=0.15)              # 0,15% от $10 000 = $15
+        self.run_once()
+        e, st, *_r, qty = self.pos()[0]
+        self.assertAlmostEqual(qty * (e - st), 15.0, delta=0.01)
+
+    def test_position_limit_caps_volume_and_is_logged(self):
+        self.one(stop=99.0)                                   # стоп 1%: нужно $1500, лимит позиции $1000
+        self.on(size_mode="risk_usd", size=15)
+        self.assertEqual(self.run_once()["opened"], 1)
+        e, st, _tk, notional, _m, qty = self.pos()[0]
+        self.assertLessEqual(notional, RK.MAX_POSITION_USD)
+        self.assertAlmostEqual(qty * (e - st), 10.0, delta=0.01)
+        self.assertIn("меньше заданного: лимит позиции $1,000", A.recent_log(self.journal)[0]["detail"])
+
+    def test_risk_settings_validation(self):
+        bad = [dict(size_mode="risk_usd", size=150), dict(size_mode="risk_pct", size=2), dict(rr=4), dict(rr="x"),
+               dict(stop_max={"1h": 2}), dict(stop_max={"4h": 0}), dict(stop_max={"4h": 30}), dict(stop_max=[1]),
+               dict(size_mode="shares")]
+        for kw in bad:
+            with self.subTest(kw=kw), self.assertRaises(F.FuturesError):
+                A.set_settings(self.journal, **kw)
+
+    def test_mode_switch_checks_stored_size(self):
+        A.set_settings(self.journal, size_mode="usd", size=500, by="t")
+        with self.assertRaises(F.FuturesError):
+            A.set_settings(self.journal, size_mode="risk_usd", by="t")   # $500 риска больше дневного лимита
+
+    def test_bad_stored_risk_values_fall_back(self):
+        self.journal.set_setting(A.KEY_RR, "5", "t")
+        self.journal.set_setting(A.KEY_STOP_MAX, "{oops", "t")
+        self.journal.set_setting(A.KEY_MODE, "risk_pct", "t")
+        self.journal.set_setting(A.KEY_SIZE, "50", "t")
+        with self.assertLogs("signal_desk.futures_auto", "WARNING"):
+            s = A.settings(self.journal)
+        self.assertEqual((s["rr"], s["stop_max"]["4h"], s["size_mode"], s["size"]), (3, 3.0, "usd", 10.0))
