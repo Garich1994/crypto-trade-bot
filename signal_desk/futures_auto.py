@@ -5,6 +5,10 @@ alpaca_venue.scan_fast), 4H и 1D (те же, что на карточках «�
 Ключ сценария — монета+ТФ+направление+время закрытия свечи (last_close_ms). Один сценарий исполняется не более
 одного раза за свечу, поэтому после стопа повторный вход по той же свече невозможен. Сценарий старше своего ТФ
 (15M — 15 мин, 4H — 4 ч, 1D — 24 ч) не исполняется. R:R после комиссий фьючерсного профиля ниже MIN_NET_RR не открывается.
+Стоп берётся из сценария, цель — по выбранному R:R (1:2 или 1:3) от фактической цены входа. Стоп шире предела своего
+ТФ не открывается: цель 1:3 при широком стопе нереалистична. Размер — маржа ($ или % депозита) или фиксированный риск:
+объём = риск / ширина стопа, тогда стоп — ровно −1R в долларах (плюс комиссии). Объём не больше лимита позиции
+Risk Manager; если лимит меньше, риск сделки уменьшается и это пишется в журнал.
 Одна активная позиция на монету. Лимиты Risk Manager проверяет симулятор при открытии, закрытие никогда не блокируется.
 Статистика хранится отдельно: позиции с source='agent', журнал попыток — futures_auto_log.
 """
@@ -12,6 +16,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 import time
 
@@ -33,8 +38,15 @@ KEY_ON = "futures_auto"
 KEY_LEV, KEY_MODE, KEY_SIZE, KEY_ENTRY = ("futures_auto_leverage", "futures_auto_size_mode",
                                           "futures_auto_size", "futures_auto_entry")
 KEY_TFS = "futures_auto_tfs"
+KEY_RR, KEY_STOP_MAX = "futures_auto_rr", "futures_auto_stop_max"
+RR_CHOICES = (2, 3)
+SIZE_MODES = ("usd", "pct", "risk_usd", "risk_pct")
+RISK_MODES = ("risk_usd", "risk_pct")
+STOP_MAX_DEFAULT = {"15m": 1.2, "4h": 3.0, "1d": 5.0}   # предел ширины стопа, % цены входа
+STOP_MAX_CEIL = 20.0
+MAX_RISK_PCT = RK.DAILY_LOSS_USD / F.START_CAPITAL_USD * 100   # риск сделки не больше дневного лимита убытка
 KEY_MIG = "fut_auto_key_v2"         # метка миграции на ключ по свече: до неё текущие сценарии помечаются обработанными
-DEFAULTS = {"leverage": 1, "size_mode": "usd", "size": 10.0, "entry": "market"}
+DEFAULTS = {"leverage": 1, "size_mode": "usd", "size": 10.0, "entry": "market", "rr": 3}
 LOG_SCHEMA = """
 CREATE TABLE IF NOT EXISTS futures_auto_log (
     id INTEGER PRIMARY KEY AUTOINCREMENT, at_ms INTEGER NOT NULL, scenario TEXT NOT NULL,
@@ -71,29 +83,72 @@ def settings(j) -> dict:
         size = float(get(KEY_SIZE, str(DEFAULTS["size"])))
     except ValueError:
         size = DEFAULTS["size"]
+    rr = get(KEY_RR, str(DEFAULTS["rr"]))
+    stop_max = dict(STOP_MAX_DEFAULT)
+    try:
+        stored = json.loads(get(KEY_STOP_MAX, "{}"))
+        for t in TFS:
+            v = stored.get(t)
+            if isinstance(v, (int, float)) and 0 < v <= STOP_MAX_CEIL:
+                stop_max[t] = float(v)
+    except (TypeError, ValueError, AttributeError):
+        log.warning("настройка предела ширины стопа повреждена — взяты значения по умолчанию")
+    mode = mode if mode in SIZE_MODES else DEFAULTS["size_mode"]
+    if size <= 0 or _size_error(mode, size):
+        log.warning("размер сделки агентов %s %s вне допустимого — взят размер по умолчанию", mode, size)
+        mode, size = DEFAULTS["size_mode"], DEFAULTS["size"]
     return {"enabled": get(KEY_ON, "off") == "on",
             "leverage": int(lev) if lev.isdigit() and int(lev) in F.LEVERAGES else DEFAULTS["leverage"],
-            "size_mode": mode if mode in ("usd", "pct") else DEFAULTS["size_mode"],
-            "size": size if size > 0 else DEFAULTS["size"],
+            "size_mode": mode, "size": size,
             "entry": entry if entry in ("market", "limit") else DEFAULTS["entry"],
+            "rr": int(rr) if rr.isdigit() and int(rr) in RR_CHOICES else DEFAULTS["rr"],
+            "stop_max": stop_max, "max_risk_usd": RK.DAILY_LOSS_USD, "max_risk_pct": MAX_RISK_PCT,
             "tfs": tfs, "all_tfs": list(TFS), "symbols": list(F.SYMBOLS)}
 
 
+def _size_error(mode: str, size: float) -> str | None:
+    """Текст ошибки, если размер не подходит режиму; None — подходит."""
+    if not size > 0:
+        return "размер: больше 0"
+    if mode == "pct" and size > 100:
+        return "процент от депозита: от 0 до 100"
+    if mode == "risk_usd" and size > RK.DAILY_LOSS_USD:
+        return f"риск на сделку: не больше дневного лимита убытка ${RK.DAILY_LOSS_USD:g}"
+    if mode == "risk_pct" and size > MAX_RISK_PCT:
+        return f"риск на сделку: не больше {MAX_RISK_PCT:g}% депозита (дневной лимит убытка ${RK.DAILY_LOSS_USD:g})"
+    return None
+
+
 def set_settings(j, *, enabled: bool | None = None, leverage=None, size_mode: str | None = None,
-                 size=None, entry: str | None = None, tfs: list | None = None, by: str = "") -> dict:
+                 size=None, entry: str | None = None, tfs: list | None = None, rr=None,
+                 stop_max: dict | None = None, by: str = "") -> dict:
     if enabled is not None and not isinstance(enabled, bool):
         raise F.FuturesError("переключатель автоторговли: true или false")
     if leverage is not None:
         leverage = int(F._num(leverage, "плечо"))  # noqa: SLF001
         if leverage not in F.LEVERAGES:
             raise F.FuturesError("плечо: " + ", ".join(f"{x}x" for x in F.LEVERAGES))
-    if size_mode is not None and size_mode not in ("usd", "pct"):
-        raise F.FuturesError("размер входа: usd (сумма $) или pct (процент депозита)")
+    if size_mode is not None and size_mode not in SIZE_MODES:
+        raise F.FuturesError("размер сделки: usd (маржа $), pct (маржа, % депозита), risk_usd (риск $) "
+                             "или risk_pct (риск, % депозита)")
     if size is not None:
         size = float(F._num(size, "размер"))  # noqa: SLF001
-        limit_pct = (size_mode or settings(j)["size_mode"]) == "pct"
-        if size <= 0 or (limit_pct and size > 100):
-            raise F.FuturesError("размер: сумма больше 0; процент от депозита — от 0 до 100")
+    if size is not None or size_mode is not None:
+        cur = settings(j)
+        err = _size_error(size_mode or cur["size_mode"], cur["size"] if size is None else size)
+        if err:
+            raise F.FuturesError(err)
+    if rr is not None:
+        rr = int(F._num(rr, "R:R"))  # noqa: SLF001
+        if rr not in RR_CHOICES:
+            raise F.FuturesError("R:R: 1:2 или 1:3")
+    if stop_max is not None:
+        if not isinstance(stop_max, dict) or set(stop_max) - set(TFS):
+            raise F.FuturesError("предел ширины стопа: по таймфреймам " + ", ".join(t.upper() for t in TFS))
+        stop_max = {t: float(F._num(v, "предел ширины стопа")) for t, v in stop_max.items()}  # noqa: SLF001
+        if any(not 0 < v <= STOP_MAX_CEIL for v in stop_max.values()):
+            raise F.FuturesError(f"предел ширины стопа: больше 0 и не больше {STOP_MAX_CEIL:g}%")
+        stop_max = {**settings(j)["stop_max"], **stop_max}
     if entry is not None and entry not in ("market", "limit"):
         raise F.FuturesError("вход: market (рынок) или limit (лимит)")
     if tfs is not None and (not isinstance(tfs, list) or not tfs or any(t not in TFS for t in tfs)):
@@ -110,6 +165,10 @@ def set_settings(j, *, enabled: bool | None = None, leverage=None, size_mode: st
         j.set_setting(KEY_SIZE, str(size), by)
     if entry is not None:
         j.set_setting(KEY_ENTRY, entry, by)
+    if rr is not None:
+        j.set_setting(KEY_RR, str(rr), by)
+    if stop_max is not None:
+        j.set_setting(KEY_STOP_MAX, json.dumps(stop_max), by)
     return settings(j)
 
 
@@ -162,6 +221,47 @@ def recent_log(j, limit: int = 20) -> list[dict]:
         rows = j._db().execute(  # noqa: SLF001
             f"SELECT {', '.join(cols)} FROM futures_auto_log ORDER BY id DESC LIMIT ?", (int(limit),)).fetchall()
     return [dict(zip(cols, r)) for r in rows]
+
+
+def target(entry: float, stop: float, side: str, rr: int) -> float:
+    """Цель по R:R от цены входа: расстояние до цели = rr × расстояние до стопа."""
+    return entry + rr * (entry - stop) if side == "long" else entry - rr * (stop - entry)
+
+
+def plan(c: dict, quotes: dict, cfg: dict, sim) -> dict:
+    """Цена входа, цель по R:R, ширина стопа и размер сделки агента.
+
+    Вход по рынку — по ASK (лонг) или BID (шорт), лимит — по цене сценария. FuturesRetry — временная причина,
+    FuturesError — окончательная (уровни не годятся или стоп лимитной заявки шире предела)."""
+    sym, side, tf = c["symbol"], c["side"], c["tf"]
+    if cfg["entry"] == "limit":
+        ref = c["entry"]
+    else:
+        q = F._quote(quotes, sym)  # noqa: SLF001
+        if q is None:
+            raise F.FuturesRetry(f"нет котировки {sym}: открыть позицию нельзя")
+        ref = q[1] if side == "long" else q[0]
+    risk_px = ref - c["stop"] if side == "long" else c["stop"] - ref
+    if not (ref > 0 and risk_px > 0):
+        raise F.FuturesError("LONG: стоп ниже входа, цель выше входа" if side == "long"
+                             else "SHORT: цель ниже входа, стоп выше входа")
+    stop_pct = risk_px / ref * 100
+    cap = cfg["stop_max"][tf]
+    if stop_pct > cap:
+        err = F.FuturesError if cfg["entry"] == "limit" else F.FuturesRetry
+        raise err(f"стоп {stop_pct:.2f}% шире предела {cap:g}% для {tf.upper()}: цель 1:{cfg['rr']} была бы "
+                  f"{stop_pct * cfg['rr']:.1f}% — сделка не открывается".replace(".", ","))
+    out = {"entry": ref, "take": target(ref, c["stop"], side, cfg["rr"]), "stop_pct": stop_pct,
+           "size_mode": cfg["size_mode"], "size": cfg["size"], "risk_usd": None, "capped": False}
+    if cfg["size_mode"] in RISK_MODES:
+        risk = cfg["size"] if cfg["size_mode"] == "risk_usd" else sim.equity(quotes) * cfg["size"] / 100
+        notional = risk / (stop_pct / 100)
+        lim = sim.risk.lim.max_position_usd
+        if notional > lim:
+            notional, out["capped"] = lim, True
+        margin = math.floor(notional / cfg["leverage"] * 100) / 100     # вниз: объём не превысит лимит позиции
+        out.update(size_mode="usd", size=margin, risk_usd=margin * cfg["leverage"] * stop_pct / 100)
+    return out
 
 
 def _futures_rr(c: dict, quotes: dict, entry_mode: str, profile: str) -> float | None:
@@ -241,6 +341,18 @@ def run(j, quotes: dict, *, clock=time.time) -> dict:
         if c["symbol"] in active:
             counts["skipped"] += 1
             continue                                   # на монете уже есть активная позиция
+        try:
+            p = plan(c, quotes, cfg, sim)
+        except (RK.RiskBlocked, F.FuturesRetry) as exc:
+            counts["refused"] += 1
+            _log_retry(j, c, str(exc), now)
+            continue
+        except F.FuturesError as exc:
+            j.set_setting(claim, "rejected", "agent")
+            counts["refused"] += 1
+            _log(j, c, "refused", str(exc), now)
+            continue
+        c = {**c, "take": p["take"]}
         rr = _futures_rr(c, quotes, cfg["entry"], profile)
         if rr is not None and rr < MIN_NET_RR:
             # временная причина: рыночная цена входа меняется, поэтому сценарий не списывается
@@ -252,8 +364,8 @@ def run(j, quotes: dict, *, clock=time.time) -> dict:
             _log_retry(j, c, f"спред больше {MAX_SPREAD_TO_STOP:.0%} расстояния до стопа: сделка не открывается", now)
             continue
         try:
-            r = sim.open(symbol=c["symbol"], side=c["side"], leverage=cfg["leverage"], size_mode=cfg["size_mode"],
-                         size=cfg["size"], stop=c["stop"], take=c["take"], entry_mode=cfg["entry"],
+            r = sim.open(symbol=c["symbol"], side=c["side"], leverage=cfg["leverage"], size_mode=p["size_mode"],
+                         size=p["size"], stop=c["stop"], take=c["take"], entry_mode=cfg["entry"],
                          limit_price=c["entry"] if cfg["entry"] == "limit" else None, quotes=quotes,
                          timeout_min=min(sim.settings()["timeout_min"], LIMIT_CANDLES * TF_MS[c["tf"]] // 60_000),
                          now_ms=now, source=SOURCE, scenario=c["key"], strategy=c["strategy"], profile=profile)
@@ -274,8 +386,12 @@ def run(j, quotes: dict, *, clock=time.time) -> dict:
         counts["opened"] += 1
         active.add(c["symbol"])
         rr_txt = "—" if rr is None else f"{rr:.2f}".replace(".", ",")
+        risk_txt = ""
+        if p["risk_usd"] is not None:
+            risk_txt = f", риск ${p['risk_usd']:.2f} = 1R".replace(".", ",") + (
+                f" (меньше заданного: лимит позиции ${sim.risk.lim.max_position_usd:,.0f})" if p["capped"] else "")
         _log(j, c, "opened", f"позиция {r['position_id']}, статус {r['status']}, стратегия {c['strategy'] or '—'}, "
-                             f"R:R после комиссий {rr_txt}", now)
+                             f"цель 1:{cfg['rr']}, R:R после комиссий {rr_txt}{risk_txt}", now)
     return {"status": "error" if counts["errors"] else "ok", **counts}
 
 

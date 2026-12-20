@@ -222,10 +222,11 @@ async def api_futures_settings(request: web.Request) -> web.Response:
 
 
 async def api_futures_auto(request: web.Request) -> web.Response:
-    """Автоторговля агентов на виртуальных фьючерсах: переключатель, плечо, размер, тип входа, таймфреймы."""
+    """Автоторговля агентов на виртуальных фьючерсах: переключатель, плечо, размер, тип входа, таймфреймы, R:R и
+    предел ширины стопа."""
     uid = _owner(request, "corp.manage")
     b = await _body(request)
-    allowed = {"enabled", "leverage", "size_mode", "size", "entry", "tfs"}
+    allowed = {"enabled", "leverage", "size_mode", "size", "entry", "tfs", "rr", "stop_max"}
     if set(b) - allowed:
         raise ApiError(400, "неизвестные поля: " + ", ".join(sorted(set(b) - allowed)), "bad_request")
 
