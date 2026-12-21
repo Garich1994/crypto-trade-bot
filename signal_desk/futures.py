@@ -175,6 +175,11 @@ def _quote(quotes: dict, symbol: str):
     return bid, ask
 
 
+def _fallback(quotes: dict, symbol: str) -> bool:
+    """Котировка из резервного источника (kraken_public.Feed: Kraken не ответил, цена — Alpaca)."""
+    return bool(((quotes or {}).get(symbol) or {}).get("fallback"))
+
+
 def spread_bps(bid: float, ask: float) -> float:
     return (ask - bid) / ((ask + bid) / 2) * 1e4
 
@@ -425,23 +430,26 @@ class FuturesSim:
                   exit_reason=reason, gross_pnl_usd=round(gross, 6), net_pnl_usd=round(net, 6), closed_at_ms=now)
         return {"position_id": p["position_id"], "event": reason, "exit_price": px, "net_pnl_usd": round(net, 2)}
 
-    def _abnormal(self, p: dict, bid: float, ask: float, now: int) -> bool:
-        """Котировка ненормальна (спред шире MAX_SPREAD_BPS) и ещё не подтвердилась временем: исполнять по ней нельзя."""
+    def _abnormal(self, p: dict, bid: float, ask: float, now: int, fallback: bool = False) -> bool:
+        """Котировка ненормальна (спред шире MAX_SPREAD_BPS) или пришла из резервного источника (основной не ответил,
+        kraken_public) и ещё не подтвердилась временем: исполнять по ней нельзя. Цены площадок различаются —
+        кратковременное переключение источника не должно закрывать позицию по стопу."""
         since = p.get("wide_since_ms")
-        if spread_bps(bid, ask) <= MAX_SPREAD_BPS:
+        if spread_bps(bid, ask) <= MAX_SPREAD_BPS and not fallback:
             if since is not None:
                 self._set(p["position_id"], wide_since_ms=None)
             return False
         if since is None:
             self._set(p["position_id"], wide_since_ms=now)
-            log.warning("ненормальный спред %s: bid %.8g, ask %.8g — исполнение отложено до повторной проверки",
-                        p["symbol"], bid, ask)
+            what = "котировка резервного источника" if fallback else "ненормальный спред"
+            log.warning("%s %s: bid %.8g, ask %.8g — исполнение отложено до повторной проверки",
+                        what, p["symbol"], bid, ask)
             return True
         return now - int(since) < WIDE_CONFIRM_MS
 
     def _step_open(self, p: dict, quotes: dict, now: int):
         q = _quote(quotes, p["symbol"])
-        if q is None or self._abnormal(p, *q, now):
+        if q is None or self._abnormal(p, *q, now, fallback=_fallback(quotes, p["symbol"])):
             return None
         trig = _exit_trigger(p, *q)
         if trig is None:
@@ -455,7 +463,8 @@ class FuturesSim:
 
     def _step_pending(self, p: dict, quotes: dict, now: int):
         q = _quote(quotes, p["symbol"])
-        if q is not None and not self._abnormal(p, *q, now) and _fill_ok(p["side"], float(p["limit_price"]), *q):
+        if q is not None and not self._abnormal(p, *q, now, fallback=_fallback(quotes, p["symbol"])) \
+                and _fill_ok(p["side"], float(p["limit_price"]), *q):
             fp = fee_profiles()[p["profile"]]
             upd = {"status": OPEN, "entry_price": float(p["limit_price"]),
                    "entry_fee_usd": round(float(p["notional_usd"]) * fp.maker, 6), "filled_at_ms": now}

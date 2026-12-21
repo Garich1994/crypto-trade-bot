@@ -202,16 +202,24 @@ register(SourcePolicy(
     notes=("для сбора/исследования/показа нужно письменное согласие Coinbase",),
 ))
 register(SourcePolicy(
-    source="kraken", status="unconfirmed", permissions=frozenset({"diagnostic"}),
+    source="kraken", status="approved", private_only=True,
+    permissions=frozenset({"collect", "diagnostic", "private_research", "private_reference"}),
     markets=frozenset({"spot"}), hosts=("https://api.kraken.com",),
     basis=("Документация Kraken (legacy, общий раздел): для некоммерческого личного использования данные "
            "публичных эндпоинтов доступны, для иного использования требуется предварительное разрешение "
-           "(marketdata@kraken.com). В текущей документации уведомления нет — допустимость не подтверждена. "
-           "OHLC отдаёт не более 720 последних интервалов — для истории Kraken непригоден."),
+           "(marketdata@kraken.com); Global Terms ограничивают скрипты и автоматизацию. Разрешение Kraken НЕ "
+           "получено. Решение владельца 2026-12-21 (чат, после предупреждения об этом): Kraken — основной источник "
+           "свечей и котировок ЛИЧНОГО демо владельца (виртуальные фьючерсы и их анализ), только в owner_scope; "
+           "без показа другим пользователям, без хранения сырых данных, без коммерческого использования. "
+           "Риск по условиям Kraken принят владельцем. OHLC отдаёт не более 720 последних интервалов."),
     terms=("https://docs-legacy.kraken.com/api/docs/guides/global-intro/",
            "https://www.kraken.com/legal"),
-    reviewed=_REVIEWED, decided_by="Phase 04.1",
-    notes=("запрос разрешения у marketdata@kraken.com — решение владельца",),
+    reviewed="2026-12-21",
+    decided_by="Владелец (чат 2026-12-21: «Kraken, моё решение»); до этого — Phase 04.1, только диагностика; "
+               "владелец может сузить через MDE_POLICY_DENY=kraken",
+    notes=("письменное разрешение marketdata@kraken.com не получено — решение владельца, CryptoPilot поставщикам не пишет",
+           "сервер в Германии: 2026-12-21 api.kraken.com отвечал 200; ответ 451/403 geo — окончательный, обхода нет",
+           "используется только фьючерсным контуром (signal_desk.kraken_public); R4 и paper-счёт Alpaca — на Alpaca"),
 ))
 
 #: RPC-доступ к публичным блокчейнам (Market Data Acquisition, 2026-12-08). PublicNode Terms (без даты на странице,

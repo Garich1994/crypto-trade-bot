@@ -32,12 +32,16 @@ async def _image(request: web.Request) -> bytes:
     return bytes(data)
 
 
-def _rows(uid: int, symbol: str, tf: str) -> list:
-    from brokers.alpaca.crypto import CryptoData
+def _rows(uid: int, symbol: str, tf: str) -> tuple[list, str | None]:
+    """(свечи, источник): Kraken (не больше 720 последних свечей), а если он не ответил — резерв Alpaca."""
     from market_data import source_policy
+    from signal_desk import kraken_public as KP
     now = int(time.time() * 1000)
+    feed = KP.Feed()
     with source_policy.owner_scope(uid):
-        return CryptoData().bars([symbol], tf, now - LOOK_BACK[tf] * E.TF_MS[tf], now).get(symbol, [])
+        got, src = feed.bars_any([symbol], tf, now - LOOK_BACK[tf] * E.TF_MS[tf], now)
+    s = src.get(symbol)
+    return got.get(symbol, []), (KP.label(s, feed.primary) if s else None)
 
 
 async def api_shot(request: web.Request) -> web.Response:
@@ -51,11 +55,11 @@ async def api_shot(request: web.Request) -> web.Response:
         raise ApiError(429, "Предыдущая картинка ещё разбирается.", "busy")
     async with _BUSY:
         data = await _image(request)
-        rows, about = None, "Монета и таймфрейм не указаны: уровни названы метками на картинке, без цен."
+        rows, about, src = None, "Монета и таймфрейм не указаны: уровни названы метками на картинке, без цен.", None
         if symbol:
             name = f"{symbol.split('/')[0]} {tf.upper()}"
             try:
-                rows = await asyncio.to_thread(_rows, uid, symbol, tf)
+                rows, src = await asyncio.to_thread(_rows, uid, symbol, tf)
             except Exception as exc:                     # noqa: BLE001 — без свечей площадки разбор остаётся, но без цен
                 log.warning("свечи для скриншота %s %s не получены (%s): %s", symbol, tf, type(exc).__name__, str(exc)[:200])
         try:
@@ -63,6 +67,7 @@ async def api_shot(request: web.Request) -> web.Response:
         except shot_read.ShotError as exc:
             raise ApiError(422, str(exc), "not_read") from None
     if symbol:
+        name += f" ({src})" if src else ""
         about = (f"Участок найден среди свечей {name}: цены точные." if r["matched"] else
                  f"Свечи {name} сейчас недоступны: цены не подставлены." if not rows else
                  f"Такого участка нет среди последних {len(rows)} свечей {name}: цены не подставлены. Проверьте монету и таймфрейм.")

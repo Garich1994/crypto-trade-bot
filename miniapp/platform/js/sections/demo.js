@@ -350,6 +350,7 @@ function fxHero(d) {
       el("div", { class: "num" }, fxPnl(total), el("span", { class: "muted" }, " за всё время · закрытые "), fxPnl(a.realized_net_usd), el("span", { class: "muted" }, " · открытые "), fxPnl(a.unrealized_net_usd))),
     el("div", { class: "agents-on" }, el("span", {}, el("span", { class: "dot " + (auto.enabled ? "ok" : "vac") }),
       auto.enabled ? " Агенты торгуют " + (auto.tfs || []).map((t) => t.toUpperCase()).join(", ") : " Агенты остановлены"), btn),
+    d.quotes_source ? el("small", { class: "muted src" }, "Котировки: " + d.quotes_source + " · заявки брокеру не отправляются") : null,
     (a.unmarked || []).length || d.quotes_ok === false ? el("div", { class: "alert" }, "Нет котировок: оценка открытых сделок не обновляется, новые не открываются.") : null);
 }
 

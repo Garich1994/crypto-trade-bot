@@ -20,6 +20,7 @@ from aiohttp import web
 from miniapp.security import ApiError, audit, client_ip, json_resp
 from signal_desk import futures as F
 from signal_desk import futures_auto as FA_AUTO
+from signal_desk import kraken_public as KP
 from signal_desk import risk as RK
 from signal_desk import trade_story
 from signal_desk.api import NO_STORE, _owner
@@ -47,24 +48,27 @@ def no_quotes_should_log(state: dict, now: float) -> bool:
 
 
 def _quotes_sync(symbols, owner: int | None = None) -> dict:
-    """Котировки Alpaca (только чтение). Источник «только для владельца»: запрос идёт внутри owner_scope.
-    Ошибка или отказ политики — пустой словарь: оценки нет, новых позиций нет. Причина пишется в лог."""
-    from brokers.alpaca.crypto import CryptoData
+    """Котировки фьючерсного контура (только чтение): Kraken, резерв — Alpaca (kraken_public.Feed). Источники «только
+    для владельца»: запрос идёт внутри owner_scope. Каждая котировка помечена источником (`src`, у резерва
+    `fallback`). Ошибка или отказ политики — пустой словарь: оценки нет, новых позиций нет. Причина пишется в лог."""
     from market_data import source_policy
+    from signal_desk import kraken_public as KP
     uid = owner if owner is not None else _system_owner()
     if uid is None:
         log.warning("котировки фьючерсов не запрошены: OWNER_TELEGRAM_IDS не задан — оценка счёта и стопы не работают")
         return {}
     try:
         with source_policy.owner_scope(uid):
-            books = CryptoData().orderbooks(list(symbols))
+            books = KP.Feed().orderbooks(list(symbols))
     except Exception as exc:                             # noqa: BLE001 — без котировок счёт честно не оценивается
         log.warning("котировки фьючерсов не получены (%s): %s", type(exc).__name__, str(exc)[:200])
         return {}
     out = {}
     for sym, b in (books or {}).items():
         if b and b.get("bid") is not None and b.get("ask") is not None:
-            out[sym] = {"bid": float(b["bid"]), "ask": float(b["ask"])}
+            out[sym] = {"bid": float(b["bid"]), "ask": float(b["ask"]), "src": b.get("src") or "alpaca"}
+            if b.get("fallback"):
+                out[sym]["fallback"] = True
     if not out:
         log.warning("котировки фьючерсов пусты: запрошено %d, получено 0", len(list(symbols)))
     return out
@@ -95,7 +99,8 @@ async def api_futures(request: web.Request) -> web.Response:
 
     data = await asyncio.to_thread(_with_sim, work)
     v = data["view"]
-    return json_resp({"ok": True, "quotes_ok": bool(quotes), **v, "stats": data["stats"],
+    return json_resp({"ok": True, "quotes_ok": bool(quotes), "quotes_source": KP.describe(quotes), **v,
+                      "stats": data["stats"],
                       "settings": data["settings"], "events": data["events"], "risk": data["risk"],
                       "auto": data["auto"], "auto_log": data["auto_log"],
                       "profiles": _profiles(), "leverages": list(F.LEVERAGES), "symbols": list(F.SYMBOLS),
@@ -109,20 +114,24 @@ _TRADE_ROWS: dict[str, tuple[int, list]] = {}
 TRADE_CACHE_MS, TRADE_CACHE_MAX = 60_000, 60
 
 
-def _trade_rows(uid: int, p: dict, now: int) -> tuple[str, list]:
-    from brokers.alpaca.crypto import CryptoData
+def _trade_rows(uid: int, p: dict, now: int) -> tuple[str, list, str | None]:
+    """(ТФ, свечи, источник свечей) — Kraken, а если он не ответил — резерв Alpaca."""
     from market_data import source_policy
+    from signal_desk import kraken_public as KP
     tf, start, end = trade_story.window(p, now)
     hit = _TRADE_ROWS.get(p["position_id"])
     if hit and (end < now or now - hit[0] < TRADE_CACHE_MS):
-        return tf, hit[1]
+        return tf, hit[1], hit[2]
+    feed = KP.Feed()
     with source_policy.owner_scope(uid):
-        rows = CryptoData().bars([p["symbol"]], tf, start, end).get(p["symbol"], [])
+        got, src = feed.bars_any([p["symbol"]], tf, start, end)
+    rows, s = got.get(p["symbol"], []), src.get(p["symbol"])
+    label = KP.label(s, feed.primary) if s else None
     if rows:
         if len(_TRADE_ROWS) >= TRADE_CACHE_MAX:
             _TRADE_ROWS.pop(next(iter(_TRADE_ROWS)))
-        _TRADE_ROWS[p["position_id"]] = (now, rows)
-    return tf, rows
+        _TRADE_ROWS[p["position_id"]] = (now, rows, label)
+    return tf, rows, label
 
 
 async def api_futures_trade(request: web.Request) -> web.Response:
@@ -132,13 +141,14 @@ async def api_futures_trade(request: web.Request) -> web.Response:
     if p is None:
         raise ApiError(404, "сделка не найдена", "not_found")
     try:
-        tf, rows = await asyncio.to_thread(_trade_rows, uid, p, int(time.time() * 1000))
+        tf, rows, src = await asyncio.to_thread(_trade_rows, uid, p, int(time.time() * 1000))
     except Exception as exc:                             # noqa: BLE001 — площадка недоступна: сделку показываем без свечей
         log.warning("свечи сделки %s не получены (%s): %s", p["symbol"], type(exc).__name__, str(exc)[:200])
-        tf, rows = F.scenario_tf(p["scenario"]) or trade_story.DEFAULT_TF, []
+        tf, rows, src = F.scenario_tf(p["scenario"]) or trade_story.DEFAULT_TF, [], None
     story = await asyncio.to_thread(trade_story.build, p, rows, tf)
     card = await asyncio.to_thread(_with_sim, lambda _sim, j: FA_AUTO.card_for(j, pid))
-    return json_resp({"ok": True, "position": F.public(p), "story": story, "card": card}, headers=NO_STORE)
+    return json_resp({"ok": True, "position": F.public(p), "story": story, "card": card, "candles_source": src},
+                     headers=NO_STORE)
 
 
 async def _body(request: web.Request) -> dict:
@@ -256,8 +266,11 @@ async def api_futures_live(request: web.Request) -> web.Response:
     active = p["status"] in (F.OPEN, F.PENDING)
     quotes = await asyncio.to_thread(_quotes_sync, [p["symbol"]], uid) if active else {}
     live = await asyncio.to_thread(_with_sim, lambda sim, _j: sim.live(p, quotes))
+    src = None
+    if quotes.get(p["symbol"]):
+        src = KP.label(quotes[p["symbol"]].get("src") or "alpaca")
     return json_resp({"ok": True, "position": F.public(p), "live": live, "quotes_ok": bool(quotes) or not active,
-                      "at_ms": int(time.time() * 1000)}, headers=NO_STORE)
+                      "quotes_source": src, "at_ms": int(time.time() * 1000)}, headers=NO_STORE)
 
 
 def journal_rows(sim: F.FuturesSim, quotes: dict) -> list[dict]:
@@ -284,6 +297,7 @@ async def api_futures_journal(request: web.Request) -> web.Response:
     quotes = await asyncio.to_thread(_quotes_sync, syms, uid) if syms else {}
     rows = await asyncio.to_thread(_with_sim, lambda sim, _j: journal_rows(sim, quotes))
     return json_resp({"ok": True, "trades": rows, "quotes_ok": bool(quotes) or not syms,
+                      "quotes_source": KP.describe(quotes) if quotes else None,
                       "note": "Виртуальные фьючерсы (демо): заявки брокеру не отправляются. Результат — после комиссий."},
                      headers=NO_STORE)
 

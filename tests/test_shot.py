@@ -268,7 +268,7 @@ class Http(unittest.IsolatedAsyncioTestCase):
         self.raw = data(picture(self.rows[300:370], DARK))
         for p in (mock.patch.object(shot_api, "_owner", lambda request, perm="corp.read": 1),
                   mock.patch.object(shot_api, "audit", lambda *a, **k: None),
-                  mock.patch.object(shot_api, "_rows", lambda uid, symbol, tf: self.rows)):
+                  mock.patch.object(shot_api, "_rows", lambda uid, symbol, tf: (self.rows, "Kraken"))):
             p.start()
             self.addCleanup(p.stop)
         app = web.Application(middlewares=[_errors], client_max_size=64 * 1024)      # предел сервера, как на production
@@ -288,6 +288,7 @@ class Http(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(body["image"].startswith("data:image/"))
         self.assertTrue(body["matched"])
         self.assertIn("цены точные", body["about"])
+        self.assertIn("(Kraken)", body["about"])                                  # источник свечей назван
 
     async def test_without_coin_and_with_unavailable_venue(self):
         body = await (await self.client.post(self.URL, data=self.raw)).json()

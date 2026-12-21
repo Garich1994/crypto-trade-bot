@@ -101,11 +101,27 @@ class PolicyDecisionTests(unittest.TestCase):
             self.assertFalse(sp.allowed("bybit", pu, "spot"), pu)
             self.assertFalse(sp.allowed("bybit", pu, "linear"), pu)
 
-    def test_coinbase_and_kraken_diagnostic_only(self):
-        for src in ("coinbase", "kraken"):
-            self.assertTrue(sp.allowed(src, "diagnostic", "spot"), src)
-            for pu in ("collect", "store", "research", "display", "reference"):
-                self.assertFalse(sp.allowed(src, pu, "spot"), (src, pu))
+    def test_coinbase_diagnostic_only(self):
+        self.assertTrue(sp.allowed("coinbase", "diagnostic", "spot"))
+        for pu in ("collect", "store", "research", "display", "reference"):
+            self.assertFalse(sp.allowed("coinbase", pu, "spot"), pu)
+
+    def test_kraken_owner_only_since_owner_decision(self):
+        """Решение владельца 2026-12-21: Kraken — личный режим (как Alpaca Crypto), без показа и коммерции."""
+        p = sp.get("kraken")
+        self.assertTrue(p.private_only)
+        for pu in sp.PURPOSES:
+            self.assertFalse(sp.allowed("kraken", pu, "spot"), pu)              # вне личного режима — ничего
+        with mock.patch("core.roles.owner_ids", return_value={777}), sp.owner_scope(777):
+            for pu in ("collect", "diagnostic", "private_research", "private_reference"):
+                self.assertTrue(sp.allowed("kraken", pu, "spot", "https://api.kraken.com"), pu)
+            for pu in ("store", "research", "display", "reference", "private_store"):
+                self.assertFalse(sp.allowed("kraken", pu, "spot"), pu)
+            self.assertFalse(sp.allowed("kraken", "collect", "linear"))
+            self.assertFalse(sp.allowed("kraken", "collect", "spot", "https://futures.kraken.com"))
+        with mock.patch.dict(os.environ, {"MDE_POLICY_DENY": "kraken"}), \
+                mock.patch("core.roles.owner_ids", return_value={777}), sp.owner_scope(777):
+            self.assertFalse(sp.allowed("kraken", "collect", "spot"))
 
     def test_env_can_only_tighten(self):
         with mock.patch.dict(os.environ, {"MDE_POLICY_DENY": "binance:research"}):

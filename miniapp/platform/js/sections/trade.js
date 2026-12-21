@@ -25,7 +25,7 @@ function liveHead(p) {
     el("div", { class: "kps" }, kp("Маржа", el("b", { class: "num" }, usd(p.margin_usd, 0))),
       kp("Позиция", el("b", { class: "num" }, `${usd(p.notional_usd, 0)} · ${p.leverage}x`)),
       kp("Риск до стопа", n.risk), kp("До цели", n.reward)));
-  const paint = (q, lv) => {
+  const paint = (q, lv, src) => {
     const open = q.status === "open", net = open ? lv.unrealized_net_usd : q.net_pnl_usd;
     n.risk.textContent = signed(lv.to_stop_usd); n.reward.textContent = signed(lv.to_take_usd);
     if (open || q.status === "closed") {
@@ -37,7 +37,7 @@ function liveHead(p) {
     }
     const price = open ? lv.mark : lv.price;
     n.price.textContent = q.status === "closed" ? `выход ${px(q.exit_price)}` : price == null ? "" : `цена ${px(price)}`;
-    n.state.textContent = open || q.status === "pending_limit" ? "· обновляется каждые 5 с" : "";
+    n.state.textContent = open || q.status === "pending_limit" ? `· ${src ? "цена " + src + " · " : ""}обновляется каждые 5 с` : "";
   };
   return { box, paint };
 }
@@ -116,7 +116,7 @@ export async function render(box, { force }) {
     el(i < 2 || t.endsWith(":") ? "b" : "div", { class: t.startsWith("•") ? "muted" : "" }, t))) : null;
   const chartBox = el("div", { class: "chartbox" });
   const live = liveHead(p);
-  live.paint(first ? first.position : p, first ? first.live : { to_stop_usd: null, to_take_usd: null });
+  live.paint(first ? first.position : p, first ? first.live : { to_stop_usd: null, to_take_usd: null }, first && first.quotes_source);
   const head = el("div", { class: "trade-head" }, el("a", { class: "back", href: "#/demo" }, "← Сделки"),
     el("div", {}, el("h1", {}, p.symbol.split("/")[0], " ", el("span", { class: long ? "up" : "down" }, long ? "LONG" : "SHORT")),
       el("small", { class: "muted" }, [p.tf ? p.tf.toUpperCase() : `свечи ${s.tf.toUpperCase()}`, p.strategy || !s.pattern ? strategyName(p) : s.pattern.title.toLowerCase(), p.leverage + "x", "маржа " + usd(p.margin_usd, 0)].join(" · "))),
@@ -128,7 +128,8 @@ export async function render(box, { force }) {
     s.warning ? el("div", { class: "alert" }, s.warning) : null,
     el("div", { class: "trade-grid" }, el("div", {}, chartBox,
       el("div", { class: "keys muted" }, s.pattern ? el("span", {}, "линия — паттерн") : null, el("span", { class: "k20" }, "EMA20"), el("span", { class: "k50" }, "EMA50"),
-        el("span", {}, "зелёная зона — до цели"), el("span", {}, "красная — до стопа"))),
+        el("span", {}, "зелёная зона — до цели"), el("span", {}, "красная — до стопа"),
+        d.candles_source ? el("span", {}, "свечи: " + d.candles_source) : null)),
     el("aside", {}, card, steps, el("div", { class: "muted" }, `Комиссии ${usd(fees)}` + (p.liq_price != null ? ` · ликвидация ${px(p.liq_price)}` : "")
       + (p.status === "closed" && p.margin_usd ? ` · ${num(net / p.margin_usd * 100, 1)}% к марже` : ""))))));
   const LC = await lib();
@@ -140,7 +141,7 @@ export async function render(box, { force }) {
       try {
         const r = await api("/api/owner/terminal/futures/live?id=" + id);
         if (r.position.status !== p.status) { window.dispatchEvent(new Event("cp:refresh")); return; }   // закрылась или исполнилась
-        live.paint(r.position, r.live); liveChart(r.live);
+        live.paint(r.position, r.live, r.quotes_source); liveChart(r.live);
       } catch { /* связь вернётся — следующий опрос через 5 с */ }
     }, LIVE_MS);
   }

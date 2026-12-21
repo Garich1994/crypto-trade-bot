@@ -193,6 +193,27 @@ async def api_chart(request: web.Request) -> web.Response:
                      headers=NO_STORE)
 
 
+def _futures_note(sym: str) -> str:
+    """«Рынок» показывает площадку Alpaca (paper-счёт); у монет фьючерсов — честная пометка, откуда их данные."""
+    from signal_desk import futures as _F
+    from signal_desk import kraken_public as KP
+    if sym not in _F.SYMBOLS:
+        return ""
+    return f" · сделки агентов на виртуальных фьючерсах по этой монете — по свечам и котировкам {KP.LABEL[KP.primary()]}"
+
+
+def futures_source_text(fast: dict) -> str:
+    """Откуда данные: решения фьючерсов — разбор фьючерсного контура (Kraken, резерв Alpaca), карточки — обход
+    площадки Alpaca (paper-счёт). Монеты, разобранные по резерву, перечислены."""
+    from signal_desk import kraken_public as KP
+    prim = KP.primary()
+    fb = sorted({s.split("/")[0] for s, tfs in (fast or {}).items()
+                 for st in tfs.values() if st.get("data_source") and st["data_source"] != prim})
+    where = KP.LABEL[prim] + (f"; {KP.label('alpaca', prim)}: {', '.join(fb)}" if fb else "")
+    return (f"Источник данных. Сделки агентов на виртуальных фьючерсах (статус под карточкой, 15M/4H/1D): свечи и "
+            f"котировки — {where}. Уровни и сценарии карточек — обход площадки Alpaca (paper-счёт Alpaca).")
+
+
 def _alpaca_data():
     from brokers.alpaca.crypto import CryptoData
     return CryptoData()
@@ -265,7 +286,7 @@ async def _alpaca_chart(request: web.Request, uid: int) -> web.Response:
                       "quote": snap.get("quote"), "spread_bps": sp, "errors": snap.get("errors"),
                       "tfs": chart_tfs("alpaca", sym), "live": True, "venue": "alpaca",
                       "source": AV.SOURCE_TEXT + (" · 4H — свечи Alpaca 4Hour" if tf == "4h" else "")
-                      + (INTRADAY_NOTE if tf in INTRADAY else "")},
+                      + (INTRADAY_NOTE if tf in INTRADAY else "") + _futures_note(sym)},
                      headers=NO_STORE)
 
 
@@ -512,6 +533,7 @@ async def api_agents(request: web.Request) -> web.Response:
             board = FA_AUTO.board(j2, FA_AUTO.coins_state(j2))
         except Exception:                                  # noqa: BLE001 — экран работает и без статуса фьючерсов
             log.exception("Агенты: статус автоторговли фьючерсами не получен")
+        fast = j2.fast_states()
     finally:
         j2.close()
     by_base = {AV.base(s): b for s, b in board.items()}
@@ -522,7 +544,7 @@ async def api_agents(request: web.Request) -> web.Response:
     live = sorted((live_status(st[s]) for s in syms if s in st and s in main),
                   key=lambda x: rank.get(x["base"], len(rank)))
     return json_resp({"ok": True, "cards": shown, "news": NEWS_TEXT, "venue": venue, "hidden_count": hidden,
-                      "live": live, "futures_auto": bool(cfg["enabled"]),
+                      "live": live, "futures_auto": bool(cfg["enabled"]), "futures_source": futures_source_text(fast),
                       "note": "Агенты — правила и расчёты (без языковой модели): анализ графика, сценарии стратегий, "
                               "риск и издержки. Решение о демосделке — по правилам docs/DEMO_FORWARD_PREREG.md."},
                      headers=NO_STORE)
