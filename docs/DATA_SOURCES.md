@@ -31,7 +31,7 @@
 | **Binance** | approved (ограниченно) | collect, store, research, diagnostic — **только spot** и **только** `data-api.binance.vision` / `data.binance.vision` | **display, reference**, рынок linear (USDT-M), хосты `api.binance.com`, `fapi.binance.com` | см. ниже |
 | **Bybit** | disabled | — (даже диагностика) | всё | США — запрещённая юрисдикция |
 | **Coinbase** | disabled | diagnostic | collect, store, research, display, reference | Market Data Terms of Use |
-| **Kraken** | unconfirmed | diagnostic | collect, store, research, display, reference | нужно предварительное разрешение |
+| **Kraken** | approved, только владелец (с 2026-12-21) | collect, diagnostic, private_research, private_reference — в owner_scope | store, research, display, reference, хранение сырых данных | решение владельца; разрешение Kraken не получено |
 | Binance.US и прочие | не описаны | — | всё | не проверялись |
 
 **Binance.**
@@ -70,6 +70,15 @@
 текущей документации этого уведомления нет, поэтому допустимость не подтверждена. Кроме того, OHLC отдаёт не
 более 720 последних интервалов, так что для истории Kraken непригоден. Адаптер полный, разрешена только
 диагностика.
+
+**Kraken — решение владельца 2026-12-21.** Владелец, предупреждённый об условиях выше (разрешения
+marketdata@kraken.com нет, Global Terms ограничивают автоматизацию), решил: Kraken — основной источник свечей и
+котировок ЛИЧНОГО демо владельца — виртуальных фьючерсов и их анализа (`signal_desk/kraken_public.py`), только в
+owner_scope, без показа другим, без хранения сырых данных, без коммерческого использования. Резерв — Alpaca
+Crypto. R4 и paper-счёт Alpaca по-прежнему на Alpaca. Сузить: `MDE_POLICY_DENY=kraken`; вернуть прежнюю схему:
+`MARKET_DATA_PRIMARY=alpaca`. Замер спредов 2026-12-21 (медиана 5 снимков, б.п., Alpaca → Kraken): BTC 1,9 → 0,0;
+ETH 3,0 → 0,1; SOL 6,4 → 1,7; XRP 36,2 → 0,1; LINK 20,9 → 3,0; LTC 59,8 → 4,7; AVAX 63,4 → 3,4; DOGE 30,9 → 0,7;
+UNI 17,6 → 4,0; BCH 64,0 → 3,3.
 
 ### Что это значит для продукта
 

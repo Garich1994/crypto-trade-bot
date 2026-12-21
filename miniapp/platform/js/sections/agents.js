@@ -81,6 +81,7 @@ export async function render(box, { force }) {
     el("section", { class: "decisions" }, el("h2", {}, "Решения агентов"), el("div", { class: "btnrow" }, scopeBar, statusBar), hint,
       cards.length ? el("div", { class: "trades" }, ...cards.map((c) => card(c, V)))
         : empty(hidden ? "По выбранным фильтрам решений нет" : "Первый обход монет ещё идёт — решения появятся через несколько минут"),
+      d.futures_source ? el("small", { class: "muted" }, d.futures_source) : null,
       el("small", { class: "muted" }, d.note + " " + d.news))));
   return null;
 }

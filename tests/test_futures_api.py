@@ -150,7 +150,7 @@ class QuoteOwnerScope(unittest.TestCase):
              mock.patch("core.roles.owner_ids", return_value={424242}):
             out = FA._quotes_sync(["BTC/USD"], 424242)
         self.assertEqual(seen, [True])
-        self.assertEqual(out, {"BTC/USD": {"bid": 1.0, "ask": 1.1}})
+        self.assertEqual(out, {"BTC/USD": {"bid": 1.0, "ask": 1.1, "src": "alpaca"}})
 
     def test_background_loop_uses_configured_owner(self):
         from brokers.alpaca import crypto as C

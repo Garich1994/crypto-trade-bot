@@ -36,6 +36,9 @@ os.environ["CRYPTOPILOT_NO_DOTENV"] = "1"
 _TMP_ROOT = Path(tempfile.mkdtemp(prefix="cp-tests-"))
 os.environ["CRYPTOPILOT_DB_PATH"] = str(_TMP_ROOT / "bootstrap.db")
 os.environ["BOT_TOKEN"] = TEST_BOT_TOKEN
+# Без сети: основной источник фьючерсного контура в тестах — Alpaca (подменяется подставными клиентами). Путь
+# «Kraken + резерв Alpaca» проверяется в test_kraken_public подставным HTTP-клиентом с явным primary_="kraken".
+os.environ["MARKET_DATA_PRIMARY"] = "alpaca"
 
 
 def fresh_env(with_limits: bool = True, **extra: str) -> Path:

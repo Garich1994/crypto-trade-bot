@@ -160,48 +160,78 @@ class BarStore:
 
 STORE = BarStore()
 FAST_TF = "15m"
-FAST_WAIT_MS = 5 * 60_000               # столько ждём опоздавшую свечу 15M, потом берём то, что есть
+#: монеты виртуальных фьючерсов разбираются отдельно от обхода площадки Alpaca: 15M, 4H и 1D по данным фьючерсного
+#: контура (Kraken, резерв — Alpaca, signal_desk.kraken_public). Разбор пишется в coin_fast и для автоторговли
+#: перекрывает разбор обхода (futures_auto.coins_state). Обход площадки Alpaca и paper-счёт Alpaca его не используют.
+FAST_TFS = ("15m", "4h", "1d")
+FAST_WAIT_MS = 5 * 60_000               # столько ждём опоздавшую свечу, потом берём то, что есть
+FSTORE = BarStore()                     # свечи основного источника фьючерсного контура (Kraken), отдельно от STORE
 
 
-def scan_fast(journal, data, store: BarStore, now_ms: int) -> dict:
-    """Разбор 15M основных монет после каждой закрытой свечи — для автоторговли виртуальными фьючерсами.
+def scan_fast(journal, data, store: BarStore, now_ms: int, *, tfs=FAST_TFS) -> dict:
+    """Разбор монет виртуальных фьючерсов после каждой закрытой свечи 15M, 4H и 1D — для автоторговли.
 
-    Издержки — по профилю виртуальных фьючерсов (сделки открываются там), а не по комиссии спота Alpaca."""
+    `data` — источник фьючерсного контура (kraken_public.Feed: Kraken, резерв Alpaca) или любой объект с bars и
+    orderbooks. Свечи основного источника копятся в `store`; если основной источник по монете не ответил, история
+    берётся из резерва целиком, разбирается отдельно (в хранилище не смешивается) и помечается источником —
+    автоторговля по такому разбору новых сделок не открывает. Издержки — по профилю виртуальных фьючерсов."""
     from signal_desk import futures as F
-    step, b = engine.TF_MS[FAST_TF], _boundary(now_ms, FAST_TF)
+    from signal_desk import kraken_public as KP
+    primary = getattr(data, "primary", None)
     have = journal.fast_states()
-    last = {s: ((have.get(s) or {}).get(FAST_TF) or {}).get("last_close_ms") or 0 for s in F.SYMBOLS}
-    done = store._synced.get(FAST_TF, -1)  # noqa: SLF001
-    if done >= b:
-        return {"status": "skipped"}
-    start = now_ms - HISTORY_BARS * step if done < 0 else done - 2 * step
-    for s, rows in data.bars(list(F.SYMBOLS), FAST_TF, start).items():
-        store.merge(s, FAST_TF, rows)
-    out = {"status": "ok", "coins": {}}
-    try:
-        books = data.orderbooks(F.SYMBOLS)
-    except Exception as e:                                        # noqa: BLE001 — без стакана: спред — предположение
-        log.warning("15M: стакан не получен (%s): %s", type(e).__name__, str(e)[:200])
-        books = {}
-    fee = F.fee_profiles()[F.FuturesSim(journal).settings()["profile"]].taker
-    complete = True
-    for s in F.SYMBOLS:
-        rows = store.rows(s, FAST_TF)
-        close = rows[-1][0] + step if rows else 0
-        complete &= close >= b + step
-        if not rows or close <= last[s]:
+    out: dict = {"status": "skipped", "coins": {}}
+    books = None
+    fee = None
+    for tf in tfs:
+        step, b = engine.TF_MS[tf], _boundary(now_ms, tf)
+        done = store._synced.get(tf, -1)  # noqa: SLF001
+        if done >= b:
             continue
-        sp = (books.get(s) or {}).get("spread_bps")
-        if sp is not None and sp > MAX_SPREAD_BPS:
-            sp = None                                             # сбой стакана: в издержки не берём
-        a = tfview.analyze(s, FAST_TF, rows, now_ms=now_ms, spread_bps=sp,
-                           spread_source="live" if sp is not None else "assumption", fee=fee,
-                           venue="Виртуальные фьючерсы (демо)", source=SOURCE_TEXT)
-        journal.put_fast(s, FAST_TF, close, tf_summary(a))
-        out["coins"][s] = a["status"]
-    if complete or now_ms - (b + step) >= FAST_WAIT_MS:
-        with store._lock:  # noqa: SLF001
-            store._synced[FAST_TF] = b  # noqa: SLF001
+        out["status"] = "ok"
+        if books is None:
+            try:
+                books = data.orderbooks(F.SYMBOLS)
+            except Exception as e:                                # noqa: BLE001 — без стакана: спред — предположение
+                log.warning("фьючерсы: котировки не получены (%s): %s", type(e).__name__, str(e)[:200])
+                books = {}
+            fee = F.fee_profiles()[F.FuturesSim(journal).settings()["profile"]].taker
+        got: dict = {}
+        for s in F.SYMBOLS:                                       # с последней своей свечи: дыра не возникает
+            rows = store.rows(s, tf)
+            start = rows[-1][0] - step if rows else now_ms - HISTORY_BARS * step
+            got.update(data.bars([s], tf, start))
+        for s, rows in got.items():
+            store.merge(s, tf, rows)
+        miss = [s for s in F.SYMBOLS if s not in got] if primary else []
+        fb = {}
+        if miss and hasattr(data, "fallback_bars"):
+            try:
+                fb = data.fallback_bars(miss, tf, now_ms - HISTORY_BARS * step)
+            except Exception as e:                                # noqa: BLE001 — резерв тоже недоступен
+                log.warning("фьючерсы: резерв свечей %s не получен (%s): %s", tf, type(e).__name__, str(e)[:200])
+        complete = not miss
+        for s in F.SYMBOLS:
+            src = "alpaca" if s in fb else (primary or "alpaca")
+            rows = fb.get(s) or ([] if s in miss else store.rows(s, tf))
+            close = rows[-1][0] + step if rows else 0
+            if s not in miss:
+                complete &= close >= b + step
+            last = ((have.get(s) or {}).get(tf) or {}).get("last_close_ms") or 0
+            if not rows or (close <= last and ((have.get(s) or {}).get(tf) or {}).get("data_source") == src):
+                continue
+            sp = (books.get(s) or {}).get("spread_bps")
+            if sp is not None and sp > MAX_SPREAD_BPS:
+                sp = None                                         # сбой стакана: в издержки не берём
+            text = (KP.SOURCE_TEXT[src] + ("" if not primary or src == primary else " · резерв: Kraken не ответил")
+                    if primary else SOURCE_TEXT)
+            a = tfview.analyze(s, tf, rows, now_ms=now_ms, spread_bps=sp,
+                               spread_source="live" if sp is not None else "assumption", fee=fee,
+                               venue="Виртуальные фьючерсы (демо)", source=text)
+            journal.put_fast(s, tf, close, {**tf_summary(a), "data_source": src, "source": text})
+            out["coins"].setdefault(s, {})[tf] = a["status"]
+        if complete or now_ms - (b + step) >= FAST_WAIT_MS:
+            with store._lock:  # noqa: SLF001
+                store._synced[tf] = b  # noqa: SLF001
     return out
 
 
@@ -309,7 +339,8 @@ class AlpacaTerminal(Terminal):
                 except Exception as e:                                # noqa: BLE001
                     out["coins"][s] = {"error": f"{type(e).__name__}: {e}"[:300]}
             try:
-                out["fast"] = scan_fast(self.journal, self.data, self.store, now)
+                from signal_desk import kraken_public as KP
+                out["fast"] = scan_fast(self.journal, KP.Feed(alpaca=self.data), FSTORE, now)
             except Exception as e:                                    # noqa: BLE001 — повтор в следующую минуту
                 log.warning("разбор 15M не выполнен (%s): %s", type(e).__name__, str(e)[:200])
                 out["fast"] = {"error": f"{type(e).__name__}: {e}"[:300]}

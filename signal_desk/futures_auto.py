@@ -1,8 +1,9 @@
 """Автоторговля агентов на виртуальных фьючерсах (демосчёт). Заявки брокеру не отправляются.
 
 Источник — сохранённые сценарии монет futures.SYMBOLS (до 10 ликвидных; какие торгуются — выбирается в настройках,
-по умолчанию BTC/ETH/SOL/XRP), LONG и SHORT: 15M (разбор после каждой закрытой свечи, alpaca_venue.scan_fast), 4H и 1D
-(те же, что на карточках «Агенты»). Таймфреймы включаются в настройках.
+по умолчанию BTC/ETH/SOL/XRP), LONG и SHORT: 15M, 4H и 1D — разбор после каждой закрытой свечи по данным
+фьючерсного контура (alpaca_venue.scan_fast: Kraken, резерв Alpaca — signal_desk.kraken_public). По данным резерва
+(котировка или разбор не из основного источника) новые сделки не открываются. Таймфреймы включаются в настройках.
 Ключ сценария — монета+ТФ+направление+время закрытия свечи (last_close_ms). Один сценарий исполняется не более
 одного раза за свечу, поэтому после стопа повторный вход по той же свече невозможен. Сценарий старше окна свежести
 (15M — 21 мин: разбор приходит через 1–3 мин после закрытия свечи; 4H — 4 ч, 1D — 24 ч) не исполняется. R:R после комиссий фьючерсного профиля ниже MIN_NET_RR не открывается.
@@ -233,7 +234,7 @@ def candidates(coins: dict, tfs=TFS, symbols=F.BASE_SYMBOLS) -> list[dict]:
             last = int(tf_state.get("last_close_ms") or 0)
             out.append({"symbol": sym, "tf": tf, "side": side, "entry": entry, "stop": stop, "take": take,
                         "strategy": sc.get("strategy"), "last_close_ms": last,
-                        "key": f"{sym}:{tf}:{side}:{last}"})
+                        "data_source": tf_state.get("data_source"), "key": f"{sym}:{tf}:{side}:{last}"})
     return out
 
 
@@ -321,6 +322,19 @@ def _futures_rr(c: dict, quotes: dict, entry_mode: str, profile: str) -> float |
     return m["target_pct"] / abs(m["stop_pct"])
 
 
+def _feed_reason(c: dict, quotes: dict) -> str | None:
+    """Основной источник данных фьючерсов (Kraken) по монете не ответил: анализ или котировка — из резерва Alpaca.
+    Цены площадок различаются, поэтому новых сделок по таким данным нет (временный отказ: Kraken вернётся)."""
+    from signal_desk import kraken_public as KP
+    prim = KP.primary()
+    if F._fallback(quotes, c["symbol"]):  # noqa: SLF001
+        return f"котировка {KP.LABEL[prim]} недоступна, цена резерва Alpaca: новые сделки не открываются"
+    src = c.get("data_source")
+    if src is not None and src != prim:
+        return f"свечи {KP.LABEL[prim]} недоступны, анализ по резерву Alpaca: новые сделки не открываются"
+    return None
+
+
 def _spread_too_wide(c: dict, quotes: dict) -> bool:
     """Спред съедает заметную часть риска. Нет котировки — решает симулятор (вернёт временный отказ)."""
     q = F._quote(quotes, c["symbol"])  # noqa: SLF001
@@ -385,6 +399,11 @@ def run(j, quotes: dict, *, clock=time.time) -> dict:
         if c["symbol"] in active:
             counts["skipped"] += 1
             continue                                   # на монете уже есть активная позиция
+        why = _feed_reason(c, quotes)
+        if why:
+            counts["refused"] += 1
+            _log_retry(j, c, why, now)
+            continue
         try:
             p = plan(c, quotes, cfg, sim)
         except (RK.RiskBlocked, F.FuturesRetry) as exc:

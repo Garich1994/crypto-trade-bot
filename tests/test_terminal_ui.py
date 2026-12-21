@@ -72,6 +72,19 @@ class PendingTab(unittest.TestCase):
                   '"Цена заявки"', '"Причина"', "r.reason"):
             self.assertIn(t, s)
 
+class DataSourceCaptions(unittest.TestCase):
+    """Фактический источник цены виден на «Сделках», странице сделки, «Анализе» и «Рынке»."""
+
+    def test_source_is_shown(self):
+        self.assertIn('"Котировки: " + d.quotes_source', src("demo.js"))
+        t = src("trade.js")
+        self.assertIn('"цена " + src', t)
+        self.assertIn("r.quotes_source", t)
+        self.assertIn('"свечи: " + d.candles_source', t)
+        self.assertIn("d.futures_source", src("agents.js"))
+        self.assertIn("d.source", src("market.js"))
+
+
 class AgentsScreen(unittest.TestCase):
     def test_levels_do_not_break(self):
         s, css = src("agents.js"), (ROOT / "platform.css").read_text(encoding="utf-8")
