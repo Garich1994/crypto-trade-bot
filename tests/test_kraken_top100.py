@@ -213,6 +213,15 @@ class Client(Base):
         self.assertEqual(list(got), ["BTC/USD"])
         self.assertEqual(self.http.names("Ticker"), ["XBTUSD,GONEUSD", None])
 
+    def test_quotes_of_fifteen_positions_are_one_request(self):
+        """Стопы, цели и лимитные заявки 15 позиций проверяются по одному запросу Ticker, а не по запросу на монету."""
+        syms = [*F.SYMBOLS, *(f"C{i:03d}/USD" for i in range(5))]
+        got = self.feed.orderbooks(syms)
+        self.assertEqual(len(got), 15)
+        self.assertEqual([len(p.split(",")) for p in self.http.names("Ticker")], [15])
+        self.feed.orderbooks(syms[:3])                                         # экран сразу после цикла — из кэша
+        self.assertEqual(len(self.http.calls), 1)
+
     def test_too_many_requests_waits_and_retries(self):
         self.http.limit = 2
         before = KP.KrakenPublic.stats["rate_limited"]
@@ -341,6 +350,7 @@ class Queue(Base):
         return [p["symbol"] for p in F.FuturesSim(self.journal)._all("ORDER BY rowid")]
 
     def test_three_slots_go_to_the_best(self):
+        A.set_settings(self.journal, max_open=3, by="t")
         self.put("BTC/USD", spread=20)
         self.put("C000/USD", spread=9)
         self.put("C001/USD", spread=2, vol=1e5)
@@ -348,6 +358,22 @@ class Queue(Base):
         self.put("C003/USD", spread=2, vol=1e5, stop=98.95)                     # тот же спред и оборот, R:R после комиссий лучше
         self.assertEqual(self.run_once()["opened"], 3)
         self.assertEqual(self.opened(), ["C002/USD", "C003/USD", "C001/USD"])
+
+    def test_15m_stop_up_to_2_2_percent_keeps_the_dollar_risk(self):
+        """Шире стоп — меньше объём: риск сделки остаётся $15."""
+        A.set_settings(self.journal, size_mode="risk_usd", size=15, leverage=10, entry="limit", by="t")
+        self.put("C001/USD", spread=2, stop=97.85)                             # 2,15%
+        self.put("C002/USD", spread=2, stop=97.75)                             # 2,25% — шире предела
+        self.put("C003/USD", spread=2, stop=99.0)
+        self.assertEqual(self.run_once()["opened"], 1 + 1)
+        got = {p["symbol"]: p for p in F.FuturesSim(self.journal)._all()}
+        self.assertEqual(set(got), {"C001/USD", "C003/USD"})
+        p = got["C001/USD"]
+        self.assertAlmostEqual(p["notional_usd"] * 0.0215, 15.0, delta=0.1)
+        self.assertLess(p["notional_usd"], 700)
+        self.assertEqual(got["C003/USD"]["notional_usd"], 1000.0)              # лимит позиции прежний
+        self.assertIn("шире предела 2,2% для 15M", A.recent_log(self.journal, 1)[0]["detail"] + A.recent_log(self.journal, 3)[-1]["detail"]
+                      + A.recent_log(self.journal, 3)[1]["detail"])
 
     def test_waits_until_the_pass_is_finished(self):
         self.put("BTC/USD")
@@ -379,11 +405,11 @@ class Queue(Base):
         self.put("C001/USD", spread=24, stop=98.95)
         self.assertEqual(self.run_once()["opened"], 1)
 
-    def test_risk_limits_are_the_same(self):
-        for i in range(6):
+    def test_ten_positions_by_default(self):
+        for i in range(12):
             self.put(f"C{i:03d}/USD")
         self.run_once()
-        self.assertEqual(len(self.opened()), 3)
+        self.assertEqual(len(self.opened()), 10)
         for p in F.FuturesSim(self.journal)._all():
             self.assertLessEqual(p["notional_usd"], 1000.0)
 

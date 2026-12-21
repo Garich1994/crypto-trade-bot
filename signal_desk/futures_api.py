@@ -104,7 +104,7 @@ async def api_futures(request: web.Request) -> web.Response:
     def work(sim: F.FuturesSim, j: Journal) -> dict:
         ticked = sim.tick(quotes)
         return {"has_active": bool(KU.active(j)), "view": sim.view(quotes), "stats": sim.stats(), "settings": sim.settings(),
-                "risk": RK.manager(j).status(), "events": ticked["events"],
+                "risk": RK.manager(j).status("futures"), "events": ticked["events"],
                 "auto": FA_AUTO.settings(j), "auto_log": FA_AUTO.recent_log(j)}
 
     data = await asyncio.to_thread(_with_sim, work)
@@ -252,7 +252,8 @@ async def api_futures_auto(request: web.Request) -> web.Response:
     предел ширины стопа, отправка карточек решений в Telegram."""
     uid = _owner(request, "corp.manage")
     b = await _body(request)
-    allowed = {"enabled", "leverage", "size_mode", "size", "entry", "tfs", "rr", "stop_max", "tg", "coins", "universe"}
+    allowed = {"enabled", "leverage", "size_mode", "size", "entry", "tfs", "rr", "stop_max", "tg", "coins", "universe",
+               "max_open"}
     if set(b) - allowed:
         raise ApiError(400, "неизвестные поля: " + ", ".join(sorted(set(b) - allowed)), "bad_request")
 

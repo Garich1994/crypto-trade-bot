@@ -67,7 +67,7 @@ CARD_COLS = ("fill_tg_ms", "end_tg_ms")   # когда ушли уведомле
 RR_CHOICES = (2, 3)
 SIZE_MODES = ("usd", "pct", "risk_usd", "risk_pct")
 RISK_MODES = ("risk_usd", "risk_pct")
-STOP_MAX_DEFAULT = {"15m": 1.2, "4h": 3.0, "1d": 5.0}   # предел ширины стопа, % цены входа
+STOP_MAX_DEFAULT = {"15m": 2.2, "4h": 3.0, "1d": 5.0}   # предел ширины стопа, % цены входа
 STOP_MAX_CEIL = 20.0
 MAX_RISK_PCT = RK.DAILY_LOSS_USD / F.START_CAPITAL_USD * 100   # риск сделки не больше дневного лимита убытка
 KEY_MIG = "fut_auto_key_v2"         # метка миграции на ключ по свече: до неё текущие сценарии помечаются обработанными
@@ -136,7 +136,9 @@ def settings(j) -> dict:
             "stop_max": stop_max, "max_risk_usd": RK.DAILY_LOSS_USD, "max_risk_pct": MAX_RISK_PCT,
             "tg": get(KEY_TG, "off") == "on", "leverages": list(F.LEVERAGES),
             "tfs": tfs, "all_tfs": list(TFS), "coins": coins, "symbols": list(F.SYMBOLS),
-            "universe": uni if uni in UNIVERSES else UNIVERSES[0], "universe_size": KU.size()}
+            "universe": uni if uni in UNIVERSES else UNIVERSES[0], "universe_size": KU.size(),
+            "max_open": RK.futures_max_open(j), "max_open_ceil": RK.FUTURES_MAX_OPEN_CEIL,
+            "max_position_usd": RK.MAX_POSITION_USD, "daily_loss_usd": RK.DAILY_LOSS_USD}
 
 
 def trade_symbols(j, cfg: dict) -> list[str]:
@@ -160,7 +162,7 @@ def _size_error(mode: str, size: float) -> str | None:
 def set_settings(j, *, enabled: bool | None = None, leverage=None, size_mode: str | None = None,
                  size=None, entry: str | None = None, tfs: list | None = None, rr=None,
                  stop_max: dict | None = None, tg: bool | None = None, coins: list | None = None,
-                 universe: str | None = None,
+                 universe: str | None = None, max_open=None,
                  by: str = "") -> dict:
     if enabled is not None and not isinstance(enabled, bool):
         raise F.FuturesError("переключатель автоторговли: true или false")
@@ -199,6 +201,11 @@ def set_settings(j, *, enabled: bool | None = None, leverage=None, size_mode: st
         raise F.FuturesError("монеты агентов: хотя бы одна из " + ", ".join(s.split("/")[0] for s in F.SYMBOLS))
     if universe is not None and universe not in UNIVERSES:
         raise F.FuturesError("монеты агентов: top (обход Kraken) или list (выбранные)")
+    if max_open is not None:
+        n = F._num(max_open, "макс. открытых позиций")  # noqa: SLF001
+        if isinstance(max_open, bool) or n != int(n) or not 1 <= n <= RK.FUTURES_MAX_OPEN_CEIL:
+            raise F.FuturesError(f"макс. открытых позиций: целое число от 1 до {RK.FUTURES_MAX_OPEN_CEIL}")
+        j.set_setting(RK.FUTURES_MAX_OPEN_KEY, str(int(n)), by)
     if universe is not None:
         j.set_setting(KEY_UNIVERSE, universe, by)
     if coins is not None:

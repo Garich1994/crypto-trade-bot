@@ -199,7 +199,8 @@ class RiskLimits(Env):
             self.sim.open(symbol="BTC/USD", side="long", leverage=10, size=200, stop=95.0, take=110.0,
                           quotes=quotes, now_ms=self.at(T0))
 
-    def test_max_three_open_and_one_per_coin(self):
+    def test_max_open_setting_blocks_the_next_position(self):
+        self.journal.set_setting(RK.FUTURES_MAX_OPEN_KEY, "3", "t")
         quotes = {c: q(99.9, 100.0) for c in ("BTC/USD", "ETH/USD", "SOL/USD", "XRP/USD")}
         for c in ("BTC/USD", "ETH/USD", "SOL/USD"):
             self.sim.open(symbol=c, side="long", leverage=10, size=100, stop=95.0, take=110.0,
@@ -217,6 +218,7 @@ class RiskLimits(Env):
                           quotes=quotes, now_ms=self.at(T0))
 
     def test_pending_limit_counts_toward_open_limit(self):
+        self.journal.set_setting(RK.FUTURES_MAX_OPEN_KEY, "3", "t")
         quotes = {c: q(99.9, 100.0) for c in ("BTC/USD", "ETH/USD", "SOL/USD", "XRP/USD")}
         for c in ("BTC/USD", "ETH/USD"):
             self.sim.open(symbol=c, side="long", leverage=10, size=100, stop=95.0, take=110.0,
