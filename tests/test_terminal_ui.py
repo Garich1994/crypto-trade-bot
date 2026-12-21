@@ -101,7 +101,7 @@ class AgentsScreen(unittest.TestCase):
 class SettingsScreen(unittest.TestCase):
     def test_agents_settings_and_corporation_links(self):
         s = src("settings.js")
-        for t in ("Таймфреймы", "all_tfs", "/api/owner/terminal/futures/auto", "Корпорация и отчёты", "Монеты (до 10 ликвидных)",
+        for t in ("Таймфреймы", "all_tfs", "/api/owner/terminal/futures/auto", "Корпорация и отчёты", "Kraken по обороту",
                   "coins: picked(coins)"):
             self.assertIn(t, s)
 

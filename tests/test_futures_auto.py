@@ -850,7 +850,7 @@ class CoinChoice(FixedRiskAndTarget):
 
     def test_not_chosen_coin_is_not_traded(self):
         q = self.link()
-        self.on()
+        self.on(universe="list")
         self.assertEqual(A.run(self.journal, q, clock=self.clock_fn)["opened"], 0)
         self.assertEqual(A.board(self.journal, self.journal.coins())["LINK/USD"]["text"],
                          "монета не выбрана в настройках агентов")

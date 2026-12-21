@@ -1,30 +1,38 @@
-// Площадка терминала: Gemini (виртуальный счёт, симулятор) или Alpaca Paper (заявки на paper-счёте Alpaca, деньги
-// демонстрационные). Выбор общий для экранов «Рынок», «Агенты», «Демосчёт» и запоминается в браузере.
+// Источник монет для «Рынка» и «Анализа»: Kraken (Топ-N, виртуальные фьючерсы агентов), Gemini (виртуальный счёт) или
+// Alpaca Paper (заявки на paper-счёте Alpaca, деньги демонстрационные). У демосчетов («Сделки») своего счёта Kraken нет:
+// там выбор только между Gemini и Alpaca (`spot`). Выбор запоминается в браузере.
 import { el } from "./core.js";
 
-const KEY = "cp.venue.v1";
-export const VENUES = { gemini: "Gemini", alpaca: "Alpaca" };
+const SPOT_KEY = "cp.venue.v1", KEY = "cp.venue.v2";
+export const SPOT = { gemini: "Gemini", alpaca: "Alpaca" };
+export const VENUES = { kraken: "Kraken", ...SPOT };
 
-export function venue() {
+export function venue(spot = false) {
   let v = null;
-  try { v = localStorage.getItem(KEY); } catch { v = null; }
-  return v && Object.hasOwn(VENUES, v) ? v : "gemini";
+  try { v = localStorage.getItem(spot ? SPOT_KEY : KEY); } catch { v = null; }
+  return v && Object.hasOwn(spot ? SPOT : VENUES, v) ? v : spot ? "gemini" : "kraken";
 }
 
-export function setVenue(v) {
+export function setVenue(v, spot = false) {
   if (!Object.hasOwn(VENUES, v)) return;
-  try { localStorage.setItem(KEY, v); } catch { /* приватный режим браузера */ }
+  try {
+    if (!spot) localStorage.setItem(KEY, v);
+    if (Object.hasOwn(SPOT, v)) localStorage.setItem(SPOT_KEY, v);
+  } catch { /* приватный режим браузера */ }
 }
 
 // Параметр запроса к API: для Gemini — без параметра (как раньше).
-export const vq = (v, sep = "?") => (v === "alpaca" ? `${sep}venue=alpaca` : "");
+export const vq = (v, sep = "?") => (v === "gemini" ? "" : `${sep}venue=${v}`);
 
-export function venueBar(cur, info) {
-  return el("div", { class: "seg venue" }, ...Object.entries(VENUES).map(([k, t]) => {
+export function venueBar(cur, info, spot = false) {
+  return el("div", { class: "seg venue" }, ...Object.entries(spot ? SPOT : VENUES).map(([k, t]) => {
     const i = (info || {})[k];
     const fee = i && i.taker_pct != null ? ` · комиссия ${String(i.taker_pct).replace(".", ",")}%` : "";
     const b = el("button", { "aria-pressed": String(k === cur), title: (i ? i.kind : t) + fee }, t);
-    b.onclick = () => { setVenue(k); window.dispatchEvent(new HashChangeEvent("hashchange")); };
+    b.onclick = () => { setVenue(k, spot); window.dispatchEvent(new HashChangeEvent("hashchange")); };
     return b;
   }));
 }
+
+// Поиск по монете: BTC, btc/usd, BTC-USD — по началу или части имени.
+export const coinQuery = (s) => s.trim().toUpperCase().replace(/[-/ ]?USDT?$/, "");

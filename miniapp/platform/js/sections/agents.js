@@ -2,12 +2,15 @@
 // сервера (без языковой модели); текст строится из последнего разбора монеты, ничего не придумывается.
 // Вверху — живой статус по BTC, ETH, SOL, XRP: экран не бывает пустым, даже когда активных решений нет.
 // Открытые сделки с результатом — на экране «Сделки».
-// По умолчанию — основные монеты и только активные решения; остальное — за фильтром.
+// По умолчанию — Kraken: активные решения по всем монетам обхода (Топ-N); остальное — за фильтром и поиском. Карточек
+// рисуется не больше PAGE, дальше — по кнопке: сто карточек сразу тормозили бы телефон.
 import { el, num, ago, load, empty } from "../core.js";
-import { venue, vq, venueBar } from "../venue.js";
+import { venue, vq, venueBar, coinQuery } from "../venue.js";
 import { shotBlock } from "../shot.js";
 
-let SCOPE = "main";                                  // main — BTC, ETH, SOL, XRP; all — все монеты площадки
+let SCOPE = null;                                    // main — основные; all — все монеты; null — по умолчанию площадки
+let Q = "";
+const PAGE = 20;
 let STATUS = "active";                               // active — LONG, фьючерсы и «не окупает комиссию»; all — все
 const SCOPES = { main: "Основные монеты", all: "Все монеты" };
 const STATUSES = { active: "Активные", all: "Все решения" };
@@ -34,7 +37,7 @@ function card(c, V) {
   const lv = (k, v, cls) => el("span", {}, el("small", { class: "muted" }, k + " "), el("span", { class: "num " + (cls || "") }, lvlFmt(v)));
   return el("article", { class: "decision" },
     el("div", {}, el("a", { class: "name", href: `#/market?s=${encodeURIComponent(c.symbol)}&v=${V}` }, c.base), " ",
-      el("b", { class: DIR_CLS[c.direction] || "muted" }, c.direction || "ждать"), el("small", { class: "muted" }, [c.tf ? c.tf.toUpperCase() : null, ago(c.updated_at_ms)].filter(Boolean).join(" · "))),
+      el("b", { class: DIR_CLS[c.direction] || "muted" }, c.direction === "—" || !c.direction ? "ждать" : c.direction), el("small", { class: "muted" }, [c.tf ? c.tf.toUpperCase() : null, ago(c.updated_at_ms)].filter(Boolean).join(" · "))),
     el("div", {}, c.entry == null && c.stop == null ? null : el("div", { class: "lvls" }, lv("вход", c.entry), lv("стоп", c.stop, "down"), lv("цель", c.take, "up")),
       el("div", {}, c.reason || "—"),
       f && f.state !== "none" ? el("div", { class: "fstat " + f.state }, f.text) : null,
@@ -64,23 +67,48 @@ function liveBlock(live, V) {
   return el("section", {},
     live && live.length ? el("div", { class: "live-grid" }, ...live.map((x) => liveTile(x, V)))
       : empty("Первый разбор монет ещё идёт — статус появится через несколько минут"),
-    el("small", { class: "muted" }, "Процент — расстояние от текущей цены до уровня 4H и до входа сценария 4H/1D. Разбор — по закрытым свечам: 4H и 1D каждый час, 15M каждые 15 минут."));
+    el("small", { class: "muted" }, "Процент — расстояние от текущей цены до уровня 4H и до входа сценария 4H/1D. Разбор — по закрытым свечам: "
+      + (V === "kraken" ? "15M, 4H и 1D — после закрытия каждой свечи." : "4H и 1D каждый час, 15M каждые 15 минут.")));
+}
+
+// Карточки порциями по PAGE. Поиск идёт по всем монетам площадки: полный список загружается при первом вводе.
+function cardList(cards, V, emptyText, note) {
+  const box = el("div", {}), search = el("input", { type: "search", placeholder: "Поиск монеты", value: Q, "aria-label": "Поиск монеты" });
+  let limit = PAGE, seq = 0;
+  const draw = (rows, text) => {
+    const more = rows.length > limit ? el("button", { class: "sm" }, `Показать ещё ${Math.min(PAGE, rows.length - limit)} из ${rows.length - limit}`) : null;
+    if (more) more.onclick = () => { limit += PAGE; draw(rows, text); };
+    box.replaceChildren(rows.length ? el("div", { class: "trades" }, ...rows.slice(0, limit).map((c) => card(c, V))) : empty(text), ...(more ? [more] : []));
+    note.hidden = Boolean(Q);
+  };
+  const run = async () => {
+    const my = ++seq, q = coinQuery(Q);
+    if (!q) return draw(cards, emptyText);
+    try {
+      const all = await load("/api/owner/terminal/agents?scope=all&status=all" + vq(V, "&"), 30000);
+      if (my === seq) draw((all.cards || []).filter((c) => c.base.includes(q)), `Монеты «${q}» в списке нет`);
+    } catch (e) { if (my === seq) box.replaceChildren(empty("Поиск не выполнен: " + e.message)); }
+    return null;
+  };
+  search.oninput = () => { Q = search.value; limit = PAGE; run(); };
+  run();
+  return { search, box };
 }
 
 export async function render(box, { force }) {
-  const V = venue();
-  const d = await load(`/api/owner/terminal/agents?scope=${SCOPE}&status=${STATUS}` + vq(V, "&"), 30000, force);
+  const V = venue(), K = V === "kraken", scope = SCOPE || (K ? "all" : "main");
+  const d = await load(`/api/owner/terminal/agents?scope=${scope}&status=${STATUS}` + vq(V, "&"), 30000, force);
   const cards = d.cards || [];
   const hidden = d.hidden_count;                     // сколько решений скрыто фильтрами (сервер)
   const scopeBar = el("div", { class: "seg" },
-    ...Object.entries(SCOPES).map(([k, t]) => choice(k, t, SCOPE, (v) => { SCOPE = v; rerender(); })));
+    ...Object.entries(d.scopes || SCOPES).map(([k, t]) => choice(k, t, scope, (v) => { SCOPE = v; rerender(); })));
   const statusBar = el("div", { class: "seg" },
     ...Object.entries(STATUSES).map(([k, t]) => choice(k, t, STATUS, (v) => { STATUS = v; rerender(); })));
-  const hint = hidden ? el("div", { class: "muted" }, `Скрыто фильтром: ${hidden}. Чтобы увидеть их, выберите «Все монеты» или «Все решения».`) : null;
+  const hint = hidden ? el("div", { class: "muted" }, `Скрыто фильтром: ${hidden}. Чтобы увидеть их, выберите ${K ? "" : "«Все монеты» или "}«Все решения»${K ? " или найдите монету" : ""}.`) : el("div");
+  const list = cardList(cards, V, hidden ? "По выбранным фильтрам решений нет" : "Первый обход монет ещё идёт — решения появятся через несколько минут", hint);
   box.replaceChildren(el("div", { class: "tm" }, shotBlock(), venueBar(V, null), liveBlock(d.live, V),
-    el("section", { class: "decisions" }, el("h2", {}, "Решения агентов"), el("div", { class: "btnrow" }, scopeBar, statusBar), hint,
-      cards.length ? el("div", { class: "trades" }, ...cards.map((c) => card(c, V)))
-        : empty(hidden ? "По выбранным фильтрам решений нет" : "Первый обход монет ещё идёт — решения появятся через несколько минут"),
+    el("section", { class: "decisions" }, el("h2", {}, "Решения агентов"), el("div", { class: "btnrow" }, scopeBar, statusBar), list.search, hint, list.box,
+      d.scan ? el("small", { class: "muted" }, d.scan) : null,
       d.futures_source ? el("small", { class: "muted" }, d.futures_source) : null,
       el("small", { class: "muted" }, d.note + " " + d.news))));
   return null;

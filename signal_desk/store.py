@@ -47,6 +47,7 @@ CREATE TABLE IF NOT EXISTS coin_state (
 CREATE TABLE IF NOT EXISTS coin_fast (
   symbol TEXT NOT NULL, tf TEXT NOT NULL, last_close_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL,
   body TEXT NOT NULL, PRIMARY KEY (symbol, tf));
+CREATE TABLE IF NOT EXISTS futures_cache (key TEXT PRIMARY KEY, at_ms INTEGER NOT NULL, body TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS demo_trades (
   setup_id TEXT PRIMARY KEY, position_id TEXT, symbol TEXT NOT NULL, tf TEXT NOT NULL, strategy TEXT NOT NULL,
   version TEXT NOT NULL, bar_close_ms INTEGER NOT NULL, deadline_ms INTEGER NOT NULL, stop REAL NOT NULL,
@@ -326,6 +327,27 @@ class Journal:
             out.setdefault(r["symbol"], {})[r["tf"]] = {**json.loads(r["body"]), "last_close_ms": r["last_close_ms"],
                                                         "updated_at_ms": r["updated_at_ms"]}
         return out
+
+    def drop_fast(self, before_ms: int) -> int:
+        """Убрать разборы монет, которые давно не обновлялись (выбыли из списка монет). Возвращает число строк."""
+        with self._lock:
+            con = self._db()
+            n = con.execute("DELETE FROM coin_fast WHERE updated_at_ms < ?", (int(before_ms),)).rowcount
+            con.commit()
+        return n
+
+    def put_cache(self, key: str, at_ms: int, body) -> None:
+        """Служебное состояние фьючерсного контура: список монет, ход обхода, снимок котировок (одна строка на ключ)."""
+        with self._lock:
+            con = self._db()
+            con.execute("INSERT INTO futures_cache VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET at_ms=excluded.at_ms, "
+                        "body=excluded.body", (key, int(at_ms), json.dumps(body, ensure_ascii=False)))
+            con.commit()
+
+    def get_cache(self, key: str) -> dict | None:
+        with self._lock:
+            r = self._db().execute("SELECT at_ms, body FROM futures_cache WHERE key=?", (key,)).fetchone()
+        return {"at_ms": r["at_ms"], "body": json.loads(r["body"])} if r else None
 
     def coin_bar(self, symbol: str) -> int | None:
         with self._lock:

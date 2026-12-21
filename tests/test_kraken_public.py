@@ -14,6 +14,7 @@ from unittest import mock
 
 from market_data import source_policy as SP
 from signal_desk import alpaca_venue as AV
+from signal_desk import fast_scan as FS
 from signal_desk import futures as F
 from signal_desk import futures_auto as A
 from signal_desk import kraken_public as KP
@@ -97,7 +98,7 @@ class Base(unittest.TestCase):
         self.t = {"s": float(NOW_S)}
         self.clock = lambda: self.t["s"]  # noqa: E731
         self.mono = {"v": 1000.0}
-        KP.KrakenPublic._ticker, KP.KrakenPublic._last_call = None, 0.0
+        KP.KrakenPublic._ticker, KP.KrakenPublic._last_call = {}, 0.0
         KP._WARNED.clear()
         self.http = FakeKraken(self.clock)
         self.kraken = KP.KrakenPublic(self.http, clock=self.clock, sleep=lambda s: None,
@@ -223,17 +224,19 @@ class FastScan(Base):
         self.tmp = tempfile.mkdtemp()
         self.journal = Journal(Path(self.tmp) / "j.db")
         self.addCleanup(self.journal.close)
-        self.store = AV.BarStore()
+        env = mock.patch.dict("os.environ", {"MARKET_DATA_PRIMARY": "kraken"})
+        env.start()
+        self.addCleanup(env.stop)
 
     def scan(self):
-        return AV.scan_fast(self.journal, self.feed, self.store, int(self.clock() * 1000))
+        return FS.scan(self.journal, self.feed, clock=self.clock)
 
     def test_all_coins_all_tfs_from_kraken(self):
         out = self.scan()
-        self.assertEqual(set(out["coins"]), set(F.SYMBOLS))
+        self.assertEqual([out["passes"][tf]["analyzed"] for tf in FS.FAST_TFS], [10, 10, 10])
         st = self.journal.fast_states()
         for s in F.SYMBOLS:
-            for tf in AV.FAST_TFS:
+            for tf in FS.FAST_TFS:
                 self.assertEqual(st[s][tf]["data_source"], "kraken", (s, tf))
         self.assertIn("Kraken", st["BTC/USD"]["4h"]["source"])
         self.assertFalse([c for c in self.alpaca.calls if c[0] == "bars"])
@@ -249,11 +252,12 @@ class FastScan(Base):
         self.assertEqual(st["AVAX/USD"]["15m"]["data_source"], "alpaca")
         self.assertIn("резерв", st["AVAX/USD"]["15m"]["source"])
         self.assertEqual(st["BTC/USD"]["15m"]["data_source"], "kraken")
-        self.assertEqual(self.store.rows("AVAX/USD", "15m"), [])             # резерв в хранилище Kraken не попал
-        self.assertNotIn("15m", self.store._synced)  # noqa: SLF001 — свеча Kraken по AVAX ещё ожидается
+        self.assertEqual(FS.pass_state(self.journal, "15m")["status"], "late")   # свеча Kraken по AVAX ещё ожидается
+        n = len(self.http.calls)
         self.http.ohlc_fail = set()
         self.t["s"] += 60
         self.scan()                                                           # Kraken вернулся: разбор заново
+        self.assertEqual([c[1]["pair"] for c in self.http.calls[n:] if c[0] == "OHLC"], ["AVAXUSD"])   # только опоздавшая
         self.assertEqual(self.journal.fast_states()["AVAX/USD"]["15m"]["data_source"], "kraken")
 
 

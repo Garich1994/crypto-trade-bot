@@ -21,6 +21,7 @@ from miniapp.security import ApiError, audit, client_ip, json_resp
 from signal_desk import futures as F
 from signal_desk import futures_auto as FA_AUTO
 from signal_desk import kraken_public as KP
+from signal_desk import kraken_universe as KU
 from signal_desk import risk as RK
 from signal_desk import trade_story
 from signal_desk.api import NO_STORE, _owner
@@ -69,9 +70,18 @@ def _quotes_sync(symbols, owner: int | None = None) -> dict:
             out[sym] = {"bid": float(b["bid"]), "ask": float(b["ask"]), "src": b.get("src") or "alpaca"}
             if b.get("fallback"):
                 out[sym]["fallback"] = True
+            if b.get("vol_usd") is not None:
+                out[sym]["vol_usd"] = b["vol_usd"]                # оборот за 24 ч — для очереди сценариев
     if not out:
         log.warning("котировки фьючерсов пусты: запрошено %d, получено 0", len(list(symbols)))
     return out
+
+
+def _active_quotes(uid: int, *extra: str) -> dict:
+    """Котировки монет с открытыми позициями и заявками (и `extra`) — остальные монеты обхода не запрашиваются."""
+    syms = _with_sim(lambda _sim, j: KU.active(j))
+    syms += [s for s in extra if s and s not in syms]
+    return _quotes_sync(syms, uid) if syms else {}
 
 
 def _with_sim(fn):
@@ -89,17 +99,18 @@ def _profiles() -> list[dict]:
 
 async def api_futures(request: web.Request) -> web.Response:
     uid = _owner(request)
-    quotes = await asyncio.to_thread(_quotes_sync, F.SYMBOLS, uid)
+    quotes = await asyncio.to_thread(_active_quotes, uid)
 
     def work(sim: F.FuturesSim, j: Journal) -> dict:
         ticked = sim.tick(quotes)
-        return {"view": sim.view(quotes), "stats": sim.stats(), "settings": sim.settings(),
+        return {"has_active": bool(KU.active(j)), "view": sim.view(quotes), "stats": sim.stats(), "settings": sim.settings(),
                 "risk": RK.manager(j).status(), "events": ticked["events"],
                 "auto": FA_AUTO.settings(j), "auto_log": FA_AUTO.recent_log(j)}
 
     data = await asyncio.to_thread(_with_sim, work)
     v = data["view"]
-    return json_resp({"ok": True, "quotes_ok": bool(quotes), "quotes_source": KP.describe(quotes), **v,
+    return json_resp({"ok": True, "quotes_ok": bool(quotes) or not data["has_active"],
+                      "quotes_source": KP.describe(quotes) if quotes or data["has_active"] else KP.label(KP.primary()), **v,
                       "stats": data["stats"],
                       "settings": data["settings"], "events": data["events"], "risk": data["risk"],
                       "auto": data["auto"], "auto_log": data["auto_log"],
@@ -168,7 +179,9 @@ def _fail(exc: Exception):
 async def api_futures_open(request: web.Request) -> web.Response:
     uid = _owner(request, "corp.manage")
     b = await _body(request)
-    quotes = await asyncio.to_thread(_quotes_sync, F.SYMBOLS, uid)
+    sym = b.get("symbol")
+    known = await asyncio.to_thread(_with_sim, lambda _sim, j: KU.symbols(j))
+    quotes = await asyncio.to_thread(_active_quotes, uid, *([sym] if sym in known else []))
 
     def work(sim: F.FuturesSim, _j) -> dict:
         return sim.open(symbol=b.get("symbol"), side=b.get("side"), leverage=b.get("leverage"),
@@ -194,7 +207,7 @@ async def _position_action(request: web.Request, action: str) -> web.Response:
     pid = str(b.get("position_id") or "")
     if not pid.startswith("fut_"):
         raise ApiError(400, "нужен идентификатор позиции", "bad_request")
-    quotes = await asyncio.to_thread(_quotes_sync, F.SYMBOLS, uid)
+    quotes = await asyncio.to_thread(_active_quotes, uid)
 
     def work(sim: F.FuturesSim, _j) -> dict:
         if action == "close":
@@ -239,7 +252,7 @@ async def api_futures_auto(request: web.Request) -> web.Response:
     предел ширины стопа, отправка карточек решений в Telegram."""
     uid = _owner(request, "corp.manage")
     b = await _body(request)
-    allowed = {"enabled", "leverage", "size_mode", "size", "entry", "tfs", "rr", "stop_max", "tg", "coins"}
+    allowed = {"enabled", "leverage", "size_mode", "size", "entry", "tfs", "rr", "stop_max", "tg", "coins", "universe"}
     if set(b) - allowed:
         raise ApiError(400, "неизвестные поля: " + ", ".join(sorted(set(b) - allowed)), "bad_request")
 

@@ -457,7 +457,7 @@ export async function render(box) {
 
 /** Прежние демосчета выбранной площадки: Gemini (виртуальный), Alpaca Paper и правило R4. */
 async function otherAccounts() {
-  const V = venue();
+  const V = venue(true);
   const d = await load("/api/owner/terminal/demo" + vq(V), 30000);
   const a = d.account, t = d.totals;
   const info = (d.venues || {})[V] || {};
@@ -498,7 +498,7 @@ async function otherAccounts() {
     el("div", {}, (info.configured ? "Исполнение: " : "Исполнение не настроено: ") + (info.text || "")),
     el("div", { class: "muted" }, info.fee_source || ""), el("div", { class: "muted" }, info.fee_note || ""),
     a.broker_error ? el("div", { class: "muted" }, a.broker_error) : null) : null;
-  return el("div", { class: "tm" }, venueBar(V, d.venues), kpis, autoSwitch(d.auto_exec), venueNote,
+  return el("div", { class: "tm" }, venueBar(V, d.venues, true), kpis, autoSwitch(d.auto_exec), venueNote,
     trendCard(d.trend, V),
     el("section", { class: "card" }, el("h3", {}, "Открытые позиции"), open),
     el("section", { class: "card" }, el("h3", {}, "Закрытые сделки"), closed),

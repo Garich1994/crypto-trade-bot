@@ -37,7 +37,7 @@ CONTOUR = "futures"
 ACCOUNT = "futures"
 VENUE = "virtual_futures"
 LEVERAGES = (1, 2, 3, 5, 10, 15, 20)      # только виртуальный симулятор
-#: ликвидные монеты Alpaca Crypto; агенты торгуют выбранными в настройках (по умолчанию — первые четыре)
+#: основные монеты: есть и на Kraken, и на Alpaca (резерв). Остальные монеты обхода — signal_desk.kraken_universe
 SYMBOLS = ("BTC/USD", "ETH/USD", "SOL/USD", "XRP/USD", "LINK/USD", "LTC/USD", "AVAX/USD", "DOGE/USD", "UNI/USD", "BCH/USD")
 BASE_SYMBOLS = SYMBOLS[:4]
 MMR = 0.005                       # поддерживающая маржа (модель симулятора), доля от позиции
@@ -332,7 +332,9 @@ class FuturesSim:
              strategy: str | None = None) -> dict:
         now = self._now() if now_ms is None else now_ms
         if symbol not in SYMBOLS:
-            raise FuturesError("монеты демофьючерсов: " + ", ".join(SYMBOLS))
+            from signal_desk import kraken_universe as KU
+            if symbol not in KU.listed(self.journal):
+                raise FuturesError("монеты демофьючерсов: " + ", ".join(SYMBOLS) + " и монеты обхода Kraken")
         if side not in ("long", "short"):
             raise FuturesError("направление: long или short")
         lev = int(_num(leverage, "плечо"))

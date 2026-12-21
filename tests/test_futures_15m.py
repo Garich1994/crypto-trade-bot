@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from signal_desk import alpaca_venue as AV
+from signal_desk import fast_scan as FS
 from signal_desk import futures as F
 from signal_desk import futures_auto as A
 from signal_desk import risk as RK
@@ -195,14 +195,15 @@ class Scan15m(Env):
     def setUp(self):
         super().setUp()
         self.clock["t"] = T0 // 900 * 900 + 70                            # 70 с после закрытия свечи
-        self.data, self.store = FakeData(self.now), AV.BarStore()
+        self.data = FakeData(self.now)
 
     def scan(self):
-        return AV.scan_fast(self.journal, self.data, self.store, int(self.now() * 1000))
+        return FS.scan(self.journal, self.data, clock=self.now, tfs=("15m",))
 
     def test_every_main_coin_gets_a_state_once_per_candle(self):
-        self.assertEqual(sorted(self.scan()["coins"]), sorted(F.SYMBOLS))
+        self.scan()
         st = self.journal.fast_states()
+        self.assertEqual(sorted(st), sorted(F.SYMBOLS))
         self.assertEqual(st["BTC/USD"]["15m"]["last_close_ms"], T0 // 900 * 900 * 1000)
         self.assertIn("trend", st["BTC/USD"]["15m"])
         n = len(self.data.calls)

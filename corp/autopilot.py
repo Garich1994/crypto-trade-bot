@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import threading
 
 from market_data import source_policy
 
@@ -158,10 +159,16 @@ async def start(app) -> None:
     if app.get("corp_loop") is None:
         app["corp_stop"] = asyncio.Event()
         app["corp_loop"] = asyncio.create_task(app["corp_service"].loop(app["corp_stop"]))
+    from signal_desk import fast_scan
+    app["fast_scan_stop"] = threading.Event()       # обход монет фьючерсов — своим потоком, не в расписании JOBS
+    app["fast_scan"] = asyncio.create_task(fast_scan.loop(owner, app["fast_scan_stop"]))
     logger.info("автопилот владельца запущен: %s", ", ".join(JOBS))
 
 
 async def stop(app) -> None:
+    if app.get("fast_scan") is not None:
+        app["fast_scan_stop"].set()                 # поток выходит после текущей монеты
+        app["fast_scan"].cancel()
     live = app.get("owner_live")
     if live is not None:
         await live.stop()

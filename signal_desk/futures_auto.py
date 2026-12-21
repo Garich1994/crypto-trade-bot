@@ -1,9 +1,11 @@
 """Автоторговля агентов на виртуальных фьючерсах (демосчёт). Заявки брокеру не отправляются.
 
-Источник — сохранённые сценарии монет futures.SYMBOLS (до 10 ликвидных; какие торгуются — выбирается в настройках,
-по умолчанию BTC/ETH/SOL/XRP), LONG и SHORT: 15M, 4H и 1D — разбор после каждой закрытой свечи по данным
-фьючерсного контура (alpaca_venue.scan_fast: Kraken, резерв Alpaca — signal_desk.kraken_public). По данным резерва
-(котировка или разбор не из основного источника) новые сделки не открываются. Таймфреймы включаются в настройках.
+Источник — сохранённые сценарии монет, LONG и SHORT: 15M, 4H и 1D — разбор после каждой закрытой свечи по данным
+фьючерсного контура (signal_desk.fast_scan: Kraken, резерв Alpaca). Какие монеты торгуются — в настройках: все монеты
+обхода (Топ-N Kraken по обороту, signal_desk.kraken_universe; по умолчанию) или выбранные из 10 основных. По данным
+резерва (котировка или разбор не из основного источника) новые сделки не открываются. Таймфреймы — в настройках.
+Пока обход таймфрейма не закончен, его сценарии ждут. Затем сценарии проверяются в порядке качества: меньший спред,
+больший оборот Kraken за 24 часа, лучший R:R после комиссий — свободные места достаются лучшим, а не первым по списку.
 Ключ сценария — монета+ТФ+направление+время закрытия свечи (last_close_ms). Один сценарий исполняется не более
 одного раза за свечу, поэтому после стопа повторный вход по той же свече невозможен. Сценарий старше окна свежести
 (15M — 21 мин: разбор приходит через 1–3 мин после закрытия свечи; 4H — 4 ч, 1D — 24 ч) не исполняется. R:R после комиссий фьючерсного профиля ниже MIN_NET_RR не открывается.
@@ -28,6 +30,7 @@ import time
 
 from signal_desk import decision_card as DC
 from signal_desk import futures as F
+from signal_desk import kraken_universe as KU
 from signal_desk import risk as RK
 
 log = logging.getLogger(__name__)
@@ -50,6 +53,9 @@ KEY_TFS = "futures_auto_tfs"
 KEY_RR, KEY_STOP_MAX = "futures_auto_rr", "futures_auto_stop_max"
 KEY_TG = "futures_auto_tg"
 KEY_COINS = "futures_auto_coins"
+KEY_UNIVERSE = "futures_auto_universe"
+UNIVERSES = ("top", "list")   # все монеты обхода Kraken или выбранные из 10 основных
+MARKS_KEEP_MS = 7 * 24 * HOUR_MS   # отметки «сценарий обработан» старше недели не нужны: сценарий живёт не дольше суток
 LIQ_GAP = 1.5             # ликвидация не ближе 1,5 расстояния до стопа, иначе плечо снижается
 TG_WINDOW_MS = 15 * 60_000  # карточка уходит в Telegram только в первые 15 минут: без пачки старых после сбоя
 CARDS_SCHEMA = """
@@ -108,6 +114,7 @@ def settings(j) -> dict:
     except (TypeError, ValueError):
         log.warning("настройка монет автоторговли повреждена — взяты монеты по умолчанию")
         coins = list(F.BASE_SYMBOLS)
+    uni = get(KEY_UNIVERSE, UNIVERSES[0])
     stop_max = dict(STOP_MAX_DEFAULT)
     try:
         stored = json.loads(get(KEY_STOP_MAX, "{}"))
@@ -128,7 +135,13 @@ def settings(j) -> dict:
             "rr": int(rr) if rr.isdigit() and int(rr) in RR_CHOICES else DEFAULTS["rr"],
             "stop_max": stop_max, "max_risk_usd": RK.DAILY_LOSS_USD, "max_risk_pct": MAX_RISK_PCT,
             "tg": get(KEY_TG, "off") == "on", "leverages": list(F.LEVERAGES),
-            "tfs": tfs, "all_tfs": list(TFS), "coins": coins, "symbols": list(F.SYMBOLS)}
+            "tfs": tfs, "all_tfs": list(TFS), "coins": coins, "symbols": list(F.SYMBOLS),
+            "universe": uni if uni in UNIVERSES else UNIVERSES[0], "universe_size": KU.size()}
+
+
+def trade_symbols(j, cfg: dict) -> list[str]:
+    """Монеты, которыми торгуют агенты: весь обход Kraken или выбранные из основных."""
+    return KU.symbols(j) if cfg["universe"] == "top" else cfg["coins"]
 
 
 def _size_error(mode: str, size: float) -> str | None:
@@ -147,6 +160,7 @@ def _size_error(mode: str, size: float) -> str | None:
 def set_settings(j, *, enabled: bool | None = None, leverage=None, size_mode: str | None = None,
                  size=None, entry: str | None = None, tfs: list | None = None, rr=None,
                  stop_max: dict | None = None, tg: bool | None = None, coins: list | None = None,
+                 universe: str | None = None,
                  by: str = "") -> dict:
     if enabled is not None and not isinstance(enabled, bool):
         raise F.FuturesError("переключатель автоторговли: true или false")
@@ -183,6 +197,10 @@ def set_settings(j, *, enabled: bool | None = None, leverage=None, size_mode: st
         raise F.FuturesError("таймфреймы автоторговли: хотя бы один из " + ", ".join(t.upper() for t in TFS))
     if coins is not None and (not isinstance(coins, list) or not coins or any(s not in F.SYMBOLS for s in coins)):
         raise F.FuturesError("монеты агентов: хотя бы одна из " + ", ".join(s.split("/")[0] for s in F.SYMBOLS))
+    if universe is not None and universe not in UNIVERSES:
+        raise F.FuturesError("монеты агентов: top (обход Kraken) или list (выбранные)")
+    if universe is not None:
+        j.set_setting(KEY_UNIVERSE, universe, by)
     if coins is not None:
         j.set_setting(KEY_COINS, json.dumps([s for s in F.SYMBOLS if s in coins]), by)
     if tfs is not None:
@@ -219,7 +237,7 @@ def candidates(coins: dict, tfs=TFS, symbols=F.BASE_SYMBOLS) -> list[dict]:
     """Сценарии таймфреймов `tfs` по монетам `symbols` (выбранным в настройках). Берутся только LONG SETUP и SHORT SETUP
     с корректными уровнями. Ключ — по времени закрытия свечи ТФ (last_close_ms), а не по часу скана."""
     out = []
-    for sym in [s for s in F.SYMBOLS if s in symbols]:
+    for sym in symbols:
         st = coins.get(sym) or {}
         for tf in tfs:
             tf_state = (st.get("tfs") or {}).get(tf) or {}
@@ -236,6 +254,48 @@ def candidates(coins: dict, tfs=TFS, symbols=F.BASE_SYMBOLS) -> list[dict]:
                         "strategy": sc.get("strategy"), "last_close_ms": last,
                         "data_source": tf_state.get("data_source"), "key": f"{sym}:{tf}:{side}:{last}"})
     return out
+
+
+def busy_tfs(j, now_ms: int) -> set:
+    """Таймфреймы, обход которых ещё собирает сценарии."""
+    from signal_desk import fast_scan
+    return {tf for tf in TFS if fast_scan.running(j, tf, now_ms)}
+
+
+def watch(j, *, clock=time.time) -> tuple[list[str], set]:
+    """(монеты, по которым фоновому циклу нужна котировка; таймфреймы, чей обход ещё идёт).
+
+    Котировки нужны активным позициям и заявкам, а при включённых агентах — ещё и свежим неисполненным сценариям;
+    остальные монеты обхода между проходами не запрашиваются. Второе значение передаётся в run: обход, который
+    закончился между этими вызовами, дал бы сценарии без котировок, и места достались бы не лучшим."""
+    cfg, now = settings(j), int(clock() * 1000)
+    out, busy = KU.active(j), busy_tfs(j, now)
+    if cfg["enabled"]:
+        out += [c["symbol"] for c in candidates(coins_state(j), [t for t in cfg["tfs"] if t not in busy], trade_symbols(j, cfg))
+                if now - c["last_close_ms"] < FRESH_MS[c["tf"]] and not j.get_setting("fut_auto:" + c["key"])]
+    return list(dict.fromkeys(out)), busy
+
+
+def prune_marks(j, now_ms: int) -> None:
+    """Удалить старые служебные отметки сценариев: со 100 монетами их сотни в сутки."""
+    with j._lock:  # noqa: SLF001
+        db = j._db()  # noqa: SLF001
+        db.execute("DELETE FROM settings WHERE changed_by='agent' AND changed_at_ms < ? "
+                   "AND (key LIKE 'fut_auto:%' OR key LIKE 'fut_auto_try:%')", (now_ms - MARKS_KEEP_MS,))
+        db.commit()
+
+
+def quality_key(c: dict, quotes: dict, cfg: dict, profile: str) -> tuple:
+    """Очередь сценариев при нехватке мест: меньший спред (б.п.), затем больший оборот Kraken за 24 ч, затем лучший
+    R:R после комиссий. Без котировки — в конец."""
+    q = F._quote(quotes, c["symbol"])  # noqa: SLF001
+    if q is None:
+        return (math.inf, 0.0, 0.0)
+    bid, ask = q
+    ref = c["entry"] if cfg["entry"] == "limit" else (ask if c["side"] == "long" else bid)
+    m = move_pct(ref, c["stop"], target(ref, c["stop"], c["side"], cfg["rr"]), c["side"], 1, profile, cfg["entry"])
+    rr = m["target_pct"] / abs(m["stop_pct"]) if m and m["stop_pct"] else 0.0
+    return (round(F.spread_bps(bid, ask), 1), -float(quotes[c["symbol"]].get("vol_usd") or 0), -rr)
 
 
 def _log(j, c: dict, status: str, detail: str, now_ms: int) -> None:
@@ -335,6 +395,16 @@ def _feed_reason(c: dict, quotes: dict) -> str | None:
     return None
 
 
+def _thin(c: dict, quotes: dict) -> float | None:
+    """Спред Kraken (б.п.), если он шире предела обхода: разбор 4H или 1D ещё свежий, а рынок уже тонкий."""
+    from signal_desk.fast_scan import MAX_SPREAD_BPS
+    q = F._quote(quotes, c["symbol"])  # noqa: SLF001
+    if q is None or quotes[c["symbol"]].get("src") != "kraken":
+        return None
+    bps = F.spread_bps(*q)
+    return bps if bps > MAX_SPREAD_BPS else None
+
+
 def _spread_too_wide(c: dict, quotes: dict) -> bool:
     """Спред съедает заметную часть риска. Нет котировки — решает симулятор (вернёт временный отказ)."""
     q = F._quote(quotes, c["symbol"])  # noqa: SLF001
@@ -353,8 +423,9 @@ def _log_retry(j, c: dict, detail: str, now_ms: int) -> None:
     _log(j, c, "refused", RETRY_PREFIX + detail, now_ms)
 
 
-def run(j, quotes: dict, *, clock=time.time) -> dict:
+def run(j, quotes: dict, *, clock=time.time, busy: set = frozenset()) -> dict:
     """Один проход автоторговли. Возвращает сводку; при выключенном переключателе ничего не делает.
+    Сценарии таймфреймов `busy` (обход ещё идёт) ждут его конца, остальные проверяются в порядке quality_key.
 
     Отказы делятся на два вида. Временные (дневной лимит, маржа, нет котировки, лимит исполнился бы сразу,
     «нет свежей оценки» других счетов) не списывают сценарий: он повторится на следующем проходе, пока его свеча
@@ -367,7 +438,7 @@ def run(j, quotes: dict, *, clock=time.time) -> dict:
     sim = F.FuturesSim(j, clock=clock)
     profile = sim.settings()["profile"]
     coins = coins_state(j)
-    cands = candidates(coins, cfg["tfs"], cfg["coins"])
+    cands = candidates(coins, cfg["tfs"], trade_symbols(j, cfg))
     if not j.get_setting(KEY_MIG):
         # Миграция на ключ по свече. Если журнал уже есть, текущие сценарии по старому ключу могли исполниться,
         # и без метки они открылись бы заново. Новая установка (журнала нет) миграции не требует.
@@ -382,6 +453,8 @@ def run(j, quotes: dict, *, clock=time.time) -> dict:
     active = {r[0] for r in j._db().execute(  # noqa: SLF001
         "SELECT symbol FROM futures_positions WHERE status IN ('open','pending_limit')").fetchall()}
     counts = {"opened": 0, "refused": 0, "skipped": 0, "errors": 0}
+    busy = set(busy) | busy_tfs(j, now)
+    cands = sorted((c for c in cands if c["tf"] not in busy), key=lambda c: quality_key(c, quotes, cfg, profile))
     for c in cands:
         claim = "fut_auto:" + c["key"]
         if j.get_setting(claim):
@@ -403,6 +476,11 @@ def run(j, quotes: dict, *, clock=time.time) -> dict:
         if why:
             counts["refused"] += 1
             _log_retry(j, c, why, now)
+            continue
+        bps = _thin(c, quotes)
+        if bps is not None:
+            counts["refused"] += 1
+            _log_retry(j, c, f"тонкий рынок: спред {bps:.0f} б.п. шире предела обхода, сделка не открывается", now)
             continue
         try:
             p = plan(c, quotes, cfg, sim)
@@ -586,7 +664,7 @@ def _side_tf(side: str, tf: str | None) -> str:
 
 
 def board(j, coins: dict) -> dict[str, dict]:
-    """Состояние автоторговли фьючерсами по каждой монете (экран «Агенты»). Только чтение: ничего не открывает,
+    """Состояние автоторговли фьючерсами по каждой монете — основные, монеты обхода и с позициями (экран «Анализ»). Только чтение: ничего не открывает,
     отметок и журнала не пишет. Порядок: активная позиция → лимитная заявка → текущий сценарий и судьба попытки.
 
     state: open | pending | waiting | refused | done | none | off."""
@@ -602,10 +680,11 @@ def board(j, coins: dict) -> dict[str, dict]:
     for sym, side, status, scen_key in act:
         active.setdefault(sym, (side, status, F.scenario_tf(scen_key)))
     first: dict[str, dict] = {}
-    for c in candidates(coins, cfg["tfs"], cfg["coins"]):
+    chosen = trade_symbols(j, cfg)
+    for c in candidates(coins, cfg["tfs"], chosen):
         first.setdefault(c["symbol"], c)               # порядок ТФ — как в проходе автоторговли
     out = {}
-    for sym in F.SYMBOLS:
+    for sym in KU.symbols(j):
         if sym in active:
             side, status, tf = active[sym]
             what = "Позиция открыта в фьючерсах" if status == F.OPEN else "Лимитная заявка в фьючерсах"
@@ -613,7 +692,7 @@ def board(j, coins: dict) -> dict[str, dict]:
                         "text": f"{what}: {_side_tf(side, tf)}", "side": side, "tf": tf}
             continue
         c = first.get(sym)
-        if sym not in cfg["coins"]:
+        if sym not in chosen:
             out[sym] = {"symbol": sym, "state": "off", "text": "монета не выбрана в настройках агентов",
                         "side": None, "tf": None}
             continue

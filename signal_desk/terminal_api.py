@@ -2,7 +2,8 @@
 
 Две площадки (параметр `venue`, по умолчанию gemini): `gemini` — виртуальный счёт (симулятор private_paper, цены и
 комиссия Gemini, реальных заявок нет); `alpaca` — paper-счёт Alpaca (настоящие заявки ТОЛЬКО на paper-api, деньги
-демонстрационные; signal_desk.alpaca_venue).
+демонстрационные; signal_desk.alpaca_venue). «Рынок» и «Анализ» принимают ещё `kraken` — монеты обхода виртуальных
+фьючерсов (Топ-N Kraken, только чтение; signal_desk.kraken_api).
 
 GET  /api/owner/terminal/overview          все монеты: цена, изменение за сутки, тренд и сценарии 1H/4H/1D, ликвидность
 GET  /api/owner/terminal/chart?symbol&tf    свечи и анализ одной монеты (1H/4H/1D; 5M/15M — только просмотр: Gemini —
@@ -17,6 +18,7 @@ POST /api/owner/terminal/close {position_id}              закрыть дем�
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
 import time
@@ -35,7 +37,7 @@ from signal_desk.store import Journal
 log = logging.getLogger(__name__)
 
 CHART_TFS = ("5m", "15m", "1h", "4h", "1d")
-#: 5M и 15M загружаются для графика по требованию; разбор 15M для автоторговли — отдельно (alpaca_venue.scan_fast)
+#: 5M и 15M загружаются для графика по требованию; разбор 15M для автоторговли — отдельно (signal_desk.fast_scan)
 INTRADAY = ("5m", "15m")
 INTRADAY_NOTE = " · 5M — только просмотр; автоторговля — виртуальные фьючерсы по 15M, 4H и 1D"
 INTRADAY_BARS = 400                                     # глубина свечей 5M/15M Alpaca для графика и разметки
@@ -50,11 +52,41 @@ NEWS_TEXT = ("Новости по монетам: источник не подк
 VENUES = ("gemini", "alpaca")
 
 
-def _venue(raw) -> str:
+def _venue(raw, extra: tuple = ()) -> str:
     v = str(raw or "gemini").lower()
-    if v not in VENUES:
-        raise ApiError(400, "площадка: gemini или alpaca", "bad_request")
+    if v not in VENUES + extra:
+        raise ApiError(400, "площадка: " + " или ".join(VENUES + extra), "bad_request")
     return v
+
+
+async def _kraken(fn) -> web.Response:
+    """Экран монет обхода Kraken (signal_desk.kraken_api): чтение журнала и загрузка свечей — вне цикла событий."""
+    def work() -> dict:
+        j = Journal()
+        try:
+            return fn(j)
+        finally:
+            j.close()
+    return json_resp({"ok": True, **await asyncio.to_thread(work)}, headers=NO_STORE)
+
+
+async def _kraken_chart(request: web.Request, uid: int) -> web.Response:
+    from signal_desk import kraken_api, kraken_universe
+    sym, tf = str(request.query.get("symbol") or "BTC/USD").upper(), request.query.get("tf", "4h")
+    if tf not in kraken_api.CHART_TFS:
+        raise ApiError(400, "таймфрейм: " + ", ".join(kraken_api.CHART_TFS), "bad_request")
+
+    def work(j) -> dict:
+        if sym not in kraken_universe.symbols(j):
+            raise ApiError(400, "монеты нет в обходе Kraken", "bad_request")
+        return kraken_api.chart(j, uid, sym, tf)
+    try:
+        return await _kraken(work)
+    except ApiError:
+        raise
+    except Exception as e:                                            # noqa: BLE001 — источник недоступен
+        log.warning("график Kraken %s %s не получен (%s): %s", sym, tf, type(e).__name__, str(e)[:200])
+        raise ApiError(503, f"данные Kraken недоступны: {type(e).__name__}", "unavailable") from None
 
 
 def venue_info() -> dict:
@@ -94,7 +126,11 @@ def _b1h(now_ms: int) -> int:
 
 async def api_overview(request: web.Request) -> web.Response:
     uid = _owner(request)
-    if _venue(request.query.get("venue")) == "alpaca":
+    venue = _venue(request.query.get("venue"), ("kraken",))
+    if venue == "kraken":
+        from signal_desk import kraken_api
+        return await _kraken(lambda j: {**kraken_api.overview(j, int(time.time() * 1000)), "venues": venue_info()})
+    if venue == "alpaca":
         return await _alpaca_overview(uid)
     j = Journal()
     try:
@@ -149,7 +185,10 @@ def chart_tfs(venue: str, sym: str) -> list[str]:
 
 async def api_chart(request: web.Request) -> web.Response:
     uid = _owner(request)
-    if _venue(request.query.get("venue")) == "alpaca":
+    venue = _venue(request.query.get("venue"), ("kraken",))
+    if venue == "kraken":
+        return await _kraken_chart(request, uid)
+    if venue == "alpaca":
         return await _alpaca_chart(request, uid)
     try:
         sym = universe.symbol(request.query.get("symbol") or "BTC")
@@ -193,16 +232,16 @@ async def api_chart(request: web.Request) -> web.Response:
                      headers=NO_STORE)
 
 
-def _futures_note(sym: str) -> str:
+def _futures_note(sym: str, traded=None) -> str:
     """«Рынок» показывает площадку Alpaca (paper-счёт); у монет фьючерсов — честная пометка, откуда их данные."""
     from signal_desk import futures as _F
     from signal_desk import kraken_public as KP
-    if sym not in _F.SYMBOLS:
+    if sym not in (_F.SYMBOLS if traded is None else traded):
         return ""
     return f" · сделки агентов на виртуальных фьючерсах по этой монете — по свечам и котировкам {KP.LABEL[KP.primary()]}"
 
 
-def futures_source_text(fast: dict) -> str:
+def futures_source_text(fast: dict, venue: str = "alpaca") -> str:
     """Откуда данные: решения фьючерсов — разбор фьючерсного контура (Kraken, резерв Alpaca), карточки — обход
     площадки Alpaca (paper-счёт). Монеты, разобранные по резерву, перечислены."""
     from signal_desk import kraken_public as KP
@@ -210,6 +249,8 @@ def futures_source_text(fast: dict) -> str:
     fb = sorted({s.split("/")[0] for s, tfs in (fast or {}).items()
                  for st in tfs.values() if st.get("data_source") and st["data_source"] != prim})
     where = KP.LABEL[prim] + (f"; {KP.label('alpaca', prim)}: {', '.join(fb)}" if fb else "")
+    if venue == "kraken":
+        return f"Источник данных: свечи и котировки — {where}. Разбор — по закрытым свечам 15M, 4H и 1D."
     return (f"Источник данных. Сделки агентов на виртуальных фьючерсах (статус под карточкой, 15M/4H/1D): свечи и "
             f"котировки — {where}. Уровни и сценарии карточек — обход площадки Alpaca (paper-счёт Alpaca).")
 
@@ -249,7 +290,7 @@ def _alpaca_intraday(uid: int, sym: str, tf: str, now: int) -> list:
 
 
 async def _alpaca_chart(request: web.Request, uid: int) -> web.Response:
-    import asyncio
+    from signal_desk import kraken_universe
     try:
         sym = AV.symbol(request.query.get("symbol") or "BTC")
     except ValueError as exc:
@@ -278,6 +319,7 @@ async def _alpaca_chart(request: web.Request, uid: int) -> web.Response:
                 "stop_price": p["stop"] or None, "take_price": p["take"] or None, "qty": p["qty"], "status": p["status"]}
                for p in j.apos_list(AV.ACTIVE) if p["symbol"] == sym]
         past = j.setups(300, symbol=sym, tf=tf)
+        traded = kraken_universe.symbols(j)
     finally:
         j.close()
     ta = overlay.build(rows, tf, setups=past, shown=overlay.SHOWN) if rows else {"ok": False, "reason": "нет свечей"}
@@ -286,7 +328,7 @@ async def _alpaca_chart(request: web.Request, uid: int) -> web.Response:
                       "quote": snap.get("quote"), "spread_bps": sp, "errors": snap.get("errors"),
                       "tfs": chart_tfs("alpaca", sym), "live": True, "venue": "alpaca",
                       "source": AV.SOURCE_TEXT + (" · 4H — свечи Alpaca 4Hour" if tf == "4h" else "")
-                      + (INTRADAY_NOTE if tf in INTRADAY else "") + _futures_note(sym)},
+                      + (INTRADAY_NOTE if tf in INTRADAY else "") + _futures_note(sym, traded)},
                      headers=NO_STORE)
 
 
@@ -509,9 +551,12 @@ def _move_text(m: dict) -> str:
 
 async def api_agents(request: web.Request) -> web.Response:
     uid = _owner(request)
-    venue = _venue(request.query.get("venue"))
+    venue = _venue(request.query.get("venue"), ("kraken",))
     scope = _query_choice(request, "scope", AGENT_SCOPES, "main")
     status = _query_choice(request, "status", AGENT_STATUSES, "active")
+    if venue == "kraken":
+        from signal_desk import kraken_api
+        return await _kraken(lambda j: kraken_api.agents(j, scope, status, int(time.time() * 1000)))
     syms, name = (AV.SYMBOLS, AV.NAME) if venue == "alpaca" else (universe.SYMBOLS, "Gemini")
     j = Journal()
     try:
@@ -638,7 +683,6 @@ async def api_demo(request: web.Request) -> web.Response:
 
 async def _trend_card(uid: int, venue: str, request: web.Request | None = None) -> dict:
     """Карточка проверки вперёд R4 для площадки: состояние, доходность за 28 дней, результат и сравнение с 50/50."""
-    import asyncio
     from signal_desk.desk import SignalDesk
     now = int(time.time() * 1000)
     j = Journal()
@@ -699,7 +743,6 @@ def _alpaca_account(uid: int) -> tuple[dict | None, str | None]:
 
 
 async def _alpaca_demo(uid: int) -> web.Response:
-    import asyncio
     now = int(time.time() * 1000)
     j = Journal()
     try:
@@ -842,7 +885,6 @@ async def api_close(request: web.Request) -> web.Response:
     body = await request.json() if request.can_read_body else {}
     pid = str((body or {}).get("position_id") or "")
     if _venue((body or {}).get("venue")) == "alpaca" or pid.startswith("ap_"):
-        import asyncio
         try:
             r = await asyncio.to_thread(_alpaca_close_sync, uid, pid)
         except ApiError:
@@ -917,7 +959,6 @@ def _alpaca_open_sync(uid: int, sym: str, usd: float, stop: float, take: float) 
 
 
 async def _alpaca_open(request: web.Request, uid: int, body: dict) -> web.Response:
-    import asyncio
     try:
         sym = AV.symbol((body or {}).get("symbol"))
     except ValueError as exc:

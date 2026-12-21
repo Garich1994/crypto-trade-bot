@@ -27,6 +27,10 @@ function agentSettings(f) {
   tfs.forEach((l) => { l.lastChild.textContent = l.lastChild.textContent.toUpperCase(); });
   const coins = coinChecks(a.symbols, a.coins);
   coins.forEach((l) => { l.lastChild.textContent = l.lastChild.textContent.split("/")[0]; });
+  const uni = sel([["top", `Топ-${a.universe_size} Kraken по обороту`], ["list", "только выбранные"]], a.universe);
+  const own = el("div", { class: "checks" }, ...coins);
+  uni.onchange = () => { own.style.display = uni.value === "list" ? "" : "none"; };
+  uni.onchange();
   const lev = sel((a.leverages || LEVERAGES).map((x) => [x, x + "x"]), a.leverage), mode = sel([["usd", "маржа, $"], ["pct", "маржа, % депозита"], ["risk_usd", "риск на сделку, $"], ["risk_pct", "риск на сделку, % депозита"]], a.size_mode);
   const size = el("input", { type: "number", min: "0", step: "any", value: String(a.size) });
   const entry = sel([["limit", "лимит по цене сценария"], ["market", "по рынку"]], a.entry);
@@ -40,18 +44,18 @@ function agentSettings(f) {
   const on = el("button", { class: a.enabled ? "" : "primary" }, a.enabled ? "Остановить" : "Запустить");
   on.onclick = () => send(on, { enabled: !a.enabled }, a.enabled ? "Агенты остановлены. Открытые сделки закроются по стопу или цели" : "Агенты запущены");
   const save = el("button", { class: "primary" }, "Сохранить");
-  save.onclick = () => send(save, { tfs: picked(tfs), coins: picked(coins), leverage: Number(lev.value), size_mode: mode.value, size: Number(size.value), entry: entry.value,
+  save.onclick = () => send(save, { tfs: picked(tfs), universe: uni.value, coins: picked(coins), leverage: Number(lev.value), size_mode: mode.value, size: Number(size.value), entry: entry.value,
     rr: Number(rr.value), tg: tg.checked, stop_max: Object.fromEntries(stopMax.map(([t, i]) => [t, Number(i.value)])) }, "Настройки агентов сохранены");
   return el("section", { class: "card form" },
     el("div", { class: "agents-on" }, el("h2", {}, "Агенты"), el("span", {}, el("span", { class: "dot " + (a.enabled ? "ok" : "vac") }), a.enabled ? " торгуют" : " остановлены"), on),
     el("div", {}, el("span", { class: "cap" }, "Таймфреймы"), el("div", { class: "checks" }, ...tfs)),
-    el("div", {}, el("span", { class: "cap" }, "Монеты (до 10 ликвидных)"), el("div", { class: "checks" }, ...coins)),
+    el("div", {}, el("span", { class: "cap" }, "Монеты"), uni, own),
     el("div", { class: "cols" }, el("label", {}, "Плечо, не больше", lev), el("label", {}, "Размер сделки", mode), el("label", {}, "Значение", size), el("label", {}, "Вход", entry), el("label", {}, "Цель, R:R", rr)),
     el("div", {}, el("span", { class: "cap" }, "Стоп не шире, % цены"),
       el("div", { class: "cols" }, ...stopMax.map(([t, i]) => el("label", {}, t.toUpperCase(), i)))),
     el("label", { class: "tgline" }, tg, "Присылать решения агентов в Telegram (одно сообщение на сценарий)"),
     el("div", {}, save),
-    el("small", {}, "Только демо, LONG и SHORT, выбранные монеты. На монете одна сделка; открытых сделок и общий объём — в пределах лимитов Risk Manager. Риск на сделку: объём = риск / ширина стопа, стоп — ровно −1R, цель 1:3 — +3R (без комиссий); риск не больше $" + a.max_risk_usd + ", объём не больше лимита позиции, иначе риск меньше. Стоп шире предела или спред больше четверти расстояния до стопа — сделка не открывается. Плечо — только для виртуального симулятора; если ликвидация ближе 1,5 расстояния до стопа, плечо снижается автоматически."));
+    el("small", {}, "Только демо, LONG и SHORT. Монета со спредом шире 25 б.п. пропускается; если сценариев больше, чем свободных мест, первыми открываются монеты с меньшим спредом и большим оборотом. На монете одна сделка; открытых сделок и общий объём — в пределах лимитов Risk Manager. Риск на сделку: объём = риск / ширина стопа, стоп — ровно −1R, цель 1:3 — +3R (без комиссий); риск не больше $" + a.max_risk_usd + ", объём не больше лимита позиции, иначе риск меньше. Стоп шире предела или спред больше четверти расстояния до стопа — сделка не открывается. Плечо — только для виртуального симулятора; если ликвидация ближе 1,5 расстояния до стопа, плечо снижается автоматически."));
 }
 
 // Отчёты и разделы корпорации: всё, что раньше было в боковом меню.
