@@ -80,6 +80,34 @@ class FuturesApi(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(r.status, 200, await r.text())
         self.assertEqual((await r.json())["event"], "вручную")
 
+    async def test_live_trade_pnl_risk_and_reward(self):
+        """Страница сделки: цена и PnL сейчас, результат при стопе и при цели — после комиссий профиля alpaca."""
+        pid = (await (await self.client.post("/api/owner/terminal/futures/open", json=LONG_BTC)).json())["position_id"]
+        r = await self.client.get("/api/owner/terminal/futures/live", params={"id": pid})
+        self.assertEqual(r.status, 200)
+        d = await r.json()
+        lv = d["live"]
+        self.assertEqual((lv["mark"], lv["price"]), (99.9, 99.95))         # лонг оценивается по BID
+        self.assertAlmostEqual(lv["unrealized_net_usd"], -6.0, places=2)   # −1 цена − 2,5 вход − 2,4975 выход
+        self.assertAlmostEqual(lv["roi_pct"], -6.0, places=2)              # к марже $100
+        self.assertAlmostEqual(lv["to_stop_usd"], -54.88, delta=0.01)      # −50 − 2,5 − 2,375 taker
+        self.assertAlmostEqual(lv["to_take_usd"], 95.85, delta=0.01)       # +100 − 2,5 − 1,65 maker
+        self.assertTrue(d["quotes_ok"])
+        self.assertEqual((await self.client.get("/api/owner/terminal/futures/live?id=нет")).status, 404)
+
+    async def test_journal_lists_filled_trades_with_net_result(self):
+        pid = (await (await self.client.post("/api/owner/terminal/futures/open", json=LONG_BTC)).json())["position_id"]
+        lim = {**LONG_BTC, "symbol": "ETH/USD", "entry_mode": "limit", "limit_price": 90.0, "stop": 85.0, "take": 100.0}
+        self.assertEqual((await self.client.post("/api/owner/terminal/futures/open", json=lim)).status, 200)
+        rows = (await (await self.client.get("/api/owner/terminal/futures/journal")).json())["trades"]
+        self.assertEqual([(t["position_id"], t["status"]) for t in rows], [(pid, "open")])   # заявка — ещё не сделка
+        self.assertAlmostEqual(rows[0]["net_usd"], -6.0, places=2)
+        self.assertEqual(rows[0]["mark"], 99.9)
+        await self.client.post("/api/owner/terminal/futures/close", json={"position_id": pid})
+        t = (await (await self.client.get("/api/owner/terminal/futures/journal")).json())["trades"][0]
+        self.assertEqual((t["status"], t["exit_reason"]), ("closed", "вручную"))
+        self.assertAlmostEqual(t["net_pct"], t["net_usd"] / 100 * 100, places=2)
+
     async def test_settings_roundtrip_and_validation(self):
         r = await self.client.post("/api/owner/terminal/futures/settings", json={"profile": "virtual"})
         self.assertEqual((await r.json())["settings"]["profile"], "virtual")

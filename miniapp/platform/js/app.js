@@ -1,14 +1,15 @@
 // CryptoPilot AI — единая платформа владельца. Вход — та же серверная сессия (Telegram Login Widget или Mini App);
-// после входа владельца открывается терминал: «Рынок», «Сделки», «Анализ», «Настройки»; разделы корпорации — внутри «Настроек». 3D Headquarters и Professional Terminal — клиент
+// после входа владельца открывается терминал: «Рынок», «Сделки», «Журнал», «Анализ», «Настройки»; разделы корпорации — внутри «Настроек». 3D Headquarters и Professional Terminal — клиент
 // команды CryptoPilot 3D (/3d/), та же сессия. Старый интерфейс Telegram Mini App — совместимый режим /tg.
 import { $, el, icon, api, post, toast, HQ_URL, ApiError } from "./core.js";
 
 export const SECTIONS = [
   { id: "market", title: "Рынок", icon: "chart", grp: "Терминал" },
   { id: "demo", title: "Сделки", icon: "list", grp: "Терминал" },
+  { id: "journal", title: "Журнал", icon: "layers", grp: "Терминал" },
   { id: "agents", title: "Анализ", icon: "pulse", grp: "Терминал" },
   { id: "settings", title: "Настройки", icon: "sliders", grp: "Терминал" },
-  { id: "trade", title: "Сделка", icon: "chart", grp: "Терминал", parent: "demo" },
+  { id: "trade", title: "Сделка", icon: "chart", grp: "Терминал", parent: "demo", live: true },
   { id: "command", title: "Executive Command Center", short: "Command Center", icon: "grid", grp: "Корпорация",
     sub: "Состояние корпорации, капитал виртуальных контуров, исследования, сотрудники и то, что требует решения владельца." },
   { id: "hq", title: "3D Headquarters", short: "3D HQ", icon: "building", grp: "Корпорация",
@@ -157,7 +158,9 @@ async function render(force = false) {
 
 function schedule() {
   clearInterval(ctx.timer);
-  ctx.timer = setInterval(() => { if (document.visibilityState === "visible") render(true); }, 60000);   // спокойное автообновление
+  // спокойное автообновление; страница сделки обновляется сама (live), не перестраивая график
+  const live = () => (BY_ID[(location.hash.match(/^#\/([a-z]+)/) || [])[1]] || {}).live;
+  ctx.timer = setInterval(() => { if (document.visibilityState === "visible" && !live()) render(true); }, 60000);
 }
 
 async function start() {

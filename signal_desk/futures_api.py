@@ -2,6 +2,8 @@
 
 GET  /api/owner/terminal/futures            — счёт, открытые позиции, лимитные заявки, история, статистика, настройки
 GET  /api/owner/terminal/futures/trade?id=   — разметка одной сделки для графика: паттерн, вход, выход, шаги
+GET  /api/owner/terminal/futures/live?id=    — живая оценка одной сделки: цена, PnL, результат при стопе и цели
+GET  /api/owner/terminal/futures/journal     — журнал сделок: все исполненные позиции (открытые и закрытые)
 POST /api/owner/terminal/futures/open       — открыть позицию (рынок или лимит)
 POST /api/owner/terminal/futures/close      — закрыть открытую позицию по рынку (виртуально)
 POST /api/owner/terminal/futures/cancel     — отменить лимитную заявку до исполнения
@@ -227,7 +229,7 @@ async def api_futures_auto(request: web.Request) -> web.Response:
     предел ширины стопа, отправка карточек решений в Telegram."""
     uid = _owner(request, "corp.manage")
     b = await _body(request)
-    allowed = {"enabled", "leverage", "size_mode", "size", "entry", "tfs", "rr", "stop_max", "tg"}
+    allowed = {"enabled", "leverage", "size_mode", "size", "entry", "tfs", "rr", "stop_max", "tg", "coins"}
     if set(b) - allowed:
         raise ApiError(400, "неизвестные поля: " + ", ".join(sorted(set(b) - allowed)), "bad_request")
 
@@ -243,10 +245,55 @@ async def api_futures_auto(request: web.Request) -> web.Response:
     return json_resp({"ok": True, "auto": s}, headers=NO_STORE)
 
 
+async def api_futures_live(request: web.Request) -> web.Response:
+    """Живая оценка одной сделки для страницы сделки (опрос раз в 5 секунд): котировка только её монеты.
+    Только чтение: стоп и цель исполняет фоновый цикл, счёт здесь не пересчитывается."""
+    uid = _owner(request)
+    pid = request.query.get("id") or ""
+    p = await asyncio.to_thread(_with_sim, lambda sim, _j: sim.get(pid))
+    if p is None:
+        raise ApiError(404, "сделка не найдена", "not_found")
+    active = p["status"] in (F.OPEN, F.PENDING)
+    quotes = await asyncio.to_thread(_quotes_sync, [p["symbol"]], uid) if active else {}
+    live = await asyncio.to_thread(_with_sim, lambda sim, _j: sim.live(p, quotes))
+    return json_resp({"ok": True, "position": F.public(p), "live": live, "quotes_ok": bool(quotes) or not active,
+                      "at_ms": int(time.time() * 1000)}, headers=NO_STORE)
+
+
+def journal_rows(sim: F.FuturesSim, quotes: dict) -> list[dict]:
+    """Все исполненные сделки (открытые и закрытые), новые сверху: ТФ, причина закрытия, чистый результат в $ и % к марже.
+    Открытые — с текущей оценкой, если есть котировка. Неисполненные и отменённые заявки сделками не считаются."""
+    out = []
+    for p in sim._all("WHERE status IN (?, ?) ORDER BY COALESCE(filled_at_ms, created_at_ms) DESC",  # noqa: SLF001
+                      (F.OPEN, F.CLOSED)):
+        item = F.public(p)
+        net = p["net_pnl_usd"]
+        if p["status"] == F.OPEN:
+            v = sim.live(p, quotes)
+            net, item["mark"] = v["unrealized_net_usd"], v["mark"]
+        item["net_usd"] = None if net is None else round(float(net), 2)
+        item["net_pct"] = None if net is None or not p["margin_usd"] else round(float(net) / float(p["margin_usd"]) * 100, 2)
+        out.append(item)
+    return out
+
+
+async def api_futures_journal(request: web.Request) -> web.Response:
+    uid = _owner(request)
+    syms = await asyncio.to_thread(_with_sim, lambda sim, _j: sorted({p["symbol"] for p in sim._all(  # noqa: SLF001
+        "WHERE status=?", (F.OPEN,))}))
+    quotes = await asyncio.to_thread(_quotes_sync, syms, uid) if syms else {}
+    rows = await asyncio.to_thread(_with_sim, lambda sim, _j: journal_rows(sim, quotes))
+    return json_resp({"ok": True, "trades": rows, "quotes_ok": bool(quotes) or not syms,
+                      "note": "Виртуальные фьючерсы (демо): заявки брокеру не отправляются. Результат — после комиссий."},
+                     headers=NO_STORE)
+
+
 def routes(app: web.Application) -> None:
     app.router.add_post("/api/owner/terminal/futures/auto", api_futures_auto)
     app.router.add_get("/api/owner/terminal/futures", api_futures)
     app.router.add_get("/api/owner/terminal/futures/trade", api_futures_trade)
+    app.router.add_get("/api/owner/terminal/futures/live", api_futures_live)
+    app.router.add_get("/api/owner/terminal/futures/journal", api_futures_journal)
     app.router.add_post("/api/owner/terminal/futures/open", api_futures_open)
     app.router.add_post("/api/owner/terminal/futures/close", api_futures_close)
     app.router.add_post("/api/owner/terminal/futures/cancel", api_futures_cancel)
