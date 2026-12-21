@@ -360,7 +360,17 @@ function fxList(d) {
   const rowsOf = of[FX.tab];
   return [el("div", { class: "seg" }, ...TABS.map(([k, t]) => el("button", { "aria-pressed": String(k === FX.tab), onclick: () => { FX.tab = k; FX.listBox.replaceChildren(...fxList(FX.data)); } },
     t, " ", el("span", { class: "muted num" }, String(of[k].length))))),
-  rowsOf.length ? el("div", { class: "trades" }, ...rowsOf.map(tradeRow)) : empty(none[FX.tab])];
+  rowsOf.length ? el("div", { class: "trades" }, ...rowsOf.map(tradeRow)) : empty(none[FX.tab]),
+  FX.tab === "pending" ? fxEnded(d.ended || []) : null].filter(Boolean);
+}
+
+// Куда ушли заявки: истёкшие и отменённые лимитные заявки за сутки, свёрнуто.
+function fxEnded(rows) {
+  return fold("fx-ended", `Истёкшие и отменённые за 24 ч · ${rows.length}`, table([
+    ["Время", (r) => fxDate(r.closed_at_ms)], ["Монета", (r) => r.symbol],
+    ["Направление", (r) => FX_SIDE[r.side] || r.side], ["ТФ", (r) => (r.tf ? r.tf.toUpperCase() : "—")],
+    ["Цена заявки", (r) => px(r.limit_price)], ["Причина", (r) => r.reason || "—"]],
+  rows, "За сутки истёкших и отменённых заявок нет", { short: true }));
 }
 
 function fxStats(d) {

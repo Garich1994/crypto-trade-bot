@@ -201,8 +201,8 @@ class DecisionCardsDelivery(unittest.IsolatedAsyncioTestCase):
                     raise ConnectionError("timeout")
                 self.sent.append((uid, text))
         b = B()
-        with mock.patch.object(FA, "cards_to_send", lambda j, now: list(state["pending"])), \
-                mock.patch.object(FA, "card_sent", lambda j, s, now: state["done"].append(s)), \
+        with mock.patch.object(FA, "outbox", lambda j, now: list(state["pending"])), \
+                mock.patch.object(FA, "outbox_sent", lambda j, s, now: state["done"].append(s)), \
                 mock.patch("core.roles.owner_ids", lambda: {42}):
             with self.assertLogs(level="WARNING"):
                 await bm._send_cards(b)

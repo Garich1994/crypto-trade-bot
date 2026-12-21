@@ -64,6 +64,14 @@ class JournalScreen(unittest.TestCase):
             self.assertIn(t, s)
 
 
+
+class PendingTab(unittest.TestCase):
+    def test_expired_and_cancelled_orders_are_folded_under_orders_tab(self):
+        s = src("demo.js")
+        for t in ('FX.tab === "pending" ? fxEnded(d.ended || [])', 'fold("fx-ended", `Истёкшие и отменённые за 24 ч',
+                  '"Цена заявки"', '"Причина"', "r.reason"):
+            self.assertIn(t, s)
+
 class AgentsScreen(unittest.TestCase):
     def test_levels_do_not_break(self):
         s, css = src("agents.js"), (ROOT / "platform.css").read_text(encoding="utf-8")

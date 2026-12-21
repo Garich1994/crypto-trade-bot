@@ -704,6 +704,136 @@ class LeverageGuardAndCards(FixedRiskAndTarget):
         self.assertEqual(A.settings(self.journal)["leverages"], [1, 2, 3, 5, 10, 15, 20])
 
 
+class Lifecycle(LeverageGuardAndCards):
+    """Telegram: шапка карточки (лимитная заявка или позиция открыта) и по одному короткому уведомлению о судьбе
+    заявки и сделки — исполнена, отменена, закрыта по цели или стопу. Только для карточек, ушедших в Telegram."""
+
+    LIMIT_Q = {**QUOTES, "BTC/USD": {"bid": 100.4, "ask": 100.5}}
+
+    def sim(self):
+        return F.FuturesSim(self.journal, clock=self.clock_fn)
+
+    def opened(self, entry="market", quotes=None):
+        self.rich()
+        self.on(tg=True, entry=entry)
+        A.run(self.journal, quotes or QUOTES, clock=self.clock_fn)
+        (key, text), = A.outbox(self.journal, NOW_MS)
+        A.outbox_sent(self.journal, key, NOW_MS)
+        pid = self.journal._db().execute("SELECT position_id FROM futures_positions").fetchone()[0]  # noqa: SLF001
+        return pid, text
+
+    def tick(self, bid, ask, dt_ms):
+        self.sim().tick({**QUOTES, "BTC/USD": {"bid": bid, "ask": ask}}, now_ms=NOW_MS + dt_ms)
+
+    def test_market_card_says_position_open(self):
+        _, text = self.opened()
+        self.assertTrue(text.startswith("✅ ПОЗИЦИЯ ОТКРЫТА\n"))
+        self.assertEqual(A.outbox(self.journal, NOW_MS), [])
+
+    def test_limit_card_says_order_waits_with_its_term(self):
+        pid, text = self.opened("limit", self.LIMIT_Q)
+        p = self.sim().get(pid)
+        minutes = (p["expires_at_ms"] - p["created_at_ms"]) // 60_000
+        self.assertTrue(text.startswith(f"⏳ ЛИМИТНАЯ ЗАЯВКА (ждёт цену входа, срок {minutes} мин)\n"))
+
+    def test_limit_fill_then_take_two_notices_in_order_once(self):
+        pid, _ = self.opened("limit", self.LIMIT_Q)
+        self.tick(99.9, 100.0, 60_000)                       # лимит 100 исполнился
+        self.tick(106.0, 106.1, 120_000)                     # цель 106
+        out = A.outbox(self.journal, NOW_MS + 130_000)
+        self.assertEqual([k for k, _ in out], [f"fill:{pid}", f"end:{pid}"])
+        fill, end = out[0][1], out[1][1]
+        self.assertEqual(fill.splitlines(), ["✅ ЗАЯВКА ИСПОЛНЕНА → позиция открыта", "BTC/USD LONG · 4H · демо",
+                                             "Вход 100,00 · стоп 98 · цель 106,00"])
+        self.assertEqual(end.splitlines()[:2], ["🎯 ЗАКРЫТО ПО ЦЕЛИ", "BTC/USD LONG · 4H · демо"])
+        net = self.sim().get(pid)["net_pnl_usd"]
+        self.assertGreater(net, 0)
+        self.assertIn(f"100,00 → 106,00 · чистый PnL +${net:,.2f}".replace(".", ","), end)
+        for k, _ in out:
+            A.outbox_sent(self.journal, k, NOW_MS + 130_000)
+        self.assertEqual(A.outbox(self.journal, NOW_MS + 140_000), [])
+
+    def test_stop_close_shows_net_loss(self):
+        pid, _ = self.opened()
+        self.tick(97.9, 98.0, 60_000)
+        (key, text), = A.outbox(self.journal, NOW_MS + 70_000)
+        self.assertEqual(key, f"end:{pid}")
+        self.assertTrue(text.startswith("🛑 ЗАКРЫТО ПО СТОПУ\nBTC/USD LONG · 4H · демо\n100,00 → 97,9"))
+        self.assertIn("чистый PnL −$", text)
+        self.assertRegex(text, r"\(−\d+,\d\d%\)$")
+
+    def test_expired_limit_says_why(self):
+        pid, _ = self.opened("limit", self.LIMIT_Q)
+        p = self.sim().get(pid)
+        minutes = (p["expires_at_ms"] - p["created_at_ms"]) // 60_000
+        self.tick(100.4, 100.5, p["expires_at_ms"] - NOW_MS)
+        (key, text), = A.outbox(self.journal, p["expires_at_ms"] + 1000)
+        self.assertEqual(text.splitlines(), ["❌ ЗАЯВКА ОТМЕНЕНА", "BTC/USD LONG · 4H · демо",
+                                             f"Причина: истёк срок {minutes} мин, цена не дошла до входа"])
+
+    def test_unfilled_limit_has_no_fill_notice_even_with_huge_window(self):
+        pid, _ = self.opened("limit", self.LIMIT_Q)
+        self.sim().cancel(pid, now_ms=NOW_MS + 60_000)
+        win = A.TG_WINDOW_MS
+        try:
+            A.TG_WINDOW_MS = 10 ** 13                        # окно больше эпохи: since < 0, filled_at_ms пуст
+            self.assertEqual([k for k, _ in A.outbox(self.journal, NOW_MS + 70_000)], [f"end:{pid}"])
+        finally:
+            A.TG_WINDOW_MS = win
+
+    def test_owner_cancel_reason(self):
+        pid, _ = self.opened("limit", self.LIMIT_Q)
+        self.sim().cancel(pid, now_ms=NOW_MS + 60_000)
+        (_, text), = A.outbox(self.journal, NOW_MS + 70_000)
+        self.assertIn("Причина: отменено владельцем", text)
+
+    def test_no_notice_without_sent_card_or_after_window(self):
+        self.rich()
+        self.on()                                            # Telegram выключен: карточка помечена «не отправлять»
+        self.run_once()
+        A.set_settings(self.journal, tg=True, by="t")
+        self.tick(97.9, 98.0, 60_000)
+        self.assertEqual(A.outbox(self.journal, NOW_MS + 70_000), [])
+
+    def test_old_event_is_not_sent_after_outage(self):
+        self.opened()
+        self.tick(97.9, 98.0, 60_000)
+        self.assertEqual(A.outbox(self.journal, NOW_MS + 60_000 + A.TG_WINDOW_MS + 1), [])
+
+    def test_no_notices_when_telegram_switched_off(self):
+        self.opened()
+        self.tick(97.9, 98.0, 60_000)
+        A.set_settings(self.journal, tg=False, by="t")
+        self.assertEqual(A.outbox(self.journal, NOW_MS + 70_000), [])
+
+    def test_notice_texts_have_no_banned_words(self):
+        pid, _ = self.opened("limit", self.LIMIT_Q)
+        self.tick(99.9, 100.0, 60_000)
+        self.tick(97.9, 98.0, 120_000)
+        for _, t in A.outbox(self.journal, NOW_MS + 130_000):
+            for w in ("покупай", "продавай", "входи", "сигнал"):
+                self.assertNotIn(w, t.lower())
+
+    def test_money_format_with_thousands(self):
+        from signal_desk import decision_card as DC
+        p = {"symbol": "BTC/USD", "side": "short", "scenario": "BTC/USD:15m:short:1", "status": F.CLOSED,
+             "exit_reason": "take", "entry_price": 90000.0, "exit_price": 87000.0, "net_pnl_usd": 1234.5,
+             "margin_usd": 1000.0}
+        self.assertEqual(DC.end_text(p).splitlines()[1:], ["BTC/USD SHORT · 15M · демо",
+                                                           "90 000,00 → 87 000,00 · чистый PnL +$1 234,50 (+123,45%)"])
+
+    def test_pending_tab_lists_expired_and_cancelled_for_a_day(self):
+        pid, _ = self.opened("limit", self.LIMIT_Q)
+        p = self.sim().get(pid)
+        self.tick(100.4, 100.5, p["expires_at_ms"] - NOW_MS)
+        self.clock["t"] = p["expires_at_ms"] / 1000 + 3600
+        ended = self.sim().view(QUOTES)["ended"]
+        self.assertEqual([(e["position_id"], e["tf"]) for e in ended], [(pid, "4h")])
+        self.assertIn("цена не дошла до входа", ended[0]["reason"])
+        self.clock["t"] = p["expires_at_ms"] / 1000 + 25 * 3600
+        self.assertEqual(self.sim().view(QUOTES)["ended"], [])
+
+
 class CoinChoice(FixedRiskAndTarget):
     """До 10 ликвидных монет: агенты торгуют только выбранными в настройках; по умолчанию — BTC, ETH, SOL, XRP."""
 
