@@ -11,7 +11,9 @@
 объём = риск / ширина стопа, тогда стоп — ровно −1R в долларах (плюс комиссии). Объём не больше лимита позиции
 Risk Manager; если лимит меньше, риск сделки уменьшается и это пишется в журнал. Плечо из настроек — максимальное:
 если ликвидация ближе 1,5 расстояния до стопа, плечо снижается до безопасного. Открытая сделка получает карточку
-решения (decision_card); карточки отправляются владельцу в Telegram, если это включено, по одной на сценарий.
+решения (decision_card); карточки отправляются владельцу в Telegram, если это включено, по одной на сценарий,
+с шапкой «лимитная заявка» или «позиция открыта». Затем по каждой такой карточке — короткие уведомления о судьбе
+заявки и сделки (исполнена, истекла или отменена, закрыта по цели, стопу и т. д.), каждое один раз.
 Одна активная позиция на монету. Лимиты Risk Manager проверяет симулятор при открытии, закрытие никогда не блокируется.
 Статистика хранится отдельно: позиции с source='agent', журнал попыток — futures_auto_log.
 """
@@ -54,6 +56,7 @@ CREATE TABLE IF NOT EXISTS futures_cards (
     scenario TEXT PRIMARY KEY, position_id TEXT NOT NULL, created_at_ms INTEGER NOT NULL, card TEXT NOT NULL,
     tg_at_ms INTEGER);
 """
+CARD_COLS = ("fill_tg_ms", "end_tg_ms")   # когда ушли уведомления «заявка исполнена» и «заявка отменена / закрыто"
 RR_CHOICES = (2, 3)
 SIZE_MODES = ("usd", "pct", "risk_usd", "risk_pct")
 RISK_MODES = ("risk_usd", "risk_pct")
@@ -404,11 +407,12 @@ def run(j, quotes: dict, *, clock=time.time) -> dict:
             counts["refused"] += 1
             _log_retry(j, c, f"спред больше {MAX_SPREAD_TO_STOP:.0%} расстояния до стопа: сделка не открывается", now)
             continue
+        timeout_min = min(sim.settings()["timeout_min"], LIMIT_CANDLES * TF_MS[c["tf"]] // 60_000)
         try:
             r = sim.open(symbol=c["symbol"], side=c["side"], leverage=p["leverage"], size_mode=p["size_mode"],
                          size=p["size"], stop=c["stop"], take=c["take"], entry_mode=cfg["entry"],
                          limit_price=c["entry"] if cfg["entry"] == "limit" else None, quotes=quotes,
-                         timeout_min=min(sim.settings()["timeout_min"], LIMIT_CANDLES * TF_MS[c["tf"]] // 60_000),
+                         timeout_min=timeout_min,
                          now_ms=now, source=SOURCE, scenario=c["key"], strategy=c["strategy"], profile=profile)
         except (RK.RiskBlocked, F.FuturesRetry) as exc:      # временная причина: сценарий не списывается
             counts["refused"] += 1
@@ -437,8 +441,11 @@ def run(j, quotes: dict, *, clock=time.time) -> dict:
                              f"цель 1:{cfg['rr']}, R:R после комиссий {rr_txt}{risk_txt}", now)
         try:
             tf_state = ((coins.get(c["symbol"]) or {}).get("tfs") or {}).get(c["tf"])
-            save_card(j, c["key"], r["position_id"], DC.build(c, {**p, "entry": r["entry_price"]}, cfg, tf_state, rr),
-                      now, send=cfg["tg"])
+            card = DC.build(c, {**p, "entry": r["entry_price"]}, cfg, tf_state, rr)
+            card["status"] = r["status"]
+            if r["status"] == F.PENDING:
+                card["timeout_min"] = timeout_min
+            save_card(j, c["key"], r["position_id"], card, now, send=cfg["tg"])
         except Exception:                                   # noqa: BLE001 — карточка не должна мешать сделке
             log.exception("Автоторговля: карточка решения %s не собрана", c["key"])
     return {"status": "error" if counts["errors"] else "ok", **counts}
@@ -448,6 +455,10 @@ def _cards(j):
     with j._lock:  # noqa: SLF001
         db = j._db()  # noqa: SLF001
         db.executescript(CARDS_SCHEMA)
+        have = {r[1] for r in db.execute("PRAGMA table_info(futures_cards)").fetchall()}
+        for col in CARD_COLS:
+            if col not in have:
+                db.execute(f"ALTER TABLE futures_cards ADD COLUMN {col} INTEGER")
         db.commit()
     return j._db()  # noqa: SLF001
 
@@ -488,6 +499,59 @@ def card_sent(j, scenario: str, now_ms: int) -> None:
     with j._lock:  # noqa: SLF001
         db.execute("UPDATE futures_cards SET tg_at_ms=? WHERE scenario=? AND tg_at_ms IS NULL", (now_ms, scenario))
         db.commit()
+
+
+#: ключ уведомления: «fill:<позиция>» или «end:<позиция>» (у ключа сценария первым идёт символ монеты)
+NOTICE_COL = {"fill": "fill_tg_ms", "end": "end_tg_ms"}
+
+
+def notices_to_send(j, now_ms: int) -> list[tuple[str, str]]:
+    """(ключ, текст) коротких уведомлений о судьбе заявок и сделок агентов, по карточкам, уже ушедшим в Telegram:
+    лимитная заявка исполнилась; заявка истекла или отменена; позиция закрылась. Только события не старше
+    TG_WINDOW_MS — после сбоя старые не досылаются пачкой. По порядку событий, исполнение раньше закрытия."""
+    if not settings(j)["tg"]:
+        return []
+    db = _cards(j)
+    with j._lock:  # noqa: SLF001
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='futures_positions'").fetchone():
+            return []
+        since = now_ms - TG_WINDOW_MS
+        rows = [dict(r) for r in db.execute(
+            "SELECT p.*, c.fill_tg_ms AS fill_sent, c.end_tg_ms AS end_sent FROM futures_cards c "
+            "JOIN futures_positions p ON p.position_id = c.position_id WHERE c.tg_at_ms > 0 AND ("
+            "(c.fill_tg_ms IS NULL AND p.entry_mode = 'limit' AND p.filled_at_ms >= ?) OR "
+            "(c.end_tg_ms IS NULL AND p.status IN (?, ?, ?) AND p.closed_at_ms >= ?))",
+            (since, F.CLOSED, F.EXPIRED, F.CANCELLED, since)).fetchall()]
+    out = []
+    for p in rows:
+        pid = p["position_id"]
+        if p["fill_sent"] is None and p["entry_mode"] == "limit" and int(p["filled_at_ms"] or 0) >= since:
+            out.append((int(p["filled_at_ms"]), 0, f"fill:{pid}", DC.fill_text(p)))
+        if p["end_sent"] is None and p["status"] in (F.CLOSED, F.EXPIRED, F.CANCELLED) \
+                and int(p["closed_at_ms"] or 0) >= since:
+            out.append((int(p["closed_at_ms"]), 1, f"end:{pid}", DC.end_text(p)))
+    return [(k, t) for _, _, k, t in sorted(out)]
+
+
+def notice_sent(j, key: str, now_ms: int) -> None:
+    kind, pid = key.split(":", 1)
+    col = NOTICE_COL[kind]
+    db = _cards(j)
+    with j._lock:  # noqa: SLF001
+        db.execute(f"UPDATE futures_cards SET {col}=? WHERE position_id=? AND {col} IS NULL", (now_ms, pid))
+        db.commit()
+
+
+def outbox(j, now_ms: int) -> list[tuple[str, str]]:
+    """Всё, что ждёт отправки в Telegram: сначала новые карточки решений, затем уведомления о судьбе заявок."""
+    return cards_to_send(j, now_ms) + notices_to_send(j, now_ms)
+
+
+def outbox_sent(j, key: str, now_ms: int) -> None:
+    if key.split(":", 1)[0] in NOTICE_COL:
+        notice_sent(j, key, now_ms)
+    else:
+        card_sent(j, key, now_ms)
 
 
 #: значения отметки сценария (fut_auto:<ключ>) → сделка по этой свече уже была или больше не нужна

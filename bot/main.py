@@ -236,17 +236,21 @@ async def _futures_loop(bot: Bot) -> None:
                         res = await asyncio.to_thread(_auto, quotes)
                         if res.get("opened") or res.get("errors"):
                             logging.info("Автоторговля агентов (виртуальные фьючерсы): %s", res)
-                        await _send_cards(bot)
                 elif _fa.no_quotes_should_log(no_quotes_state, _time.monotonic()):
                     logging.warning("Виртуальные фьючерсы: котировок нет — стопы, цели и ликвидации не проверяются "
                                     "(открытых позиций и заявок: %s, автоторговля: %s)", active, auto)
         except Exception:
             logging.exception("Ошибка проверки виртуальных фьючерсов")
+        try:                                    # и после закрытия последней позиции, и при выключенной автоторговле
+            await _send_cards(bot)
+        except Exception:
+            logging.exception("Ошибка отправки карточек и уведомлений о сделках в Telegram")
         await asyncio.sleep(FUTURES_TICK_SEC)
 
 
 async def _send_cards(bot: Bot) -> None:
-    """Карточки решений агентов — владельцам в Telegram, по одной на сценарий (переключатель в «Настройках»)."""
+    """Карточки решений агентов и уведомления о судьбе их заявок и сделок (исполнена, отменена, закрыта) —
+    владельцам в Telegram, каждое один раз (переключатель в «Настройках»)."""
     import time as _time
 
     from core import roles
@@ -256,14 +260,14 @@ async def _send_cards(bot: Bot) -> None:
     def _pending() -> list:
         j = Journal()
         try:
-            return _FA.cards_to_send(j, int(_time.time() * 1000))
+            return _FA.outbox(j, int(_time.time() * 1000))
         finally:
             j.close()
 
-    def _done(scenario: str) -> None:
+    def _done(key: str) -> None:
         j = Journal()
         try:
-            _FA.card_sent(j, scenario, int(_time.time() * 1000))
+            _FA.outbox_sent(j, key, int(_time.time() * 1000))
         finally:
             j.close()
 
@@ -277,7 +281,7 @@ async def _send_cards(bot: Bot) -> None:
                 await bot.send_message(uid, text)
                 sent = True
             except Exception as exc:                    # noqa: BLE001 — повтор на следующем проходе (окно 15 минут)
-                logging.warning("Карточка решения %s не отправлена в Telegram: %s", scenario, type(exc).__name__)
+                logging.warning("Сообщение %s не отправлено в Telegram: %s", scenario, type(exc).__name__)
         if sent:
             await asyncio.to_thread(_done, scenario)
 

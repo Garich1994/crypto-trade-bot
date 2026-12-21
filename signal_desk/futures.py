@@ -153,6 +153,17 @@ def public(p: dict) -> dict:
     return {**{k: p[k] for k in PUBLIC}, "tf": scenario_tf(p["scenario"])}
 
 
+ENDED_WINDOW_MS = 24 * 3_600_000   # «Заявки»: истёкшие и отменённые лимитные заявки за последние сутки
+
+
+def end_reason(p: dict) -> str:
+    """Почему лимитная заявка не исполнилась — коротко, для экрана и Telegram."""
+    if p["status"] == EXPIRED:
+        minutes = round((int(p["expires_at_ms"] or 0) - int(p["created_at_ms"])) / 60_000)
+        return f"истёк срок {minutes} мин, цена не дошла до входа"
+    return p.get("exit_reason") or "заявка отменена"
+
+
 def _quote(quotes: dict, symbol: str):
     """(bid, ask) или None, если котировки нет или она неположительна."""
     q = quotes.get(symbol) if quotes else None
@@ -507,7 +518,8 @@ class FuturesSim:
 
     def view(self, quotes: dict) -> dict:
         rows = self._all("ORDER BY created_at_ms DESC")
-        open_, pend, closed = [], [], []
+        open_, pend, closed, ended = [], [], [], []
+        since = self._now() - ENDED_WINDOW_MS
         unreal, unmarked = 0.0, []
         for p in rows:
             item = public(p)
@@ -524,6 +536,9 @@ class FuturesSim:
                 pend.append(item)
             elif p["status"] == CLOSED:
                 closed.append(item)
+            elif p["status"] in (EXPIRED, CANCELLED) and int(p["closed_at_ms"] or 0) >= since:
+                ended.append({**item, "reason": end_reason(p)})
+        ended.sort(key=lambda x: -int(x["closed_at_ms"]))
         realized = self._realized_net()
         margin = self._margin_in_use()
         equity = self.capital + realized + unreal if not unmarked else None
@@ -533,7 +548,7 @@ class FuturesSim:
                             "unrealized_net_usd": round(unreal, 2) if not unmarked else None,
                             "equity_usd": round(equity, 2) if equity is not None else None,
                             "unmarked": unmarked},
-                "open": open_, "pending": pend, "closed": closed[:100]}
+                "open": open_, "pending": pend, "closed": closed[:100], "ended": ended[:50]}
 
     def stats(self) -> dict:
         rows = self._all()

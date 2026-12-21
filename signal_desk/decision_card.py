@@ -67,5 +67,49 @@ def lines(card: dict) -> list[str]:
     return out
 
 
+def header(card: dict) -> str | None:
+    """Шапка для Telegram: лимитная заявка ждёт цену или позиция открыта сразу. У карточек до PR 64 статуса нет."""
+    st = card.get("status")
+    if st == F.PENDING:
+        return f"⏳ ЛИМИТНАЯ ЗАЯВКА (ждёт цену входа, срок {card.get('timeout_min')} мин)"
+    if st == F.OPEN:
+        return "✅ ПОЗИЦИЯ ОТКРЫТА"
+    return None
+
+
 def text(card: dict) -> str:
-    return "\n".join(lines(card)) + "\n\nВиртуальные фьючерсы, заявки брокеру не отправляются."
+    head = header(card)
+    return ((head + "\n\n") if head else "") + "\n".join(lines(card)) + \
+        "\n\nВиртуальные фьючерсы, заявки брокеру не отправляются."
+
+
+#: заголовок уведомления о закрытии по причине выхода (futures._exit_trigger, ручное закрытие, срок 15M)
+CLOSE_HEAD = {"take": "🎯 ЗАКРЫТО ПО ЦЕЛИ", "stop": "🛑 ЗАКРЫТО ПО СТОПУ", "liquidation": "💥 ЛИКВИДАЦИЯ",
+              "вручную": "✋ ЗАКРЫТО ВРУЧНУЮ", F.TIME_EXIT_TEXT: "⌛ ЗАКРЫТО ПО СРОКУ (48 свечей 15M)"}
+
+
+def _signed(x: float, unit: str = "") -> str:
+    """+$1 234,50 / −2,15 — знак, пробел между тысячами, запятая в дробной части."""
+    sign = "+" if x > 0 else "−" if x < 0 else ""
+    return sign + unit + f"{abs(x):,.2f}".replace(",", " ").replace(".", ",")
+
+
+def _who(p: dict) -> str:
+    tf = F.scenario_tf(p.get("scenario"))
+    return " · ".join(x for x in (f"{p['symbol']} {p['side'].upper()}", tf.upper() if tf else None, "демо") if x)
+
+
+def fill_text(p: dict) -> str:
+    """Лимитная заявка исполнилась (p — строка futures_positions)."""
+    return (f"✅ ЗАЯВКА ИСПОЛНЕНА → позиция открыта\n{_who(p)}\n"
+            f"Вход {px(p['entry_price'])} · стоп {px(p['stop_price'])} · цель {px(p['take_price'])}")
+
+
+def end_text(p: dict) -> str:
+    """Заявка истекла или отменена, либо позиция закрылась: что случилось и чистый результат."""
+    if p["status"] in (F.EXPIRED, F.CANCELLED):
+        return f"❌ ЗАЯВКА ОТМЕНЕНА\n{_who(p)}\nПричина: {F.end_reason(p)}"
+    net = float(p["net_pnl_usd"] or 0)
+    pct = net / float(p["margin_usd"]) * 100 if p["margin_usd"] else 0.0
+    return (f"{CLOSE_HEAD.get(p['exit_reason'], 'ЗАКРЫТО: ' + str(p['exit_reason']))}\n{_who(p)}\n"
+            f"{px(p['entry_price'])} → {px(p['exit_price'])} · чистый PnL {_signed(net, '$')} ({_signed(pct)}%)")
