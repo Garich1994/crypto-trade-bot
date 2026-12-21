@@ -10,20 +10,29 @@
   • общая экспозиция не больше MAX_EXPOSURE_USD;
   • при совокупном дневном результате (реализованном + нереализованном) не больше −DAILY_LOSS_USD новые позиции запрещены;
   • не больше одной активной позиции по одной монете на одном брокерском счёте (Gemini и Alpaca раздельно).
+
+Виртуальные фьючерсы (решение владельца, 21.12.2026): число позиций — настройка агентов (1–15, по умолчанию 10), общая
+экспозиция — это число × MAX_POSITION_USD. Места у них свои: они не занимают места Gemini, Alpaca Paper и R4, у которых
+остаются MAX_OPEN и MAX_EXPOSURE_USD на всех. Лимит позиции и дневной лимит убытка — общие, по всем счетам вместе.
 """
 from __future__ import annotations
 
+import logging
 import sqlite3
 import threading
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
+log = logging.getLogger(__name__)
 MAX_POSITION_USD = 1000.0
 MAX_OPEN = 3
 MAX_EXPOSURE_USD = 3000.0
 DAILY_LOSS_USD = 100.0
+FUTURES_MAX_OPEN_KEY = "futures_auto_max_open"
+FUTURES_MAX_OPEN_DEFAULT = 10
+FUTURES_MAX_OPEN_CEIL = 15
 RESERVE_TTL_MS = 10 * 60_000          # резерв без позиции старше этого срока считается брошенным и снимается
 MARK_TTL_S = 180                      # оценка нереализованного результата чужого счёта должна быть не старше
 GEMINI_BOOKS = ("signals", "trend", "main", "experimental")
@@ -65,6 +74,18 @@ class Limits:
     daily_loss_usd: float = DAILY_LOSS_USD
 
 
+def futures_max_open(journal) -> int:
+    """Сколько позиций и заявок одновременно держат виртуальные фьючерсы (настройка агентов)."""
+    s = journal.get_setting(FUTURES_MAX_OPEN_KEY)
+    if s is None:
+        return FUTURES_MAX_OPEN_DEFAULT
+    v = str(s["value"])
+    if v.isdigit() and 1 <= int(v) <= FUTURES_MAX_OPEN_CEIL:
+        return int(v)
+    log.warning("настройка числа позиций фьючерсов повреждена — действует прежний лимит %d", MAX_OPEN)
+    return MAX_OPEN
+
+
 class RiskManager:
     def __init__(self, journal, *, gemini_path=None, clock=time.time, limits: Limits | None = None):
         self.journal = journal
@@ -72,6 +93,19 @@ class RiskManager:
         self.clock = clock
         self.lim = limits or Limits()
         self.journal._db().executescript(SCHEMA)  # noqa: SLF001 — таблицы резерва живут в журнале
+
+    def limits(self, account: str) -> Limits:
+        """Лимиты счёта: у фьючерсов число позиций и экспозиция — по настройке агентов, остальное общее."""
+        if account != "futures":
+            return self.lim
+        n = futures_max_open(self.journal)
+        return replace(self.lim, max_open=n, max_exposure_usd=n * self.lim.max_position_usd)
+
+    @staticmethod
+    def _pool(snap: dict, account: str) -> tuple[int, float]:
+        """(занято мест, экспозиция) там, где считается лимит счёта: фьючерсы отдельно, остальные счета вместе."""
+        own = [i["usd"] for i in snap["items"] if (i["account"] == "futures") == (account == "futures")]
+        return len(own), round(sum(own), 2)
 
     # ------------------------------------------------------------------ чтение состояния
     def _now_ms(self) -> int:
@@ -193,22 +227,22 @@ class RiskManager:
         if account not in ACCOUNTS:
             raise ValueError(f"неизвестный счёт {account}")
         now_ms = self._now_ms() if now_ms is None else now_ms
+        usd, lim = float(usd), self.limits(account)       # до блокировки: настройка читается под той же блокировкой журнала
         with _LOCK, self.journal._lock:  # noqa: SLF001
             snap = self.snapshot(now_ms)
             self._write_mark(account, own_unrealized, now_ms)
             unreal = own_unrealized + self._other_unrealized(account, snap, now_ms)
             daily = snap["realized_today"] + unreal
-            usd = float(usd)
-            if usd > self.lim.max_position_usd:
-                raise RiskBlocked(f"сумма ${usd:,.0f} больше лимита позиции ${self.lim.max_position_usd:,.0f}")
-            if daily <= -self.lim.daily_loss_usd:
-                raise RiskBlocked(f"дневной результат ${daily:,.2f} при лимите −${self.lim.daily_loss_usd:,.0f}: "
+            count, exposure = self._pool(snap, account)
+            if usd > lim.max_position_usd:
+                raise RiskBlocked(f"сумма ${usd:,.0f} больше лимита позиции ${lim.max_position_usd:,.0f}")
+            if daily <= -lim.daily_loss_usd:
+                raise RiskBlocked(f"дневной результат ${daily:,.2f} при лимите −${lim.daily_loss_usd:,.0f}: "
                                   "новые позиции запрещены")
-            if snap["count"] + 1 > self.lim.max_open:
-                raise RiskBlocked(f"открыто {snap['count']} из {self.lim.max_open} позиций (с учётом ожидающих заявок)")
-            if snap["exposure"] + usd > self.lim.max_exposure_usd:
-                raise RiskBlocked(f"экспозиция ${snap['exposure'] + usd:,.0f} превысила бы лимит "
-                                  f"${self.lim.max_exposure_usd:,.0f}")
+            if count + 1 > lim.max_open:
+                raise RiskBlocked(f"открыто {count} из {lim.max_open} позиций (с учётом ожидающих заявок)")
+            if exposure + usd > lim.max_exposure_usd:
+                raise RiskBlocked(f"экспозиция ${exposure + usd:,.0f} превысила бы лимит ${lim.max_exposure_usd:,.0f}")
             if any(i["account"] == account and i["symbol"] == symbol for i in snap["items"]):
                 raise RiskBlocked(f"по {symbol} уже есть активная позиция на счёте {account}")
             res_id = "rr_" + uuid.uuid4().hex[:16]
@@ -237,11 +271,13 @@ class RiskManager:
         with _LOCK, self.journal._lock:  # noqa: SLF001
             self._write_mark(account, unrealized_usd, self._now_ms())
 
-    def status(self) -> dict:
-        snap = self.snapshot()
-        return {"limits": {"max_position_usd": self.lim.max_position_usd, "max_open": self.lim.max_open,
-                           "max_exposure_usd": self.lim.max_exposure_usd, "daily_loss_usd": self.lim.daily_loss_usd},
-                "open": snap["count"], "exposure_usd": snap["exposure"], "realized_today_usd": snap["realized_today"],
+    def status(self, account: str) -> dict:
+        """Лимиты счёта и занятые места его пула; дневной результат и список позиций — по всем счетам."""
+        snap, lim = self.snapshot(), self.limits(account)
+        count, exposure = self._pool(snap, account)
+        return {"limits": {"max_position_usd": lim.max_position_usd, "max_open": lim.max_open,
+                           "max_exposure_usd": lim.max_exposure_usd, "daily_loss_usd": lim.daily_loss_usd},
+                "open": count, "exposure_usd": exposure, "realized_today_usd": snap["realized_today"],
                 "items": [{k: v for k, v in i.items() if k != "res_id"} for i in snap["items"]]}
 
 

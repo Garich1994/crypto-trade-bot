@@ -13,6 +13,8 @@ from tests.helpers import fresh_env  # noqa: F401
 
 from market_data import transport as T
 from private_paper import PrivatePaper
+from signal_desk import futures as F
+from signal_desk import futures_auto as A
 from signal_desk import risk as RK
 from signal_desk import strategies as S
 from signal_desk.store import Journal
@@ -102,6 +104,72 @@ class RiskTests(unittest.TestCase):
         with self.assertRaisesRegex(RK.RiskBlocked, "экспозиция"):
             self.reserve(symbol="ETH/USD", usd=600)
         self.reserve(symbol="ETH/USD", usd=500)
+
+    # --- виртуальные фьючерсы: свои места, настройка 1–15 (решение владельца, 21.12.2026)
+    def add_futures(self, n, status="open", usd=1000.0, net=None, closed_ms=None):
+        F.FuturesSim(self.journal, clock=self.clock, risk=self.rm)            # создаёт таблицу
+        db = self.journal._db()  # noqa: SLF001
+        cols = {r[1]: r for r in db.execute("PRAGMA table_info(futures_positions)")}
+        for i in range(n):
+            row = {"position_id": f"f{status}{i}", "symbol": f"F{i}/USD", "status": status, "notional_usd": usd,
+                   "net_pnl_usd": net, "closed_at_ms": closed_ms}
+            for name, c in cols.items():                                      # обязательные поля схемы — заглушки
+                if c[3] and c[4] is None and name not in row:
+                    row[name] = "long" if name == "side" else 1
+            db.execute(f"INSERT INTO futures_positions({', '.join(row)}) VALUES({', '.join('?' * len(row))})", list(row.values()))
+        db.commit()
+
+    def test_futures_hold_ten_positions_and_ten_thousand_by_default(self):
+        self.assertEqual(self.rm.limits("futures"), RK.Limits(1000.0, 10, 10_000.0, 100.0))
+        self.add_futures(9)
+        self.reserve(account="futures", symbol="X1/USD", usd=1000)            # десятая: ровно $10 000
+        with self.assertRaisesRegex(RK.RiskBlocked, "открыто 10 из 10"):
+            self.reserve(account="futures", symbol="X2/USD", usd=10)
+
+    def test_futures_limit_follows_the_setting(self):
+        for n in (1, 4, 15):
+            A.set_settings(self.journal, max_open=n, by="t")
+            lim = self.rm.limits("futures")
+            self.assertEqual((lim.max_open, lim.max_exposure_usd, lim.max_position_usd, lim.daily_loss_usd), (n, n * 1000.0, 1000.0, 100.0))
+        self.add_futures(15)
+        with self.assertRaisesRegex(RK.RiskBlocked, "открыто 15 из 15"):
+            self.reserve(account="futures", symbol="X1/USD", usd=10)
+        A.set_settings(self.journal, max_open=5, by="t")                      # уменьшили ниже открытого: новых нет
+        with self.assertRaisesRegex(RK.RiskBlocked, "открыто 15 из 5"):
+            self.reserve(account="futures", symbol="X1/USD", usd=10)
+
+    def test_futures_setting_out_of_range_is_rejected(self):
+        for bad in (0, 16, -1, 2.5, "abc", None.__class__, True):
+            with self.assertRaises(F.FuturesError):
+                A.set_settings(self.journal, max_open=bad, by="t")
+        self.assertEqual(A.settings(self.journal)["max_open"], 10)
+        self.journal.set_setting(RK.FUTURES_MAX_OPEN_KEY, "999", "t")          # повреждённое значение лимит не поднимает
+        with self.assertLogs("signal_desk.risk", level="WARNING"):
+            self.assertEqual(self.rm.limits("futures").max_open, 3)
+
+    def test_futures_keep_position_cap_and_one_position_per_coin(self):
+        with self.assertRaisesRegex(RK.RiskBlocked, "больше лимита позиции"):
+            self.reserve(account="futures", usd=1001)
+        self.reserve(account="futures", symbol="BTC/USD", usd=500)
+        with self.assertRaisesRegex(RK.RiskBlocked, "уже есть активная позиция"):
+            self.reserve(account="futures", symbol="BTC/USD", usd=500)
+
+    def test_daily_stop_100_is_kept_for_futures(self):
+        self.add_futures(4, status="closed", net=-15.0, closed_ms=int(NOW * 1000))   # −60 за день
+        with self.assertRaisesRegex(RK.RiskBlocked, "дневной результат"):
+            self.reserve(account="futures", usd=100, own=-40.0)
+        self.reserve(account="futures", usd=100, own=-39.0)
+
+    def test_other_accounts_keep_three_places_and_3000(self):
+        """Десять фьючерсных позиций не отнимают места у Gemini, Alpaca Paper и R4 и не добавляют им новых."""
+        self.assertEqual((self.rm.limits("alpaca"), self.rm.limits("gemini")), (RK.Limits(), RK.Limits()))
+        self.add_futures(10)
+        self.rm.refresh_mark("futures", 0.0)
+        for s in ("BTC/USD", "ETH/USD", "SOL/USD"):
+            self.reserve(symbol=s, usd=1000)
+        with self.assertRaisesRegex(RK.RiskBlocked, "открыто 3 из 3"):
+            self.reserve(symbol="XRP/USD", usd=10)
+        self.assertEqual((self.rm.status("alpaca")["open"], self.rm.status("futures")["open"]), (3, 10))
 
     def test_one_position_per_coin_per_broker_account(self):
         self.add_alpaca("ap_1", "BTC/USD", 300, qty=0.005, entry=60000)
