@@ -525,10 +525,11 @@ def notices_to_send(j, now_ms: int) -> list[tuple[str, str]]:
     out = []
     for p in rows:
         pid = p["position_id"]
-        if p["fill_sent"] is None and p["entry_mode"] == "limit" and int(p["filled_at_ms"] or 0) >= since:
+        if p["fill_sent"] is None and p["entry_mode"] == "limit" and p["filled_at_ms"] is not None \
+                and int(p["filled_at_ms"]) >= since:
             out.append((int(p["filled_at_ms"]), 0, f"fill:{pid}", DC.fill_text(p)))
         if p["end_sent"] is None and p["status"] in (F.CLOSED, F.EXPIRED, F.CANCELLED) \
-                and int(p["closed_at_ms"] or 0) >= since:
+                and p["closed_at_ms"] is not None and int(p["closed_at_ms"]) >= since:
             out.append((int(p["closed_at_ms"]), 1, f"end:{pid}", DC.end_text(p)))
     return [(k, t) for _, _, k, t in sorted(out)]
 

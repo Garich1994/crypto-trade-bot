@@ -771,6 +771,16 @@ class Lifecycle(LeverageGuardAndCards):
         self.assertEqual(text.splitlines(), ["❌ ЗАЯВКА ОТМЕНЕНА", "BTC/USD LONG · 4H · демо",
                                              f"Причина: истёк срок {minutes} мин, цена не дошла до входа"])
 
+    def test_unfilled_limit_has_no_fill_notice_even_with_huge_window(self):
+        pid, _ = self.opened("limit", self.LIMIT_Q)
+        self.sim().cancel(pid, now_ms=NOW_MS + 60_000)
+        win = A.TG_WINDOW_MS
+        try:
+            A.TG_WINDOW_MS = 10 ** 13                        # окно больше эпохи: since < 0, filled_at_ms пуст
+            self.assertEqual([k for k, _ in A.outbox(self.journal, NOW_MS + 70_000)], [f"end:{pid}"])
+        finally:
+            A.TG_WINDOW_MS = win
+
     def test_owner_cancel_reason(self):
         pid, _ = self.opened("limit", self.LIMIT_Q)
         self.sim().cancel(pid, now_ms=NOW_MS + 60_000)
