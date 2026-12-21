@@ -62,10 +62,11 @@ class Journal(unittest.TestCase):
 
     def test_secrets_scrubbed(self):
         tok = "1234567890:AAH" + "x" * 33
-        e = self.j.append(ev(payload={"token": "abc", "note": f"bot {tok}", "nested": {"api_key": "k"},
+        e = self.j.append(ev(payload={"token": "synthetic-token-Zq7", "note": f"bot {tok}", "nested": {"api_key": "k"},
                                       "h": "Bearer abcdefghijklmnop"}))
         body = json.dumps(self.j.query(Viewer(None, is_owner=True))["events"], ensure_ascii=False)
-        for s in ("abc", tok, '"k"', "abcdefghijklmnop"):
+        # не «abc»: три hex-символа случайно встречаются в UUID события, и тест падал без причины
+        for s in ("synthetic-token-Zq7", tok, '"k"', "abcdefghijklmnop"):
             self.assertNotIn(s, body)
         self.assertEqual(e["payload"]["token"], "[скрыто]")
         key, digest = "A1b2" * 16, "sha256:" + "ab12" * 16

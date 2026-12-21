@@ -1,8 +1,10 @@
 FROM python:3.11-slim
 
-# Не писать .pyc, не буферизовать логи.
+# Не писать .pyc, не буферизовать логи. MALLOC_ARENA_MAX: по умолчанию glibc заводит до 8 областей памяти на ядро, и
+# после обходов монет в фоновых потоках освобождённая память остаётся за процессом.
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
+    MALLOC_ARENA_MAX=2 \
     MINIAPP_HOST=0.0.0.0 \
     MINIAPP_PORT=8080
 

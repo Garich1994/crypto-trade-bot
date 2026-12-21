@@ -1,14 +1,16 @@
-// Рынок — простой терминал: монеты площадки (Gemini или Alpaca, личный режим владельца), крупный график выбранной
+// Рынок — простой терминал: монеты Kraken (Топ-N обхода агентов), Gemini или Alpaca (личный режим владельца), график выбранной
 // монеты и короткий вывод; подробный разбор, слои графика и сделка вручную свёрнуты. Ручная демопозиция: Gemini — виртуальный
 // счёт (реальных заявок нет), Alpaca — заявка на paper-счёте Alpaca (деньги демонстрационные).
 import { el, num, usd, ago, load, post, toast, invalidate, busy, empty, fold } from "../core.js";
 import { lib, css, whenSized, options } from "../chart.js";
-import { venue, setVenue, vq, venueBar } from "../venue.js";
+import { venue, setVenue, vq, venueBar, coinQuery } from "../venue.js";
 
-const SYMS = { gemini: "BTCUSD", alpaca: "BTC/USD" };
+const SYMS = { kraken: "BTC/USD", gemini: "BTCUSD", alpaca: "BTC/USD" };
 let SYM = "BTCUSD";
 let TF = "4h";
 let Q = "";
+let SCOPE = "all";                                      // Kraken: main — основные 10, all — Топ-N
+const PAGE = 30;                                        // строк списка монет сразу, дальше — по кнопке
 let CHART = null;
 // 5M — только просмотр графика, 15M — ещё и автоторговля виртуальными фьючерсами: Gemini — пять монет анализа, Alpaca — четыре основные
 const DETAIL = { gemini: ["BTCUSD", "ETHUSD", "SOLUSD", "XRPUSD", "DOGEUSD"], alpaca: ["BTC/USD", "ETH/USD", "SOL/USD", "XRP/USD"] };
@@ -189,6 +191,7 @@ function five(d) {
 }
 
 function manual(d, info) {
+  if (d.venue === "kraken") return el("div", { class: "muted" }, "По монетам Kraken сделки открывают агенты — виртуальные фьючерсы. Вручную — на экране «Сделки» (основные 10 монет).");
   const alp = d.venue === "alpaca";
   if (!d.live) return el("div", { class: "muted" }, "Демосделки — только по 20 самым торгуемым монетам (нужен поток котировок).");
   if (alp && info && !info.configured) return el("div", { class: "muted" }, "Демосделки Alpaca: " + info.text);
@@ -219,7 +222,7 @@ function manual(d, info) {
 const $in = (label) => label.querySelector("input");
 
 export async function render(box, { force }) {
-  const mv = location.hash.match(/[?&]v=(gemini|alpaca)/);
+  const mv = location.hash.match(/[?&]v=(kraken|gemini|alpaca)/);
   if (mv) setVenue(mv[1]);
   const V = venue();
   const m = location.hash.match(/[?&]s=([A-Za-z0-9%/]+)/);
@@ -229,29 +232,44 @@ export async function render(box, { force }) {
   const hit = coins.find((c) => c.symbol === SYMS[V] || c.base === SYMS[V]);
   if (hit) SYMS[V] = hit.symbol; else if (coins.length) SYMS[V] = coins[0].symbol;
   SYM = SYMS[V];
-  if (INTRADAY.includes(TF) && !(DETAIL[V] || []).includes(SYM)) TF = "4h";
+  if (V !== "kraken" && INTRADAY.includes(TF) && !(DETAIL[V] || []).includes(SYM)) TF = "4h";
   const vinfo = (ov.venues || {})[V];
   const vb = venueBar(V, ov.venues);
   if (!coins.length) {
-    box.replaceChildren(el("div", { class: "tm" }, vb, empty(V === "alpaca"
+    box.replaceChildren(el("div", { class: "tm" }, vb, empty(V === "kraken"
+      ? "Первый обход монет Kraken ещё не закончен: он идёт около двух минут после закрытия 15-минутной свечи." : V === "alpaca"
       ? "Первый обход монет Alpaca ещё идёт: история свечей загружается по 3 монеты в минуту, затем каждую минуту разбираются 8 монет."
       : "Первый обход монет ещё идёт: каждую минуту разбираются 8 монет, полный круг — около 10 минут после начала часа.")));
     return null;
   }
   const list = el("div", { class: "list" });
-  const fill = () => list.replaceChildren(...coins.filter((c) => !Q || c.base.includes(Q.toUpperCase())).map((c) => {
-    const [cls, t] = stText((c.tfs["4h"] || {}).status);
+  let limit = PAGE;
+  const row = (c) => {
+    const wide = c.thin && c.note;
+    const [cls, t] = wide ? ["muted", "широкий спред"] : stText(c.best || (c.tfs["4h"] || {}).status);
     // Название монеты переносится, а не обрезается: колонка имени — minmax(0, 1fr), без nowrap и без обрезки.
     const wrap = "min-width:0;white-space:normal;overflow-wrap:anywhere";
     const b = el("button", { class: "coin" + (c.thin ? " thin" : ""), "aria-current": String(c.symbol === SYM),
-      title: c.thin ? "тонкий рынок: демосделок нет" : "", style: `${wrap};grid-template-columns:minmax(0,1fr) auto` },
+      title: c.note || (c.thin ? "тонкий рынок: демосделок нет" : ""), style: `${wrap};grid-template-columns:minmax(0,1fr) auto` },
       el("b", { style: wrap }, c.base), el("span", { class: "px" }, px(c.price)),
-      el("small", { class: cls, style: wrap }, t + (c.thin ? " · тонкий рынок" : "")), el("small", { class: "px" }, chg(c.chg24h_pct)));
+      el("small", { class: cls, style: wrap }, t + (c.thin && !wide ? " · тонкий рынок" : "")), el("small", { class: "px" }, chg(c.chg24h_pct)));
     b.onclick = () => { SYMS[V] = c.symbol; history.replaceState(null, "", "#/market"); rerender(); };
     return b;
-  }));
+  };
+  const fill = () => {
+    const q = coinQuery(Q);
+    const rows = coins.filter((c) => (q ? c.base.includes(q) : V !== "kraken" || SCOPE === "all" || c.main));
+    const more = rows.length > limit ? el("button", { class: "sm" }, `Показать ещё ${Math.min(PAGE, rows.length - limit)} из ${rows.length - limit}`) : null;
+    if (more) more.onclick = () => { limit += PAGE; fill(); };
+    list.replaceChildren(...rows.slice(0, limit).map(row), ...(more ? [more] : []));
+  };
+  const scopeBar = ov.scopes ? el("div", { class: "seg" }, ...Object.entries(ov.scopes).map(([k, t]) => {
+    const b = el("button", { class: "sm", "aria-pressed": String(k === SCOPE) }, t);
+    b.onclick = () => { SCOPE = k; rerender(); };
+    return b;
+  })) : null;
   const search = el("input", { type: "search", placeholder: "Поиск монеты", value: Q, "aria-label": "Поиск монеты" });
-  search.oninput = () => { Q = search.value.trim(); fill(); };
+  search.oninput = () => { Q = search.value; limit = PAGE; fill(); };
   fill();
   const d = await load(`/api/owner/terminal/chart?symbol=${encodeURIComponent(SYM)}&tf=${TF}` + vq(V, "&"), 30000, force);
   const cur = coins.find((c) => c.symbol === SYM) || {};
@@ -266,9 +284,9 @@ export async function render(box, { force }) {
   const LC = await lib();
   const right = el("div", { class: "card pane" }, tfs, chartBox, five(d),
     LC ? fold("m-layers", "Слои графика", legend(LC, chartBox)) : null,
-    fold("m-manual", V === "alpaca" ? "Демосделка вручную (paper-счёт Alpaca)" : "Демосделка вручную (виртуальный счёт)", manual(d, vinfo)),
+    fold("m-manual", V === "kraken" ? "Сделки по этой монете" : V === "alpaca" ? "Демосделка вручную (paper-счёт Alpaca)" : "Демосделка вручную (виртуальный счёт)", manual(d, vinfo)),
     el("small", { class: "muted" }, `${d.source} · оборот ${usd(cur.liq_usd, 0)}/сутки · обновлено ${ago(cur.updated_at_ms)}`));
-  box.replaceChildren(el("div", { class: "tm" }, vb, el("div", { class: "split" }, el("div", { class: "coins" }, search, list), right)));
+  box.replaceChildren(el("div", { class: "tm" }, vb, el("div", { class: "split" }, el("div", { class: "coins" }, scopeBar, search, list, ov.scan ? el("small", { class: "muted", style: "display:block;padding:8px 12px" }, ov.scan) : null), right)));
   LAST = d;
   if (LC && d.rows && d.rows.length) draw(LC, chartBox, d); else chartBox.replaceChildren(empty("График недоступен: нет закрытых свечей"));
   return () => { if (CHART) { try { CHART.remove(); } catch { /* уже удалён */ } CHART = null; } };

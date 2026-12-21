@@ -1,7 +1,8 @@
 """Рыночные данные фьючерсного контура: Kraken (публичный REST, без ключей) — основной источник, Alpaca — резерв.
 
-Kraken: `https://api.kraken.com/0/public/Ticker` (лучшие bid/ask и последняя сделка всех 10 монет одним запросом) и
-`/OHLC` (свечи 5M–1D, одна пара на запрос, не больше 720 последних интервалов). Последняя свеча OHLC ещё не закрыта —
+Kraken: `https://api.kraken.com/0/public/Ticker` (лучшие bid/ask, последняя сделка и оборот нужных монет одним запросом) и
+`/OHLC` (свечи 5M–1D, одна пара на запрос, не больше 720 последних интервалов; ~1 запрос в секунду, при ответе «слишком
+много запросов» — пауза и повтор). Список монет — signal_desk.kraken_universe. Последняя свеча OHLC ещё не закрыта —
 она отбрасывается: анализ идёт только по закрытым свечам. Ошибки Kraken приходят в теле ответа (поле `error`) при HTTP 200.
 Source Policy: `kraken` — только личный режим владельца (решение владельца 2026-12-21), запросы — внутри owner_scope.
 
@@ -9,7 +10,7 @@ Source Policy: `kraken` — только личный режим владель�
 (brokers.alpaca.crypto.CryptoData), а в лог пишется предупреждение. Котировка резерва помечается `fallback: True`:
 симулятор исполняет по ней стоп, цель и лимитную заявку только после подтверждения временем (как ненормальный спред),
 а агенты по ней новых сделок не открывают — цены разных площадок различаются, и переключение источника не должно
-закрывать позиции. `MARKET_DATA_PRIMARY=alpaca` возвращает прежнюю схему (только Alpaca).
+закрывать позиции. У монет, которых на Alpaca нет, резерва нет: пока Kraken молчит, их стопы и цели не проверяются. `MARKET_DATA_PRIMARY=alpaca` возвращает прежнюю схему (только Alpaca).
 R4 и paper-счёт Alpaca этим модулем не пользуются: у них свой источник — Alpaca.
 """
 from __future__ import annotations
@@ -41,6 +42,8 @@ TIMEOUT_S = 8.0
 OHLC_GAP_S = 1.05          # публичный API Kraken — около одного запроса в секунду
 TICKER_TTL_S = 2.0         # одна котировка всех монет на 2 с: живая страница (5 с), цикл симулятора (15 с), экраны
 WARN_EVERY_S = 300.0
+BACKOFF_S = (3.0, 6.0, 12.0)       # паузы перед повтором после «Too many requests»
+LIMIT_MARKS = ("Too many requests", "Rate limit", "HTTP 429")
 LABEL = {"kraken": "Kraken", "alpaca": "Alpaca"}
 SOURCE_TEXT = {"kraken": "Kraken (спот, публичные данные) · личный режим владельца · только закрытые свечи",
                "alpaca": "Alpaca Crypto (площадка Alpaca) · личный режим владельца · только закрытые свечи"}
@@ -48,6 +51,31 @@ SOURCE_TEXT = {"kraken": "Kraken (спот, публичные данные) · 
 
 class KrakenError(RuntimeError):
     """Kraken не ответил, ответил ошибкой или не тем форматом."""
+
+
+class KrakenLimited(KrakenError):
+    """Kraken просит снизить частоту запросов."""
+
+
+def from_kraken(wsname: str) -> str:
+    """XBT/USD → BTC/USD, XDG/USD → DOGE/USD, остальные имена совпадают."""
+    base, quote = wsname.split("/")
+    names = {"XBT": "BTC", "XDG": "DOGE"}
+    return f"{names.get(base, base)}/{quote}"
+
+
+def pair_names(sym: str) -> tuple[str, tuple]:
+    """(имя пары в запросе, возможные ключи в ответе). Правило проверено на всех 670 USD-парах Kraken 2026-12-21:
+    имя — «БАЗАUSD», ключ — оно же или с приставками классов (XXRPZUSD)."""
+    if sym in PAIRS:
+        alt, key = PAIRS[sym]
+        return alt, (key, alt)
+    base = sym.split("/")[0]
+    return f"{base}USD", (f"{base}USD", f"X{base}ZUSD", f"Z{base}ZUSD", f"{base}ZUSD")
+
+
+def _pick(res: dict, keys: tuple):
+    return next((res[k] for k in keys if k in res), None)
 
 
 def primary() -> str:
@@ -105,7 +133,8 @@ class KrakenPublic:
 
     _gap_lock = threading.Lock()
     _last_call = 0.0
-    _ticker: tuple[float, dict] | None = None
+    _ticker: dict[str, tuple[float, dict | None]] = {}      # монета → (когда получена, котировка)
+    stats = {"requests": 0, "errors": 0, "rate_limited": 0}   # счётчики процесса: их разницу пишет обход
     _ticker_lock = threading.Lock()
 
     def __init__(self, get=None, *, clock=time.time, sleep=time.sleep, monotonic=time.monotonic):
@@ -113,15 +142,19 @@ class KrakenPublic:
 
     def _call(self, method: str, params: dict) -> dict:
         source_policy.check(SOURCE, "collect", "spot", host=BASE)
-        url = f"{BASE}/{method}?{urllib.parse.urlencode(params)}"
+        url = f"{BASE}/{method}" + (f"?{urllib.parse.urlencode(params)}" if params else "")
+        self.stats["requests"] += 1
         try:
             status, body = self.get(url, TIMEOUT_S)
         except Exception as exc:                         # noqa: BLE001 — сеть: причина уходит выше как KrakenError
+            self.stats["errors"] += 1
             raise KrakenError(f"{method}: {type(exc).__name__}: {str(exc)[:120]}") from exc
-        if status != 200 or not isinstance(body, dict):
-            raise KrakenError(f"{method}: HTTP {status}")
-        if body.get("error"):
-            raise KrakenError(f"{method}: {'; '.join(map(str, body['error']))[:200]}")
+        why = f"HTTP {status}" if status != 200 or not isinstance(body, dict) else \
+            "; ".join(map(str, body.get("error") or []))[:200]
+        if why:
+            limited = any(m in why for m in LIMIT_MARKS)
+            self.stats["rate_limited" if limited else "errors"] += 1
+            raise (KrakenLimited if limited else KrakenError)(f"{method}: {why}")
         res = body.get("result")
         if not isinstance(res, dict) or not res:
             raise KrakenError(f"{method}: пустой ответ")
@@ -135,40 +168,73 @@ class KrakenPublic:
             KrakenPublic._last_call = self.mono()
 
     # ------------------------------------------------------------------ котировки
-    def tickers(self) -> dict:
-        """Лучшие цены всех монет PAIRS одним запросом (кэш TICKER_TTL_S)."""
+    @staticmethod
+    def _quote(t, now_ms: int) -> dict | None:
+        try:
+            bid, ask, last = float(t["b"][0]), float(t["a"][0]), float(t["c"][0])
+            bid_sz, ask_sz = float(t["b"][2]), float(t["a"][2])
+        except (TypeError, KeyError, IndexError, ValueError):
+            return None                                          # пары нет в ответе: по ней — резерв
+        if bid <= 0 or ask < bid:
+            return None                                          # перевёрнутая или нулевая котировка — плохой тик
+        q = {"bid": bid, "ask": ask, "last": last, "t_ms": now_ms, "bid_size": bid_sz, "ask_size": ask_sz,
+             "spread_bps": round((ask - bid) / ((ask + bid) / 2) * 1e4, 2)}
+        try:
+            q["vol_usd"] = float(t["v"][1]) * float(t["p"][1])   # оборот за 24 ч: объём × средняя цена
+        except (TypeError, KeyError, IndexError, ValueError):
+            pass                                                 # без оборота котировка годится
+        return q
+
+    def tickers(self, symbols=None) -> dict:
+        """Лучшие цены монет (по умолчанию — PAIRS) одним запросом; полученные за последние TICKER_TTL_S не
+        запрашиваются. Kraken отвергает весь запрос из-за одной снятой с торгов пары — тогда берётся общий список."""
+        syms = list(dict.fromkeys(PAIRS if symbols is None else symbols))
         with KrakenPublic._ticker_lock:
-            hit = KrakenPublic._ticker
-            if hit and self.mono() - hit[0] < TICKER_TTL_S:
-                return hit[1]
-            res = self._call("Ticker", {"pair": ",".join(a for a, _ in PAIRS.values())})
-            now_ms, out = int(self.clock() * 1000), {}
-            for sym, (alt, key) in PAIRS.items():
-                t = res.get(key) or res.get(alt)
+            cache, now = KrakenPublic._ticker, self.mono()
+            for s in [s for s, (t, _) in cache.items() if now - t >= TICKER_TTL_S]:
+                del cache[s]
+            need = [s for s in syms if s not in cache]
+            if need:
                 try:
-                    bid, ask, last = float(t["b"][0]), float(t["a"][0]), float(t["c"][0])
-                    bid_sz, ask_sz = float(t["b"][2]), float(t["a"][2])
-                except (TypeError, KeyError, IndexError, ValueError):
-                    continue                                     # пары нет в ответе: по ней — резерв
-                if bid <= 0 or ask < bid:
-                    continue                                     # перевёрнутая или нулевая котировка — плохой тик
-                out[sym] = {"bid": bid, "ask": ask, "last": last, "t_ms": now_ms, "bid_size": bid_sz,
-                            "ask_size": ask_sz, "spread_bps": round((ask - bid) / ((ask + bid) / 2) * 1e4, 2)}
-            KrakenPublic._ticker = (self.mono(), out)
-            return out
+                    res = self._call("Ticker", {"pair": ",".join(pair_names(s)[0] for s in need)})
+                except KrakenError as exc:
+                    if "Unknown asset pair" not in str(exc):
+                        raise
+                    _warn("ticker-pair", f"Kraken: в запросе котировок есть пара, которой больше нет ({', '.join(need)[:200]})")
+                    res = self.all_tickers()
+                now, now_ms = self.mono(), int(self.clock() * 1000)
+                for s in need:
+                    cache[s] = (now, self._quote(_pick(res, pair_names(s)[1]), now_ms))
+            return {s: cache[s][1] for s in syms if cache[s][1]}
 
     def orderbooks(self, symbols) -> dict:
-        allq = self.tickers()
-        return {s: allq[s] for s in symbols if s in allq}
+        return self.tickers(symbols)
+
+    # ------------------------------------------------------------------ список пар
+    def asset_pairs(self) -> dict:
+        return self._call("AssetPairs", {})
+
+    def all_tickers(self) -> dict:
+        """Сырой ответ Ticker по всем парам Kraken (для оборота за сутки) — раз в сутки."""
+        return self._call("Ticker", {})
 
     # ------------------------------------------------------------------ свечи
     def ohlc(self, sym: str, tf: str, start_ms: int, end_ms: int | None = None) -> list:
         """[[open_ms, o, h, l, c, v], …] — только закрытые свечи (open + интервал ≤ сейчас), по возрастанию."""
-        alt, key = PAIRS[sym]
+        alt, keys = pair_names(sym)
         step = INTERVAL_MIN[tf] * 60_000
-        self._wait_gap()
-        res = self._call("OHLC", {"pair": alt, "interval": INTERVAL_MIN[tf], "since": max(0, start_ms // 1000 - 1)})
-        raw = res.get(key) or res.get(alt)
+        params = {"pair": alt, "interval": INTERVAL_MIN[tf], "since": max(0, start_ms // 1000 - 1)}
+        for pause in (*BACKOFF_S, None):
+            self._wait_gap()
+            try:
+                res = self._call("OHLC", params)
+                break
+            except KrakenLimited:
+                if pause is None:
+                    raise
+                _warn("limit", f"Kraken просит реже запрашивать свечи: пауза {pause:g} с и повтор")
+                self.sleep(pause)
+        raw = _pick(res, keys)
         if not isinstance(raw, list):
             raise KrakenError(f"OHLC {alt}: нет ряда в ответе")
         now = int(self.clock() * 1000)
@@ -190,13 +256,18 @@ class KrakenPublic:
         """{символ: свечи}. Монета, по которой Kraken не ответил, в результат не попадает (причина — в лог)."""
         out = {}
         for s in symbols:
-            if s not in PAIRS:
-                continue
             try:
                 out[s] = self.ohlc(s, tf, start_ms, end_ms)
             except KrakenError as exc:
                 _warn(f"ohlc:{s}:{tf}", f"Kraken: свечи {s} {tf} не получены — {exc}")
         return out
+
+
+def _on_alpaca(symbols) -> tuple[list, list]:
+    """(монеты, которые есть на Alpaca, остальные): неизвестная пара ломает общий запрос к резерву."""
+    from signal_desk.alpaca_venue import SYMBOLS as known
+    syms = list(symbols)
+    return [s for s in syms if s in known], [s for s in syms if s not in known]
 
 
 class Feed:
@@ -228,6 +299,14 @@ class Feed:
         if not rest:
             return out
         why = f"{type(err).__name__}: {str(err)[:160]}" if err else "нет пары в ответе"
+        rest, lone = _on_alpaca(rest)
+        if lone:
+            _warn("quotes-lone", f"Kraken: котировки {', '.join(lone)[:300]} не получены ({why}), на Alpaca этих монет "
+                                 "нет — их стопы и цели не проверяются до следующего ответа Kraken")
+        if not rest:
+            if not out and err:
+                raise KrakenError(f"котировок нет: Kraken — {why}; резерва по этим монетам нет") from err
+            return out
         _warn("quotes", f"Kraken: котировки {', '.join(rest)} не получены ({why}) — резерв Alpaca, "
                         "новые сделки агентов по ним не открываются")
         try:
@@ -248,7 +327,7 @@ class Feed:
 
     def fallback_bars(self, symbols, tf: str, start_ms: int, end_ms: int | None = None) -> dict:
         """Свечи резерва (Alpaca) — только когда основной источник Kraken; иначе резерва нет."""
-        syms = list(symbols)
+        syms, _ = _on_alpaca(symbols)
         if self.primary == "alpaca" or not syms:
             return {}
         _warn(f"bars:{tf}", f"Kraken: свечи {tf} по {', '.join(syms)} не получены — анализ по резерву Alpaca, "

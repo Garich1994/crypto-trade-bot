@@ -214,11 +214,19 @@ async def _futures_loop(bot: Bot) -> None:
         finally:
             j.close()
 
-    def _auto(quotes: dict) -> dict:
+    def _watch() -> tuple:
         from signal_desk import futures_auto as _FA
         j = Journal()
         try:
-            return _FA.run(j, quotes)
+            return _FA.watch(j)
+        finally:
+            j.close()
+
+    def _auto(quotes: dict, busy: set) -> dict:
+        from signal_desk import futures_auto as _FA
+        j = Journal()
+        try:
+            return _FA.run(j, quotes, busy=busy)
         finally:
             j.close()
 
@@ -228,12 +236,13 @@ async def _futures_loop(bot: Bot) -> None:
             active = await asyncio.to_thread(_active)
             auto = await asyncio.to_thread(_auto_on)
             if active or auto:
-                quotes = await asyncio.to_thread(_fa._quotes_sync, _F.SYMBOLS)  # noqa: SLF001
-                if quotes:
+                syms, busy = await asyncio.to_thread(_watch)      # только позиции, заявки и свежие сценарии
+                quotes = await asyncio.to_thread(_fa._quotes_sync, syms) if syms else {}  # noqa: SLF001
+                if quotes or not syms:                      # и без позиций: оценка счёта для Risk Manager обновляется
                     for e in await asyncio.to_thread(_tick, quotes):
                         logging.info("Виртуальные фьючерсы: %s", e)
                     if auto:
-                        res = await asyncio.to_thread(_auto, quotes)
+                        res = await asyncio.to_thread(_auto, quotes, busy)
                         if res.get("opened") or res.get("errors"):
                             logging.info("Автоторговля агентов (виртуальные фьючерсы): %s", res)
                 elif _fa.no_quotes_should_log(no_quotes_state, _time.monotonic()):
