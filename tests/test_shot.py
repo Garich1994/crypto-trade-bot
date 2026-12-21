@@ -204,7 +204,60 @@ class Analysis(unittest.TestCase):
             for w in ("покупай", "продавай", "входи", "сигнал", "купить", "продать"):
                 self.assertNotIn(w, text)
             self.assertEqual([b["title"].split(":")[0] for b in r["blocks"]][0], "Тренд")
-            self.assertEqual(r["blocks"][-1]["title"], "Сценарии")
+            self.assertEqual([b["title"] for b in r["blocks"]][-2:], ["Сценарии", "Как бы я зашёл в сделку"])
+
+    def test_trade_plan_has_numbers_when_matched(self):
+        r = shot.run(self.raw, self.rows)
+        lines = next(b for b in r["blocks"] if b["title"] == "Как бы я зашёл в сделку")["lines"]
+        self.assertRegex(lines[0], r"^Основной сценарий: (LONG от S1|SHORT от R1) — ")
+        get = {t.split(": ")[0]: t.split(": ", 1)[1] for t in lines if ": " in t}
+        val = lambda t: float(t.split(" (")[0].replace(" ", "").replace(",", "."))      # noqa: E731
+        e, stop, t1 = val(get["Точка входа"]), val(get["Стоп-лосс"]), val(get["Цель 1 (1:3)"])
+        self.assertAlmostEqual(abs(t1 - e), 3 * abs(e - stop), delta=0.02 * abs(e - stop) + 0.02)
+        self.assertRegex(get["Стоп-лосс"], r"\(−\d+,\d\d% от входа\)")
+        self.assertIn("Почему именно так:", lines)
+        self.assertTrue(any(t.startswith("• Тренд") for t in lines))
+
+    def test_trade_plan_in_words_without_coin(self):
+        lines = next(b for b in shot.run(self.raw)["blocks"] if b["title"] == "Как бы я зашёл в сделку")["lines"]
+        self.assertIn("Цифры появятся, если выбрать монету и таймфрейм картинки", lines)
+
+
+class EntryPlan(unittest.TestCase):
+    TA = {"structure": {"dir": 0, "text": "вершины и впадины без порядка"}, "sweeps": [], "figures": [],
+          "position": {"zone": "mid"}}
+    S1 = {"low": 95.0, "high": 96.0, "touches": 3}
+    R1 = {"low": 110.0, "high": 111.0, "touches": 2}
+    R2 = {"low": 130.0, "high": 131.0, "touches": 2}
+
+    def plan(self, trend=0, ta=None, above=None, below=None, last=100.0):
+        return shot.entry_plan(trend, ta or self.TA, [self.R1, self.R2] if above is None else above,
+                               [self.S1] if below is None else below, last, 2.0, 99.0, val=lambda v: v)
+
+    def test_mid_range_waits_for_the_level_with_a_limit(self):
+        lines = self.plan(trend=1)
+        self.assertEqual(lines[0], "Основной сценарий: LONG от S1 — лимитная заявка на уровне, по рынку не догонять")
+        self.assertIn("Точка входа: 96", lines)
+        self.assertIn("Стоп-лосс: 94,4 (−1,67% от входа)", lines)              # 95 − 0,3 × ATR 2
+        self.assertIn("Цель 1 (1:3): 100,80", lines)
+        self.assertIn("Цель 2 (следующий уровень): R1 110,50", lines)
+        self.assertIn("• Цена в середине диапазона S1–R1: заявка ждёт уровень, а не открывается посередине", lines)
+
+    def test_level_closer_than_target_is_named(self):
+        lines = self.plan(trend=-1, below=[{"low": 106.0, "high": 107.0, "touches": 2}], last=108.0)
+        self.assertEqual(lines[0].split(" — ")[0], "Основной сценарий: SHORT от R1")
+        self.assertIn("Цель 1 (1:3): 105,20", lines)
+        self.assertIn("Цель 2 (следующий уровень): уровня за целью 1 на картинке нет", lines)
+        self.assertIn("• Поддержка 106,50 ближе цели 1 — у этого уровня часть позиции разумно закрыть", lines)
+
+    def test_without_trend_the_nearer_level_wins(self):
+        self.assertIn("LONG от S1", self.plan(last=97.0)[0])
+        self.assertIn("SHORT от R1", self.plan(last=109.0)[0])
+
+    def test_no_support_turns_to_the_other_side_and_no_levels_means_wait(self):
+        self.assertIn("SHORT от R1", self.plan(trend=1, below=[])[0])
+        self.assertEqual(self.plan(trend=1, below=[], above=[]),
+                         ["Ориентиров для заявки на картинке нет: ни поддержки ниже цены, ни сопротивления выше — ждать"])
 
 
 class Http(unittest.IsolatedAsyncioTestCase):
@@ -246,7 +299,7 @@ class Http(unittest.IsolatedAsyncioTestCase):
 
     async def test_refusals(self):
         for q, raw, status in (("", b"text", 422), ("", b"0" * (shot_read.MAX_BYTES + 1), 413), ("?symbol=BTC/USD", self.raw, 400),
-                               ("?symbol=DOGE/USD&tf=4h", self.raw, 400), ("?symbol=BTC/USD&tf=1m", self.raw, 400)):
+                               ("?symbol=PEPE/USD&tf=4h", self.raw, 400), ("?symbol=BTC/USD&tf=1m", self.raw, 400)):
             with self.subTest(q=q, status=status):
                 self.assertEqual((await self.client.post(self.URL + q, data=raw)).status, status)
 

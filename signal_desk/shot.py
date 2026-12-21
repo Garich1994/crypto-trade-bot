@@ -185,6 +185,9 @@ def analyse(c: shot_read.Candles, cal: dict | None = None) -> dict:
             s += f"; отмена — закрытие {'ниже' if sign else 'выше'} {named(opp + '1', cancel[0]['low'] if sign else cancel[0]['high'])}"
         plan.append(s)
     blocks.append({"title": "Сценарии", "lines": plan})
+    val = (lambda v: math.exp(cal["a"] * float(v) + cal["b"]) if cal["log"] else cal["a"] * float(v) + cal["b"]) if cal else None
+    blocks.append({"title": "Как бы я зашёл в сделку",
+                   "lines": entry_plan(side, ta, above, below, last, atr, float(I.ema(d["c"], 20).iat[-1]), val)})
     return {"n": len(c.k), "blocks": blocks, "levels": levels, "figures": figs, "last": last, "sweeps": sw,
             "ema20": [float(x) for x in I.ema(d["c"], 20)]}
 
@@ -281,6 +284,78 @@ def render(img: Image.Image, c: shot_read.Candles, a: dict) -> tuple[bytes, str]
     buf = io.BytesIO()
     out.save(buf, "JPEG", quality=90)
     return buf.getvalue(), "image/jpeg"
+
+
+STOP_PAD_ATR = 0.3            # стоп — за краем зоны уровня с запасом в долю ATR
+PLAN_RR = 3
+
+
+def entry_plan(trend: int, ta: dict, above: list, below: list, last: float, atr: float, ema20: float, val=None) -> list[str]:
+    """Основной сценарий от ближайшего сильного уровня: лимитная заявка у S1 (LONG) или R1 (SHORT), стоп за зоной,
+    цель 1 — R:R 1:3, цель 2 — следующий уровень за целью 1. `val` переводит координату картинки в цену (None — монета
+    не указана: план словами, без цифр). Направление: тренд, затем структура, затем вынос стопов, затем положение цены."""
+    st, sw, pos = ta["structure"]["dir"], ta["sweeps"], ta["position"]["zone"]
+    side = trend or st or (sw[-1]["bias"] if sw else 0)
+    if not side:
+        side = 1 if pos == "S1" else -1 if pos == "R1" else 0
+    if not side and below and above:
+        side = 1 if last - below[0]["high"] <= above[0]["low"] - last else -1
+    if side > 0 and not below and above:
+        side = -1
+    if side < 0 and not above and below:
+        side = 1
+    zones = below if side > 0 else above
+    if not side or not zones:
+        return ["Ориентиров для заявки на картинке нет: ни поддержки ниже цены, ни сопротивления выше — ждать"]
+    long = side > 0
+    word, tag, z = ("LONG", "S1", zones[0]) if long else ("SHORT", "R1", zones[0])
+    inside = z["low"] <= last <= z["high"] or pos == tag
+    entry = last if inside else (z["high"] if long else z["low"])
+    stop = z["low"] - STOP_PAD_ATR * atr if long else z["high"] + STOP_PAD_ATR * atr
+    opposite = above if long else below
+    head = (f"Основной сценарий: {word} от {tag} — " + ("цена уже у уровня, заявка по текущей цене" if inside else
+            "лимитная заявка на уровне, по рынку не догонять"))
+    why = ["Тренд " + ("восходящий" if trend > 0 else "нисходящий" if trend < 0 else "без выраженного направления")
+           + "; " + ta["structure"]["text"],
+           f"{tag} — {'поддержка' if long else 'сопротивление'}"
+           + (f", касаний {z['touches']}" if z.get("touches", 1) > 1 else ", крайняя точка участка")
+           + f": стоп за {'нижним' if long else 'верхним'} краем зоны с запасом {STOP_PAD_ATR:g} ATR".replace(".", ","),
+           f"Цена {'выше' if last > ema20 else 'ниже'} EMA20"
+           + (" — средняя на стороне сценария" if (last > ema20) == long else " — средняя против сценария, нужен разворот у уровня")]
+    if any(x["bias"] == side for x in sw):
+        why.append("Вынос стопов " + ("снизу" if long else "сверху") + " на последних свечах — в сторону сценария")
+    figs = [f["title"].lower() for f in ta["figures"] if f["bias"] == side]
+    if figs:
+        why.append("Фигура в сторону сценария: " + ", ".join(figs))
+    if pos == "mid":
+        why.append("Цена в середине диапазона S1–R1: заявка ждёт уровень, а не открывается посередине")
+    out = [head]
+    if val is None:
+        out += [f"Точка входа: {'верхний' if long else 'нижний'} край {tag} (линия на картинке)",
+                f"Стоп-лосс: за {'нижним' if long else 'верхним'} краем {tag} с запасом",
+                f"Цель 1 (1:{PLAN_RR}): в {PLAN_RR} раза дальше от входа, чем стоп",
+                "Цель 2 (следующий уровень): " + (("R1" if long else "S1") if opposite else "уровня на картинке нет"),
+                "Цифры появятся, если выбрать монету и таймфрейм картинки"]
+    else:
+        e, s_ = val(entry), val(stop)
+        risk = e - s_ if long else s_ - e
+        if risk <= 0:
+            return [head, "Стоп не получается поставить за уровнем — план не строится, ждать"]
+        t1 = e + PLAN_RR * risk if long else e - PLAN_RR * risk
+        lv = [val((x["low"] + x["high"]) / 2) for x in opposite]
+        beyond = [k for k, x in enumerate(lv) if (x > t1 if long else x < t1)]
+        tag2 = ("R" if long else "S") + str(beyond[0] + 1) if beyond else ""
+        out += [f"Точка входа: {px(e)}",
+                f"Стоп-лосс: {px(s_)} (−{risk / e * 100:.2f}% от входа)".replace(".", ","),
+                f"Цель 1 (1:{PLAN_RR}): {px(t1)}",
+                "Цель 2 (следующий уровень): " + (f"{tag2} {px(lv[beyond[0]])}" if beyond else "уровня за целью 1 на картинке нет")]
+        near = [x for x in lv if (e < x < t1 if long else t1 < x < e)]
+        if near:
+            why.append(f"{'Сопротивление' if long else 'Поддержка'} {px(near[0])} ближе цели 1 — у этого уровня часть позиции разумно закрыть")
+    out.append("Почему именно так:")
+    out += ["• " + w for w in why]
+    out.append(f"Отмена: закрытие {'ниже' if long else 'выше'} стопа — сценарий не действует")
+    return out
 
 
 def run(data: bytes, rows: list | None = None) -> dict:

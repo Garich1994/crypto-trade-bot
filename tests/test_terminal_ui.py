@@ -1,4 +1,4 @@
-"""Статическая проверка экранов терминала (без браузера): «Рынок», «Сделки», «Сделка», «Анализ», «Настройки».
+"""Статическая проверка экранов терминала (без браузера): «Рынок», «Сделки», «Журнал», «Сделка», «Анализ», «Настройки».
 
 Вёрстка проверяется в браузере на 1360 и 1920 px; здесь — что нужные элементы есть, разрывающего перенос цифр
 нет, а в текстах нет запрещённых слов.
@@ -44,6 +44,25 @@ class TradeScreen(unittest.TestCase):
         for t in ("/api/owner/terminal/futures/trade", "f.points", '"Стоп"', '"Цель"', '"Вход"', "s.exit", "warning", "steps"):
             self.assertIn(t, s)
 
+    def test_live_pnl_every_five_seconds_without_rebuilding_the_chart(self):
+        s, app = src("trade.js"), (ROOT / "js" / "app.js").read_text(encoding="utf-8")
+        for t in ("/api/owner/terminal/futures/live?id=", "LIVE_MS = 5000", '"Маржа"', '"Позиция"', '"Риск до стопа"',
+                  '"До цели"', "applyOptions({ price })", "s.update(LIVE.bar)", "clearInterval(LIVE.timer)"):
+            self.assertIn(t, s)
+        self.assertRegex(app, r'id: "trade",[^}]*live: true')
+        self.assertIn("!live()) render(true)", app)                    # общее автообновление не перестраивает график
+
+
+class JournalScreen(unittest.TestCase):
+    def test_table_filters_summary_and_chart_link(self):
+        s, app = src("journal.js"), (ROOT / "js" / "app.js").read_text(encoding="utf-8")
+        self.assertRegex(app, r'id: "demo".*\n.*id: "journal", title: "Журнал"')
+        for t in ("/api/owner/terminal/futures/journal", '"Монета"', '"ТФ"', '"Статус"', '"Результат"', '"Дата"', '"Пара"',
+                  '"Направление"', '"Маржа / объём"', '"Вход → выход"', '"Закрытие"', '"Чистый PnL"', '"График"',
+                  "побед среди закрытых", "чистый PnL закрытых", '"лучшая"', '"худшая"', 'take: "Цель"', 'stop: "Стоп"',
+                  '"вручную": "Вручную"'):
+            self.assertIn(t, s)
+
 
 class AgentsScreen(unittest.TestCase):
     def test_levels_do_not_break(self):
@@ -61,7 +80,8 @@ class AgentsScreen(unittest.TestCase):
 class SettingsScreen(unittest.TestCase):
     def test_agents_settings_and_corporation_links(self):
         s = src("settings.js")
-        for t in ("Таймфреймы", "all_tfs", "/api/owner/terminal/futures/auto", "Корпорация и отчёты"):
+        for t in ("Таймфреймы", "all_tfs", "/api/owner/terminal/futures/auto", "Корпорация и отчёты", "Монеты (до 10 ликвидных)",
+                  "coins: picked(coins)"):
             self.assertIn(t, s)
 
 
@@ -84,7 +104,7 @@ class Phone(unittest.TestCase):
 
 class Hygiene(unittest.TestCase):
     def test_no_banned_words_in_texts(self):
-        for name in ("agents.js", "demo.js", "market.js", "settings.js", "trade.js"):
+        for name in ("agents.js", "demo.js", "journal.js", "market.js", "settings.js", "trade.js"):
             for a, b in strings(src(name)):
                 text = (a or b).lower()
                 for w in BANNED:

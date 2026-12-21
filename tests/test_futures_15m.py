@@ -109,8 +109,14 @@ class Auto15m(Env):
         self.assertEqual(self.run_auto()["opened"], 0)                   # одна свеча — одна попытка
 
     def test_old_15m_candle_is_not_executed(self):
-        self.put("BTC/USD", coin15("long", 100.0, 99.0, 102.0, last=NOW - M15))
+        self.put("BTC/USD", coin15("long", 100.0, 99.0, 102.0, last=NOW - 21 * 60_000))
         self.assertEqual(self.run_auto()["opened"], 0)
+        self.assertIn("допустимо для 15m — до 0.35 ч", A.recent_log(self.journal)[0]["detail"])
+
+    def test_scan_late_by_a_few_minutes_is_still_fresh(self):
+        """Регрессия: разбор 15M приходит через 1–3 мин после закрытия, и сценарий 0,3 ч ложно считался устаревшим."""
+        self.put("BTC/USD", coin15("long", 100.0, 99.0, 102.0, last=NOW - 18 * 60_000))
+        self.assertEqual(self.run_auto()["opened"], 1)
 
     def test_timeframe_can_be_switched_off(self):
         self.put("BTC/USD", coin15("long", 100.0, 99.0, 102.0))

@@ -1,10 +1,11 @@
 """Автоторговля агентов на виртуальных фьючерсах (демосчёт). Заявки брокеру не отправляются.
 
-Источник — сохранённые сценарии BTC/ETH/SOL/XRP, LONG и SHORT: 15M (разбор после каждой закрытой свечи,
-alpaca_venue.scan_fast), 4H и 1D (те же, что на карточках «Агенты»). Таймфреймы включаются в настройках.
+Источник — сохранённые сценарии монет futures.SYMBOLS (до 10 ликвидных; какие торгуются — выбирается в настройках,
+по умолчанию BTC/ETH/SOL/XRP), LONG и SHORT: 15M (разбор после каждой закрытой свечи, alpaca_venue.scan_fast), 4H и 1D
+(те же, что на карточках «Агенты»). Таймфреймы включаются в настройках.
 Ключ сценария — монета+ТФ+направление+время закрытия свечи (last_close_ms). Один сценарий исполняется не более
-одного раза за свечу, поэтому после стопа повторный вход по той же свече невозможен. Сценарий старше своего ТФ
-(15M — 15 мин, 4H — 4 ч, 1D — 24 ч) не исполняется. R:R после комиссий фьючерсного профиля ниже MIN_NET_RR не открывается.
+одного раза за свечу, поэтому после стопа повторный вход по той же свече невозможен. Сценарий старше окна свежести
+(15M — 21 мин: разбор приходит через 1–3 мин после закрытия свечи; 4H — 4 ч, 1D — 24 ч) не исполняется. R:R после комиссий фьючерсного профиля ниже MIN_NET_RR не открывается.
 Стоп берётся из сценария, цель — по выбранному R:R (1:2 или 1:3) от фактической цены входа. Стоп шире предела своего
 ТФ не открывается: цель 1:3 при широком стопе нереалистична. Размер — маржа ($ или % депозита) или фиксированный риск:
 объём = риск / ширина стопа, тогда стоп — ровно −1R в долларах (плюс комиссии). Объём не больше лимита позиции
@@ -32,6 +33,8 @@ TFS = ("15m", "4h", "1d")             # порядок — порядок про
 HOUR_MS = 3_600_000
 # Свежесть сценария: сценарий актуален, пока его свеча — последняя закрытая на своём ТФ.
 TF_MS = {"5m": 5 * 60_000, "15m": 15 * 60_000, "1h": HOUR_MS, "4h": 4 * HOUR_MS, "1d": 24 * HOUR_MS}
+#: окно свежести: 15M — 21 мин (0,35 ч), иначе скан, пришедший через 1–3 мин после закрытия, ложно считался устаревшим
+FRESH_MS = {**TF_MS, "15m": 21 * 60_000}
 RETRY_PREFIX = "временный отказ, повтор позже: "   # начало записи журнала о временном отказе
 MAX_SPREAD_TO_STOP = 0.25          # спред больше четверти расстояния до стопа — сделка не открывается
 LIMIT_CANDLES = 2                  # лимитная заявка живёт не дольше двух свечей сценария
@@ -43,6 +46,7 @@ KEY_LEV, KEY_MODE, KEY_SIZE, KEY_ENTRY = ("futures_auto_leverage", "futures_auto
 KEY_TFS = "futures_auto_tfs"
 KEY_RR, KEY_STOP_MAX = "futures_auto_rr", "futures_auto_stop_max"
 KEY_TG = "futures_auto_tg"
+KEY_COINS = "futures_auto_coins"
 LIQ_GAP = 1.5             # ликвидация не ближе 1,5 расстояния до стопа, иначе плечо снижается
 TG_WINDOW_MS = 15 * 60_000  # карточка уходит в Telegram только в первые 15 минут: без пачки старых после сбоя
 CARDS_SCHEMA = """
@@ -95,6 +99,11 @@ def settings(j) -> dict:
     except ValueError:
         size = DEFAULTS["size"]
     rr = get(KEY_RR, str(DEFAULTS["rr"]))
+    try:
+        coins = [s for s in F.SYMBOLS if s in json.loads(get(KEY_COINS, json.dumps(F.BASE_SYMBOLS)))] or list(F.BASE_SYMBOLS)
+    except (TypeError, ValueError):
+        log.warning("настройка монет автоторговли повреждена — взяты монеты по умолчанию")
+        coins = list(F.BASE_SYMBOLS)
     stop_max = dict(STOP_MAX_DEFAULT)
     try:
         stored = json.loads(get(KEY_STOP_MAX, "{}"))
@@ -115,7 +124,7 @@ def settings(j) -> dict:
             "rr": int(rr) if rr.isdigit() and int(rr) in RR_CHOICES else DEFAULTS["rr"],
             "stop_max": stop_max, "max_risk_usd": RK.DAILY_LOSS_USD, "max_risk_pct": MAX_RISK_PCT,
             "tg": get(KEY_TG, "off") == "on", "leverages": list(F.LEVERAGES),
-            "tfs": tfs, "all_tfs": list(TFS), "symbols": list(F.SYMBOLS)}
+            "tfs": tfs, "all_tfs": list(TFS), "coins": coins, "symbols": list(F.SYMBOLS)}
 
 
 def _size_error(mode: str, size: float) -> str | None:
@@ -133,7 +142,8 @@ def _size_error(mode: str, size: float) -> str | None:
 
 def set_settings(j, *, enabled: bool | None = None, leverage=None, size_mode: str | None = None,
                  size=None, entry: str | None = None, tfs: list | None = None, rr=None,
-                 stop_max: dict | None = None, tg: bool | None = None, by: str = "") -> dict:
+                 stop_max: dict | None = None, tg: bool | None = None, coins: list | None = None,
+                 by: str = "") -> dict:
     if enabled is not None and not isinstance(enabled, bool):
         raise F.FuturesError("переключатель автоторговли: true или false")
     if tg is not None and not isinstance(tg, bool):
@@ -167,6 +177,10 @@ def set_settings(j, *, enabled: bool | None = None, leverage=None, size_mode: st
         raise F.FuturesError("вход: market (рынок) или limit (лимит)")
     if tfs is not None and (not isinstance(tfs, list) or not tfs or any(t not in TFS for t in tfs)):
         raise F.FuturesError("таймфреймы автоторговли: хотя бы один из " + ", ".join(t.upper() for t in TFS))
+    if coins is not None and (not isinstance(coins, list) or not coins or any(s not in F.SYMBOLS for s in coins)):
+        raise F.FuturesError("монеты агентов: хотя бы одна из " + ", ".join(s.split("/")[0] for s in F.SYMBOLS))
+    if coins is not None:
+        j.set_setting(KEY_COINS, json.dumps([s for s in F.SYMBOLS if s in coins]), by)
     if tfs is not None:
         j.set_setting(KEY_TFS, json.dumps([t for t in TFS if t in tfs]), by)
     if enabled is not None:
@@ -197,11 +211,11 @@ def coins_state(j) -> dict:
     return out
 
 
-def candidates(coins: dict, tfs=TFS) -> list[dict]:
-    """Сценарии таймфреймов `tfs` по основным монетам. Берутся только LONG SETUP и SHORT SETUP с корректными уровнями.
-    Ключ — по времени закрытия свечи ТФ (last_close_ms), а не по часу скана."""
+def candidates(coins: dict, tfs=TFS, symbols=F.BASE_SYMBOLS) -> list[dict]:
+    """Сценарии таймфреймов `tfs` по монетам `symbols` (выбранным в настройках). Берутся только LONG SETUP и SHORT SETUP
+    с корректными уровнями. Ключ — по времени закрытия свечи ТФ (last_close_ms), а не по часу скана."""
     out = []
-    for sym in F.SYMBOLS:
+    for sym in [s for s in F.SYMBOLS if s in symbols]:
         st = coins.get(sym) or {}
         for tf in tfs:
             tf_state = (st.get("tfs") or {}).get(tf) or {}
@@ -336,7 +350,7 @@ def run(j, quotes: dict, *, clock=time.time) -> dict:
     sim = F.FuturesSim(j, clock=clock)
     profile = sim.settings()["profile"]
     coins = coins_state(j)
-    cands = candidates(coins, cfg["tfs"])
+    cands = candidates(coins, cfg["tfs"], cfg["coins"])
     if not j.get_setting(KEY_MIG):
         # Миграция на ключ по свече. Если журнал уже есть, текущие сценарии по старому ключу могли исполниться,
         # и без метки они открылись бы заново. Новая установка (журнала нет) миграции не требует.
@@ -356,13 +370,13 @@ def run(j, quotes: dict, *, clock=time.time) -> dict:
         if j.get_setting(claim):
             continue                                   # сценарий уже исполнен или окончательно отклонён
         age = now - c["last_close_ms"]
-        if c["last_close_ms"] <= 0 or age >= TF_MS[c["tf"]]:
+        if c["last_close_ms"] <= 0 or age >= FRESH_MS[c["tf"]]:
             # устарел: свеча уже не последняя закрытая на своём ТФ; для этого ключа это не изменится
             j.set_setting(claim, "stale", "agent")
             counts["refused"] += 1
             what = ("нет времени закрытия свечи" if c["last_close_ms"] <= 0 else
                     f"сценарий устарел: свеча закрылась {age / HOUR_MS:.1f} ч назад, "
-                    f"допустимо для {c['tf']} — до {TF_MS[c['tf']] / HOUR_MS:g} ч")
+                    f"допустимо для {c['tf']} — до {FRESH_MS[c['tf']] / HOUR_MS:g} ч")
             _log(j, c, "refused", what, now)
             continue
         if c["symbol"] in active:
@@ -504,7 +518,7 @@ def board(j, coins: dict) -> dict[str, dict]:
     for sym, side, status, scen_key in act:
         active.setdefault(sym, (side, status, F.scenario_tf(scen_key)))
     first: dict[str, dict] = {}
-    for c in candidates(coins, cfg["tfs"]):
+    for c in candidates(coins, cfg["tfs"], cfg["coins"]):
         first.setdefault(c["symbol"], c)               # порядок ТФ — как в проходе автоторговли
     out = {}
     for sym in F.SYMBOLS:
@@ -515,6 +529,10 @@ def board(j, coins: dict) -> dict[str, dict]:
                         "text": f"{what}: {_side_tf(side, tf)}", "side": side, "tf": tf}
             continue
         c = first.get(sym)
+        if sym not in cfg["coins"]:
+            out[sym] = {"symbol": sym, "state": "off", "text": "монета не выбрана в настройках агентов",
+                        "side": None, "tf": None}
+            continue
         if not enabled:
             out[sym] = {"symbol": sym, "state": "off", "text": "автоторговля фьючерсами выключена",
                         "side": c["side"] if c else None, "tf": c["tf"] if c else None}

@@ -37,7 +37,9 @@ CONTOUR = "futures"
 ACCOUNT = "futures"
 VENUE = "virtual_futures"
 LEVERAGES = (1, 2, 3, 5, 10, 15, 20)      # только виртуальный симулятор
-SYMBOLS = ("BTC/USD", "ETH/USD", "SOL/USD", "XRP/USD")
+#: ликвидные монеты Alpaca Crypto; агенты торгуют выбранными в настройках (по умолчанию — первые четыре)
+SYMBOLS = ("BTC/USD", "ETH/USD", "SOL/USD", "XRP/USD", "LINK/USD", "LTC/USD", "AVAX/USD", "DOGE/USD", "UNI/USD", "BCH/USD")
+BASE_SYMBOLS = SYMBOLS[:4]
 MMR = 0.005                       # поддерживающая маржа (модель симулятора), доля от позиции
 START_CAPITAL_USD = 10_000.0      # виртуальный капитал счёта
 DEFAULT_TIMEOUT_MIN = 60
@@ -259,6 +261,26 @@ class FuturesSim:
         net = gross - float(p["entry_fee_usd"] or 0) - fee_exit
         return {"mark": mark, "unrealized_gross_usd": gross, "unrealized_net_usd": net,
                 "roi_pct": net / float(p["margin_usd"]) * 100}
+
+    def live(self, p: dict, quotes: dict) -> dict:
+        """Живая оценка одной позиции для страницы сделки (только чтение): текущая цена, результат сейчас и результат
+        при выходе по стопу и по цели — после комиссий, как их считает закрытие (стоп — taker, цель — maker).
+        Для лимитной заявки — от цены заявки с комиссией maker при исполнении."""
+        fp = fee_profiles()[p["profile"]]
+        entry = float(p["entry_price"] if p["entry_price"] is not None else p["limit_price"])
+        fee_in = float(p["entry_fee_usd"]) if p["entry_fee_usd"] is not None else float(p["notional_usd"]) * fp.maker
+
+        def at(px: float, rate: float) -> float:
+            return round(gross_pnl(p["side"], p["qty"], entry, px) - fee_in - p["qty"] * px * rate, 2)
+        out = {"to_stop_usd": at(p["stop_price"], fp.taker), "to_take_usd": at(p["take_price"], fp.maker),
+               "price": None, "mark": None, "unrealized_net_usd": None, "roi_pct": None}
+        q = _quote(quotes, p["symbol"])
+        if q is not None:
+            out["price"] = (q[0] + q[1]) / 2
+            if p["status"] == OPEN:
+                v = self._valuate(p, quotes)
+                out.update(mark=v["mark"], unrealized_net_usd=round(v["unrealized_net_usd"], 2), roi_pct=round(v["roi_pct"], 2))
+        return out
 
     def _open_unrealized(self, quotes: dict) -> float:
         """Нереализованный результат открытых позиций (net). Нет котировки — ошибка, новые позиции не открываются."""

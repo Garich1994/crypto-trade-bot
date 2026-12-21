@@ -702,3 +702,42 @@ class LeverageGuardAndCards(FixedRiskAndTarget):
             A.set_settings(self.journal, tg="yes")
         self.assertFalse(A.settings(self.journal)["tg"])
         self.assertEqual(A.settings(self.journal)["leverages"], [1, 2, 3, 5, 10, 15, 20])
+
+
+class CoinChoice(FixedRiskAndTarget):
+    """До 10 ликвидных монет: агенты торгуют только выбранными в настройках; по умолчанию — BTC, ETH, SOL, XRP."""
+
+    def link(self, spread=False):
+        sc = scen("LONG SETUP", "long", 10.0, 9.8, 20.0)
+        self.journal.coins = lambda: {"LINK/USD": coin({"4h": sc})}
+        ask = 10.0
+        return {**QUOTES, "LINK/USD": {"bid": ask - (0.06 if spread else 0.001), "ask": ask}}
+
+    def test_ten_liquid_coins_four_on_by_default(self):
+        self.assertEqual([s.split("/")[0] for s in F.SYMBOLS],
+                         ["BTC", "ETH", "SOL", "XRP", "LINK", "LTC", "AVAX", "DOGE", "UNI", "BCH"])
+        self.assertEqual(A.settings(self.journal)["coins"], ["BTC/USD", "ETH/USD", "SOL/USD", "XRP/USD"])
+
+    def test_not_chosen_coin_is_not_traded(self):
+        q = self.link()
+        self.on()
+        self.assertEqual(A.run(self.journal, q, clock=self.clock_fn)["opened"], 0)
+        self.assertEqual(A.board(self.journal, self.journal.coins())["LINK/USD"]["text"],
+                         "монета не выбрана в настройках агентов")
+
+    def test_chosen_coin_is_traded_with_the_spread_filter(self):
+        self.on(coins=["BTC/USD", "LINK/USD"])
+        self.assertEqual(A.run(self.journal, self.link(), clock=self.clock_fn)["opened"], 1)
+        self.assertEqual(self.journal._db().execute("SELECT symbol FROM futures_positions").fetchone()[0],  # noqa: SLF001
+                         "LINK/USD")
+
+    def test_wide_spread_still_blocks_new_coin(self):
+        self.on(coins=["LINK/USD"])
+        self.assertEqual(A.run(self.journal, self.link(spread=True), clock=self.clock_fn)["opened"], 0)
+        self.assertIn("спред", A.recent_log(self.journal)[0]["detail"])
+
+    def test_coin_setting_validation(self):
+        for bad in ([], ["PEPE/USD"], "BTC/USD"):
+            with self.subTest(bad=bad), self.assertRaises(F.FuturesError):
+                A.set_settings(self.journal, coins=bad)
+        self.assertEqual(A.set_settings(self.journal, coins=["BCH/USD", "BTC/USD"])["coins"], ["BTC/USD", "BCH/USD"])
