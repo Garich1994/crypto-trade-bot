@@ -27,6 +27,7 @@ import logging
 import math
 import re
 import time
+from collections import Counter
 
 from signal_desk import decision_card as DC
 from signal_desk import futures as F
@@ -68,6 +69,7 @@ CARD_COLS = ("fill_tg_ms", "end_tg_ms")   # когда ушли уведомле
 RR_CHOICES = (2, 3)
 SIZE_MODES = ("usd", "pct", "risk_usd", "risk_pct")
 RISK_MODES = ("risk_usd", "risk_pct")
+PLACES_5M = 3                      # мест за 5M из общего числа позиций (решение владельца, 22.12.2026)
 STOP_MAX_DEFAULT = {"5m": 1.2, "15m": 2.2, "4h": 3.0, "1d": 5.0}   # предел ширины стопа, % цены входа
 STOP_MAX_CEIL = 20.0
 MAX_RISK_PCT = RK.DAILY_LOSS_USD / F.START_CAPITAL_USD * 100   # риск сделки не больше дневного лимита убытка
@@ -129,6 +131,7 @@ def settings(j) -> dict:
     if size <= 0 or _size_error(mode, size):
         log.warning("размер сделки агентов %s %s вне допустимого — взят размер по умолчанию", mode, size)
         mode, size = DEFAULTS["size_mode"], DEFAULTS["size"]
+    max_open = RK.futures_max_open(j)
     return {"enabled": get(KEY_ON, "off") == "on",
             "leverage": int(lev) if lev.isdigit() and int(lev) in F.LEVERAGES else DEFAULTS["leverage"],
             "size_mode": mode, "size": size,
@@ -138,8 +141,22 @@ def settings(j) -> dict:
             "tg": get(KEY_TG, "off") == "on", "leverages": list(F.LEVERAGES),
             "tfs": tfs, "all_tfs": list(TFS), "coins": coins, "symbols": list(F.SYMBOLS),
             "universe": uni if uni in UNIVERSES else UNIVERSES[0], "universe_size": KU.size(),
-            "max_open": RK.futures_max_open(j), "max_open_ceil": RK.FUTURES_MAX_OPEN_CEIL,
+            "max_open": max_open, "places": places(tfs, max_open), "max_open_ceil": RK.FUTURES_MAX_OPEN_CEIL,
             "max_position_usd": RK.MAX_POSITION_USD, "daily_loss_usd": RK.DAILY_LOSS_USD}
+
+
+def places(tfs: list, max_open: int) -> dict | None:
+    """Раздел общего числа позиций: {"5m": мест за 5M, "other": мест за остальными ТФ}. Без него длинные позиции
+    15M и 4H занимают всё, и 5M не торгует. Общий предел держит Risk Manager. None — 5M выключен или он один."""
+    if "5m" not in tfs or len(tfs) == 1:
+        return None
+    own = min(PLACES_5M, max_open - 1)
+    return {"5m": own, "other": max_open - own}
+
+
+def _pool(tf: str | None) -> str:
+    """Чьи места занимает сделка; ручная (без таймфрейма) — вместе с 15M, 4H и 1D."""
+    return "5m" if tf == "5m" else "other"
 
 
 def trade_symbols(j, cfg: dict) -> list[str]:
@@ -458,8 +475,10 @@ def run(j, quotes: dict, *, clock=time.time, busy: set = frozenset()) -> dict:
             for c in cands:
                 j.set_setting("fut_auto:" + c["key"], "migrated", "agent")
         j.set_setting(KEY_MIG, "1", "agent")
-    active = {r[0] for r in j._db().execute(  # noqa: SLF001
-        "SELECT symbol FROM futures_positions WHERE status IN ('open','pending_limit')").fetchall()}
+    held = j._db().execute(  # noqa: SLF001
+        "SELECT symbol, scenario FROM futures_positions WHERE status IN ('open','pending_limit')").fetchall()
+    active, share = {r[0] for r in held}, cfg["places"]
+    taken = Counter(_pool(F.scenario_tf(r[1])) for r in held)
     counts = {"opened": 0, "refused": 0, "skipped": 0, "errors": 0}
     busy = set(busy) | busy_tfs(j, now)
     cands = sorted((c for c in cands if c["tf"] not in busy), key=lambda c: quality_key(c, quotes, cfg, profile))
@@ -512,6 +531,12 @@ def run(j, quotes: dict, *, clock=time.time, busy: set = frozenset()) -> dict:
             counts["refused"] += 1
             _log_retry(j, c, f"спред больше {MAX_SPREAD_TO_STOP:.0%} расстояния до стопа: сделка не открывается", now)
             continue
+        pool = _pool(c["tf"])
+        if share and taken[pool] >= share[pool]:             # место освободится — сценарий повторится, пока свежий
+            counts["refused"] += 1
+            _log_retry(j, c, f"места {'5M' if pool == '5m' else '15M, 4H и 1D'} заняты: {taken[pool]} из {share[pool]} "
+                             "(с учётом ожидающих заявок)", now)
+            continue
         timeout_min = min(sim.settings()["timeout_min"], LIMIT_CANDLES * TF_MS[c["tf"]] // 60_000)
         try:
             r = sim.open(symbol=c["symbol"], side=c["side"], leverage=p["leverage"], size_mode=p["size_mode"],
@@ -535,6 +560,7 @@ def run(j, quotes: dict, *, clock=time.time, busy: set = frozenset()) -> dict:
         j.set_setting(claim, "opened", "agent")
         counts["opened"] += 1
         active.add(c["symbol"])
+        taken[pool] += 1
         rr_txt = "—" if rr is None else f"{rr:.2f}".replace(".", ",")
         risk_txt = ""
         if p["risk_usd"] is not None:

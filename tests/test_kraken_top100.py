@@ -470,6 +470,47 @@ class Queue(Base):
         for p in F.FuturesSim(self.journal)._all():
             self.assertLessEqual(p["notional_usd"], 1000.0)
 
+    def test_5m_has_three_places_and_the_rest_seven(self):
+        """Регрессия: позиции 15M заняли все 10 мест, и 5M не открыл ни одной сделки."""
+        A.set_settings(self.journal, tfs=["5m", "15m", "4h"], by="t")
+        self.assertEqual(A.settings(self.journal)["places"], {"5m": 3, "other": 7})
+        for i in range(10):
+            self.put(f"C{i:03d}/USD")
+        self.assertEqual(self.run_once()["opened"], 7)                          # три места ждут 5M
+        self.assertIn("места 15M, 4H и 1D заняты: 7 из 7", A.recent_log(self.journal, 1)[0]["detail"])
+        for i, s in enumerate(("BTC/USD", "ETH/USD", "SOL/USD", "XRP/USD")):
+            self.journal.put_fast(s, "5m", self.close, state("long", 100.0, 99.0, self.close))
+            self.quotes[s] = {"bid": 99.99, "ask": 100.01, "src": "kraken", "vol_usd": 1e6 - i}
+        self.assertEqual(self.run_once()["opened"], 3)
+        self.assertIn("места 5M заняты: 3 из 3", A.recent_log(self.journal, 1)[0]["detail"])
+        sim = F.FuturesSim(self.journal)
+        tfs = [F.scenario_tf(p["scenario"]) for p in sim._all()]
+        self.assertEqual((tfs.count("5m"), tfs.count("15m")), (3, 7))
+        five = next(p for p in sim._all() if F.scenario_tf(p["scenario"]) == "5m")
+        sim.close(five["position_id"], self.quotes)
+        self.assertEqual(self.run_once()["opened"], 1)                          # место 5M достаётся 5M, а не 15M
+        self.assertEqual([F.scenario_tf(p["scenario"]) for p in sim._all("ORDER BY rowid")][-1], "5m")
+
+    def test_old_excess_of_15m_is_kept_and_only_blocks_new_15m(self):
+        """Позиции, открытые до раздела мест, не закрываются; общий предел 10 действует."""
+        for i in range(9):
+            self.put(f"C{i:03d}/USD")
+        self.assertEqual(self.run_once()["opened"], 9)
+        A.set_settings(self.journal, tfs=["5m", "15m"], by="t")
+        self.put("C009/USD")
+        for s in ("BTC/USD", "ETH/USD"):
+            self.journal.put_fast(s, "5m", self.close, state("long", 100.0, 99.0, self.close))
+            self.quotes[s] = {"bid": 99.99, "ask": 100.01, "src": "kraken", "vol_usd": 1e6}
+        self.assertEqual(self.run_once()["opened"], 1)
+        self.assertEqual(len(self.opened()), 10)
+        self.assertEqual(self.run_once()["opened"], 0)
+
+    def test_places_are_split_only_when_5m_trades_with_others(self):
+        self.assertIsNone(A.places(["15m", "4h"], 10))
+        self.assertIsNone(A.places(["5m"], 10))
+        self.assertEqual(A.places(["5m", "15m"], 15), {"5m": 3, "other": 12})
+        self.assertEqual(A.places(["5m", "15m"], 2), {"5m": 1, "other": 1})
+
     def test_list_mode_trades_only_chosen(self):
         self.put("C001/USD")
         self.put("BTC/USD", spread=20)
