@@ -6,7 +6,7 @@ import { fxDate, strategyName, openTrade } from "./demo.js";
 
 const F = { coin: "", tf: "", status: "", result: "" };          // переживает автообновление раздела
 const EXIT = { take: "Цель", stop: "Стоп", liquidation: "Ликвидация", "вручную": "Вручную" };
-const TFS = [["15m", "15M"], ["4h", "4H"], ["1d", "1D"]];
+const TFS = [["5m", "5M"], ["15m", "15M"], ["4h", "4H"], ["1d", "1D"]];
 const coin = (s) => s.split("/")[0];
 const signed = (x) => (x == null ? "—" : (x > 0 ? "+" : "") + usd(x));
 const tone = (x) => (x > 0 ? "up" : x < 0 ? "down" : "");

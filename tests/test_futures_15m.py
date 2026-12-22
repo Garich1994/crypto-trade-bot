@@ -123,7 +123,7 @@ class Auto15m(Env):
         self.assertEqual(A.settings(self.journal)["tfs"], ["15m", "4h", "1d"])
         self.assertEqual(A.set_settings(self.journal, tfs=["4h"], by="t")["tfs"], ["4h"])
         self.assertEqual(self.run_auto()["opened"], 0)
-        for bad in ([], ["5m"], "15m", [15]):
+        for bad in ([], ["1h"], "15m", [15]):
             with self.subTest(bad=bad), self.assertRaises(F.FuturesError):
                 A.set_settings(self.journal, tfs=bad, by="t")
 
@@ -135,12 +135,51 @@ class Auto15m(Env):
         self.assertIn("спред", A.recent_log(self.journal)[0]["detail"])
         self.assertEqual(self.run_auto({"XRP/USD": {"bid": 0.9995, "ask": 1.0}})["opened"], 1)
 
-    def test_limit_order_lives_two_candles(self):
-        A.set_settings(self.journal, entry="limit", by="t")
-        self.put("BTC/USD", coin15("long", 99.9, 99.0, 102.0))
+    def test_limit_order_lifetime_per_timeframe(self):
+        """5M — 20 минут (4 свечи), 15M и 4H — 60 минут (таймаут настроек)."""
+        for tf, minutes in (("5m", 20), ("15m", 60), ("4h", 60)):
+            with self.subTest(tf=tf):
+                self.setUp()
+                A.set_settings(self.journal, entry="limit", tfs=["5m", "15m", "4h"], tg=True, by="t")
+                self.journal.put_fast("BTC/USD", tf, NOW - 60_000, coin15("long", 99.9, 99.0, 102.0))
+                self.assertEqual(self.run_auto()["opened"], 1)
+                p = self.sim._all()[0]  # noqa: SLF001
+                self.assertEqual(p["expires_at_ms"] - p["created_at_ms"], minutes * 60_000)
+                self.assertIn(f"срок {minutes} мин", A.cards_to_send(self.journal, NOW)[0][1])
+                far = {"BTC/USD": {"bid": 100.5, "ask": 100.51}}
+                self.assertEqual(self.sim.tick(far, p["expires_at_ms"] - 1)["events"], [])
+                self.sim.tick(far, p["expires_at_ms"])
+                self.assertEqual(self.sim.get(p["position_id"])["status"], F.EXPIRED)
+
+    def test_5m_scenario_is_fresh_for_seven_minutes(self):
+        A.set_settings(self.journal, tfs=["5m"], by="t")
+        for age, opened in ((7 * 60_000 - 1000, 1), (7 * 60_000, 0)):
+            with self.subTest(age=age):
+                self.setUp()
+                A.set_settings(self.journal, tfs=["5m"], by="t")
+                self.journal.put_fast("BTC/USD", "5m", NOW - age, coin15("long", 100.0, 99.0, 102.0, last=NOW - age))
+                self.assertEqual(self.run_auto()["opened"], opened)
+
+    def test_5m_is_off_until_chosen_in_settings(self):
+        self.journal.put_fast("BTC/USD", "5m", NOW - 60_000, coin15("long", 100.0, 99.0, 102.0))
+        self.assertEqual(self.run_auto()["opened"], 0)
+        A.set_settings(self.journal, tfs=["5m", "15m"], by="t")
+        self.assertEqual(self.run_auto()["opened"], 1)
+        self.assertEqual(self.sim.view(BTC)["open"][0]["tf"], "5m")
+
+    def test_5m_labels_in_card_notices_and_time_exit(self):
+        A.set_settings(self.journal, entry="limit", tfs=["5m"], tg=True, by="t")
+        self.journal.put_fast("BTC/USD", "5m", NOW - 60_000, coin15("long", 99.9, 99.0, 103.0))
         self.run_auto()
-        p = self.sim._all()[0]  # noqa: SLF001
-        self.assertEqual(p["expires_at_ms"] - p["created_at_ms"], 2 * M15)
+        key, card = A.cards_to_send(self.journal, NOW)[0]
+        self.assertIn("демо · 5M", card)
+        A.card_sent(self.journal, key, NOW)
+        filled = NOW + 15_000
+        self.sim.tick({"BTC/USD": {"bid": 99.7, "ask": 99.71}}, filled)
+        ev = self.sim.tick(BTC, filled + 48 * 5 * 60_000)["events"]
+        self.assertEqual([e["event"] for e in ev], ["срок 48 свечей 5M"])
+        texts = [t for _, t in A.notices_to_send(self.journal, filled + 48 * 5 * 60_000)]
+        self.assertTrue(any("BTC/USD LONG · 5M" in t and "ЗАКРЫТО ПО СРОКУ (48 свечей 5M)" in t for t in texts), texts)
 
     def test_15m_position_closes_after_48_candles_and_4h_does_not(self):
         self.put("BTC/USD", coin15("long", 100.0, 99.0, 102.0))

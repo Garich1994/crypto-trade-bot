@@ -290,9 +290,10 @@ class ChartTfs(unittest.TestCase):
         self.assertEqual(T.chart_tfs("alpaca", "LINK/USD"), ["1h", "4h", "1d"])
 
     def test_auto_trading_tfs(self):
-        """15M добавлен по решению владельца 20.12.2026; 5M — только просмотр."""
+        """15M добавлен по решению владельца 20.12.2026, 5M — 21.12.2026 (включается в настройках)."""
         from signal_desk import futures_auto as FA
-        self.assertEqual(FA.TFS, ("15m", "4h", "1d"))
+        self.assertEqual(FA.TFS, ("5m", "15m", "4h", "1d"))
+        self.assertEqual(FA.DEFAULT_TFS, ("15m", "4h", "1d"))
 
 
 if __name__ == "__main__":

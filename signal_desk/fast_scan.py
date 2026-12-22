@@ -1,11 +1,14 @@
-"""Обход монет виртуальных фьючерсов по закрытым свечам 15M, 4H и 1D — для автоторговли агентов.
+"""Обход монет виртуальных фьючерсов по закрытым свечам 5M, 15M, 4H и 1D — для автоторговли агентов.
 
 Два этапа на каждом закрытии свечи:
 1. Один запрос котировок по всем монетам списка (kraken_universe). Монета со спредом шире MAX_SPREAD_BPS помечается
    «широкий спред», её свечи на этом проходе не загружаются.
 2. По остальным — по одной: свечи → разбор → компактный итог в журнал (coin_fast) → свечи отбрасываются. В памяти
    одновременно только одна монета. Частоту запросов (~1 в секунду) и повторы держит kraken_public.
-15M обходится после закрытия 15-минутной свечи, 4H — только после закрытия 4-часовой, 1D — после дневной. Ход обхода
+Таймфрейм обходится только после закрытия своей свечи; 5M — ещё и только если он включён в настройках агентов. Все
+проходы идут в одном потоке строго по очереди: 5M, 15M, 4H, 1D. После каждого прохода очередь проверяется заново,
+поэтому новая свеча 5M обходится раньше оставшихся 4H и 1D, а два прохода одновременно к Kraken не обращаются. Проходы
+одной очереди берут один снимок котировок, пока он не старше BOOKS_TTL_MS. Ход обхода
 хранится в журнале: перезапуск не повторяет уже сделанное, прерванный проход продолжается с непройденных монет.
 Пока проход таймфрейма не закончен, автоторговля его сценарии не исполняет — сначала собираются все, затем
 выбираются лучшие (futures_auto.run).
@@ -32,7 +35,8 @@ from signal_desk.alpaca_venue import HISTORY_BARS, _boundary
 from signal_desk.scanner import tf_summary
 
 log = logging.getLogger(__name__)
-FAST_TFS = ("15m", "4h", "1d")
+FAST_TFS = ("5m", "15m", "4h", "1d")     # порядок очереди: короткий сценарий живёт меньше
+BOOKS_TTL_MS = 2 * 60_000               # столько один снимок котировок служит проходам одной очереди
 MAX_SPREAD_BPS = 25.0                   # шире — монета пропускается на этом проходе
 WAIT_MS = 5 * 60_000                    # столько после закрытия свечи ждём опоздавшие монеты
 RETRY_MS = 60_000                       # повтор по опоздавшим — не чаще
@@ -61,6 +65,11 @@ def reset_running(j) -> None:
         st = pass_state(j, tf)
         if st.get("status") == "run":
             j.put_cache("fast_pass:" + tf, int(st["started_ms"]), {**st, "status": "stopped"})
+
+
+def scan_tfs(j) -> tuple:
+    """Таймфреймы обхода: 5M — самый частый — запрашивается, только если агенты им торгуют."""
+    return FAST_TFS if "5m" in futures_auto.settings(j)["tfs"] else FAST_TFS[1:]
 
 
 def due(j, now_ms: int, tfs=FAST_TFS) -> list[str]:
@@ -177,13 +186,9 @@ class _Pass:
         return body
 
 
-def scan(j, feed, *, clock=time.time, tfs=FAST_TFS, stop=lambda: False) -> dict:
-    """Проход по таймфреймам, на которых закрылась свеча. {"status": ok|skipped, "passes": {тф: итог}}."""
-    todo = due(j, int(clock() * 1000), tfs)
-    if not todo:
-        return {"status": "skipped", "passes": {}}
+def _market(j, feed, syms: list[str]) -> tuple[dict, dict, list[str]]:
+    """Этап 1: один запрос котировок. (котировки, снимок для экранов, монеты, прошедшие фильтр спреда)."""
     primary = getattr(feed, "primary", None) or "alpaca"
-    syms = KU.symbols(j)
     try:
         books = feed.orderbooks(syms)
     except Exception as e:                                        # noqa: BLE001 — без котировок спред — предположение
@@ -200,22 +205,43 @@ def scan(j, feed, *, clock=time.time, tfs=FAST_TFS, stop=lambda: False) -> dict:
         market[s] = {"state": state, "price": (q or {}).get("last") or ((q["bid"] + q["ask"]) / 2 if q else None),
                      "spread_bps": (q or {}).get("spread_bps"), "vol_usd": round((q or {}).get("vol_usd") or 0) or None,
                      "src": (q or {}).get("src") or primary, "chg24h_pct": (prev.get(s) or {}).get("chg24h_pct")}
-    info = {"coins": len(syms), "passed": len(go), "wide": sum(m["state"] == WIDE for m in market.values()),
-            "no_quote": sum(m["state"] == NO_QUOTE for m in market.values())}
+    return books, market, go
+
+
+def scan(j, feed, *, clock=time.time, tfs=None, stop=lambda: False) -> dict:
+    """Проходы по таймфреймам, на которых закрылась свеча, — по одному, пока очередь не пуста.
+    {"status": ok|skipped, "passes": {тф: итог}}."""
+    now = lambda: int(clock() * 1000)  # noqa: E731
+    tfs = tfs or scan_tfs(j)
+    todo = due(j, now(), tfs)
+    if not todo:
+        return {"status": "skipped", "passes": {}}
     fee = F.fee_profiles()[F.FuturesSim(j).settings()["profile"]].taker
     out: dict = {"status": "ok", "passes": {}}
+    syms, at = KU.symbols(j), None
     try:
-        j.put_cache(MARKET, int(clock() * 1000), market)
-        for tf in todo:
-            out["passes"][tf] = _Pass(j, feed, tf, books, market, fee, clock, stop).run(go, info)
+        while todo:
+            if at is None or now() - at >= BOOKS_TTL_MS:
+                (books, market, go), at = _market(j, feed, syms), now()
+                j.put_cache(MARKET, now(), market)
+            tf = todo[0]
+            p = _Pass(j, feed, tf, books, market, fee, clock, stop).run(go, _counts(market, go))
+            out["passes"][tf] = p
+            log.info("обход монет фьючерсов %s: %s", tf.upper(), describe(p))
+            j.put_cache(MARKET, now(), market)                    # теперь и с изменением за 24 ч
             if stop():
                 break
-        j.put_cache(MARKET, int(clock() * 1000), market)          # теперь и с изменением за 24 ч
+            todo = due(j, now(), tfs)
         j.drop_fast(int(time.time() * 1000) - KEEP_FAST_MS)
         futures_auto.prune_marks(j, int(time.time() * 1000))
     finally:
         trim_memory()
     return out
+
+
+def _counts(market: dict, go: list) -> dict:
+    return {"coins": len(market), "passed": len(go), "wide": sum(m["state"] == WIDE for m in market.values()),
+            "no_quote": sum(m["state"] == NO_QUOTE for m in market.values())}
 
 
 def run_once(owner: int, stop=lambda: False) -> dict:
@@ -247,8 +273,7 @@ async def loop(owner: int, stop: threading.Event) -> None:
     await asyncio.to_thread(_resume)
     while not stop.is_set():
         try:
-            for tf, p in (await asyncio.to_thread(run_once, owner, stop.is_set))["passes"].items():
-                log.info("обход монет фьючерсов %s: %s", tf.upper(), describe(p))
+            await asyncio.to_thread(run_once, owner, stop.is_set)
         except Exception:                                         # noqa: BLE001 — повтор на следующем шаге
             log.exception("обход монет фьючерсов не выполнен")
         await asyncio.sleep(LOOP_SEC)
