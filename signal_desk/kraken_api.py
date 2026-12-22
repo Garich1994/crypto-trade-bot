@@ -124,12 +124,13 @@ def agents(j, scope: str, status: str, now_ms: int) -> dict:
 
 
 def scan_text(j, now_ms: int) -> str:
-    """Последний проход 15M: сколько монет, сколько прошло фильтр спреда, длительность."""
-    p = FS.pass_state(j, "15m")
+    """Последний проход самого частого ТФ обхода: сколько монет, сколько прошло фильтр спреда, длительность."""
+    tf = FS.scan_tfs(j)[0]
+    p = FS.pass_state(j, tf)
     if not p:
         return "Первый обход монет ещё не начался."
-    head = f"Обход 15M: монет {p['coins']}, прошли фильтр спреда {p['passed']} (шире {FS.MAX_SPREAD_BPS:.0f} б.п. — {p['wide']})"
-    if FS.running(j, "15m", now_ms):
+    head = f"Обход {tf.upper()}: монет {p['coins']}, прошли фильтр спреда {p['passed']} (шире {FS.MAX_SPREAD_BPS:.0f} б.п. — {p['wide']})"
+    if FS.running(j, tf, now_ms):
         return head + ", идёт сейчас."
     return head + (f", {p['sec']:.0f} с." if p.get("sec") is not None else ", прерван.")
 

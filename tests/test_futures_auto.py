@@ -490,7 +490,7 @@ class FixedRiskAndTarget(Env):
     def one(self, tf="4h", stop=98.0, side="long"):
         entry = 100.0
         sc = scen("LONG SETUP" if side == "long" else "SHORT SETUP", side, entry, stop, 200.0 if side == "long" else 1.0)
-        last = NOW_MS - 60_000 if tf == "15m" else BAR          # 15M свежий только в течение своей свечи
+        last = NOW_MS - 60_000 if tf in ("5m", "15m") else BAR   # короткие свежи только в течение своей свечи
         self.journal.coins = lambda: {"BTC/USD": coin({tf: sc}, last=last)}
 
     def pos(self):
@@ -551,17 +551,18 @@ class FixedRiskAndTarget(Env):
                          "rejected")
 
     def test_default_limits_per_timeframe(self):
-        self.assertEqual(A.settings(self.journal)["stop_max"], {"15m": 2.2, "4h": 3.0, "1d": 5.0})
-        for tf, stop, opened in (("15m", 97.9, 1), ("15m", 97.7, 0), ("1d", 95.2, 1), ("1d", 94.8, 0)):
+        self.assertEqual(A.settings(self.journal)["stop_max"], {"5m": 1.2, "15m": 2.2, "4h": 3.0, "1d": 5.0})
+        for tf, stop, opened in (("5m", 98.85, 1), ("5m", 98.75, 0), ("15m", 97.9, 1), ("15m", 97.7, 0), ("1d", 95.2, 1), ("1d", 94.8, 0)):
             with self.subTest(tf=tf, stop=stop):
                 self.setUp()
                 self.one(tf=tf, stop=stop)
-                self.on()
+                self.on(tfs=[tf])
                 self.assertEqual(self.run_once()["opened"], opened)
 
     def test_custom_stop_limit_is_saved(self):
         s = self.on(stop_max={"4h": 4.0})
-        self.assertEqual(s["stop_max"], {"15m": 2.2, "4h": 4.0, "1d": 5.0})
+        self.assertEqual(s["stop_max"], {"5m": 1.2, "15m": 2.2, "4h": 4.0, "1d": 5.0})
+        self.assertEqual(self.on(stop_max={"5m": 1.0})["stop_max"]["5m"], 1.0)
         self.one(stop=96.5)
         self.assertEqual(self.run_once()["opened"], 1)
 

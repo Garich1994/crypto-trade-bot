@@ -46,8 +46,8 @@ DEFAULT_TIMEOUT_MIN = 60
 MAX_TIMEOUT_MIN = 1440
 MAX_SPREAD_BPS = 100.0            # шире 1% — котировка ненормальна (обычный спред: BTC 0,02%, XRP 0,4%)
 WIDE_CONFIRM_MS = 3 * 60_000      # столько ненормальный спред должен продержаться, чтобы считаться настоящим
-TIME_EXIT_MS = {"15m": 48 * 15 * 60_000}   # срок позиции агента: 48 свечей, как в правилах стратегий (MAX_HOLD)
-TIME_EXIT_TEXT = "срок 48 свечей 15M"
+TIME_EXIT_MS = {"5m": 48 * 5 * 60_000, "15m": 48 * 15 * 60_000}   # срок позиции агента: 48 свечей, как MAX_HOLD стратегий
+TIME_EXIT_TEXT = {tf: f"срок 48 свечей {tf.upper()}" for tf in TIME_EXIT_MS}
 DEFAULT_PROFILE = "alpaca"
 OPEN, PENDING, CLOSED, EXPIRED, CANCELLED = "open", "pending_limit", "closed", "expired", "cancelled"
 ACTIVE = (OPEN, PENDING)
@@ -455,9 +455,10 @@ class FuturesSim:
             return None
         trig = _exit_trigger(p, *q)
         if trig is None:
-            limit = TIME_EXIT_MS.get(scenario_tf(p.get("scenario")))
+            tf = scenario_tf(p.get("scenario"))
+            limit = TIME_EXIT_MS.get(tf)
             if limit and now - int(p["filled_at_ms"] or p["created_at_ms"]) >= limit:
-                trig = TIME_EXIT_TEXT, q[0] if p["side"] == "long" else q[1], False
+                trig = TIME_EXIT_TEXT[tf], q[0] if p["side"] == "long" else q[1], False
         if trig is None:
             return None
         reason, px, maker = trig

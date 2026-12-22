@@ -272,6 +272,63 @@ class Scan(Base):
         self.t["s"] += 4 * 3600 - M15
         self.assertEqual(list(self.scan()["passes"]), ["15m", "4h"])
 
+    def test_5m_is_scanned_only_when_agents_trade_it(self):
+        self.assertNotIn("5m", self.scan()["passes"])
+        A.set_settings(self.journal, tfs=["5m", "15m"], by="t")
+        self.assertEqual(list(self.scan()["passes"]), ["5m"])
+        self.t["s"] += 300                                                     # закрылась только 5M
+        self.http.calls.clear()
+        self.assertEqual(list(self.scan()["passes"]), ["5m"])
+        self.assertEqual({i for _, i in self.ohlc()}, {"5"})
+        for row in self.journal.fast_states().values():
+            self.assertLessEqual(row["5m"]["last_close_ms"], self.ms())       # незакрытая свеча не разбирается
+
+    def slow(self, sec: float) -> list:
+        """Каждый запрос свечей занимает `sec` секунд. Возвращает журнал (время, интервал)."""
+        log, real = [], self.kraken.get
+
+        def http(url, timeout):
+            if "/OHLC" in url:
+                self.t["s"] += sec
+                log.append((self.t["s"], re.search(r"interval=(\d+)", url)[1]))
+            return real(url, timeout)
+        self.kraken.get = http
+        return log
+
+    def order(self, log: list) -> list:
+        return [i for n, (_, i) in enumerate(log) if n == 0 or log[n - 1][1] != i]
+
+    def test_5m_and_15m_share_one_queue_and_one_quote_snapshot(self):
+        """:00/:15/:30/:45 — сначала весь 5M, потом 15M, без чередования и с одним запросом котировок."""
+        A.set_settings(self.journal, tfs=["5m", "15m", "4h"], by="t")
+        self.scan()
+        self.t["s"] += M15
+        self.http.calls.clear()
+        log = self.slow(2)
+        out = self.scan()
+        self.assertEqual(list(out["passes"]), ["5m", "15m"])
+        self.assertEqual(self.order(log), ["5", "15"])
+        self.assertEqual(len(self.http.names("Ticker")), 1)
+        self.assertEqual([p["rate_limited"] for p in out["passes"].values()], [0, 0])
+        self.assertLess(out["passes"]["5m"]["finished_ms"], out["passes"]["15m"]["finished_ms"])
+        self.assertGreaterEqual(out["passes"]["15m"]["started_ms"], out["passes"]["5m"]["finished_ms"])
+
+    def test_new_5m_candle_goes_before_the_rest_of_a_long_queue(self):
+        """Полночь: четыре прохода длиннее 5 минут. Новая 5M ждёт конца текущего прохода и обходится раньше 1D."""
+        A.set_settings(self.journal, tfs=["5m", "15m", "4h", "1d"], by="t")
+        log = self.slow(6)                                                      # 18 монет × 6 с = 108 с на проход
+        self.scan()
+        self.assertEqual(self.order(log), ["5", "15", "240", "5", "1440"])
+        self.assertEqual(len(log), 18 * 5)                                      # ни одна монета не запрошена дважды
+        fives = [t for t, i in log if i == "5"][18:]
+        self.assertLess(fives[-1] - (MIDNIGHT - 70 + 300), 7 * 60)             # вторая 5M готова в пределах свежести
+
+    def test_quote_snapshot_is_renewed_in_a_long_queue(self):
+        A.set_settings(self.journal, tfs=["5m", "15m", "4h", "1d"], by="t")
+        self.slow(6)
+        self.scan()
+        self.assertEqual(len(self.http.names("Ticker")), 3)                     # 0, 216 и 432 с
+
     def test_only_compact_result_is_kept(self):
         self.scan()
         body = json.dumps(self.journal.fast_states()["C001/USD"]["15m"], ensure_ascii=False)

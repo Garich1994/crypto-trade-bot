@@ -39,7 +39,7 @@ log = logging.getLogger(__name__)
 CHART_TFS = ("5m", "15m", "1h", "4h", "1d")
 #: 5M и 15M загружаются для графика по требованию; разбор 15M для автоторговли — отдельно (signal_desk.fast_scan)
 INTRADAY = ("5m", "15m")
-INTRADAY_NOTE = " · 5M — только просмотр; автоторговля — виртуальные фьючерсы по 15M, 4H и 1D"
+INTRADAY_NOTE = " · 5M и 15M этой площадки — только просмотр; агенты торгуют виртуальными фьючерсами по данным Kraken"
 INTRADAY_BARS = 400                                     # глубина свечей 5M/15M Alpaca для графика и разметки
 INTRADAY_CACHE_MS = {"5m": 60_000, "15m": 120_000}
 _INTRADAY: dict = {}
@@ -250,8 +250,8 @@ def futures_source_text(fast: dict, venue: str = "alpaca") -> str:
                  for st in tfs.values() if st.get("data_source") and st["data_source"] != prim})
     where = KP.LABEL[prim] + (f"; {KP.label('alpaca', prim)}: {', '.join(fb)}" if fb else "")
     if venue == "kraken":
-        return f"Источник данных: свечи и котировки — {where}. Разбор — по закрытым свечам 15M, 4H и 1D."
-    return (f"Источник данных. Сделки агентов на виртуальных фьючерсах (статус под карточкой, 15M/4H/1D): свечи и "
+        return f"Источник данных: свечи и котировки — {where}. Разбор — по закрытым свечам."
+    return (f"Источник данных. Сделки агентов на виртуальных фьючерсах (статус под карточкой): свечи и "
             f"котировки — {where}. Уровни и сценарии карточек — обход площадки Alpaca (paper-счёт Alpaca).")
 
 

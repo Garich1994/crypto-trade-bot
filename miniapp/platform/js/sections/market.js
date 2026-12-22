@@ -12,7 +12,7 @@ let Q = "";
 let SCOPE = "all";                                      // Kraken: main — основные 10, all — Топ-N
 const PAGE = 30;                                        // строк списка монет сразу, дальше — по кнопке
 let CHART = null;
-// 5M — только просмотр графика, 15M — ещё и автоторговля виртуальными фьючерсами: Gemini — пять монет анализа, Alpaca — четыре основные
+// Внутридневные графики 5M и 15M: Gemini — пять монет анализа, Alpaca — четыре основные
 const DETAIL = { gemini: ["BTCUSD", "ETHUSD", "SOLUSD", "XRPUSD", "DOGEUSD"], alpaca: ["BTC/USD", "ETH/USD", "SOL/USD", "XRP/USD"] };
 const INTRADAY = ["5m", "15m"];
 const TFL = { "5m": "5M", "15m": "15M", "1h": "1H", "4h": "4H", "1d": "1D" };

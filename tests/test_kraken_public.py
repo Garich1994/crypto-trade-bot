@@ -217,7 +217,7 @@ class Fallback(Base):
 
 
 class FastScan(Base):
-    """Разбор монет фьючерсов: 15M, 4H и 1D по Kraken; монета без ответа Kraken — по резерву, без смешивания."""
+    """Разбор монет фьючерсов: 5M, 15M, 4H и 1D по Kraken; монета без ответа Kraken — по резерву, без смешивания."""
 
     def setUp(self):
         super().setUp()
@@ -232,8 +232,9 @@ class FastScan(Base):
         return FS.scan(self.journal, self.feed, clock=self.clock)
 
     def test_all_coins_all_tfs_from_kraken(self):
+        A.set_settings(self.journal, tfs=list(FS.FAST_TFS), by="t")
         out = self.scan()
-        self.assertEqual([out["passes"][tf]["analyzed"] for tf in FS.FAST_TFS], [10, 10, 10])
+        self.assertEqual([out["passes"][tf]["analyzed"] for tf in FS.FAST_TFS], [10, 10, 10, 10])
         st = self.journal.fast_states()
         for s in F.SYMBOLS:
             for tf in FS.FAST_TFS:
